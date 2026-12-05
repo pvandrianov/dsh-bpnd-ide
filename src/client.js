@@ -2352,6 +2352,7 @@ window.__ModuleLoader__.load({
               remote,
               t,
               signal,
+              zoom,
               onDirtyChange: setDocDirty,
               registerSaver,
               insertQuotes,
@@ -2985,7 +2986,7 @@ window.__ModuleLoader__.load({
      * metadata; CodeMirror owns the buffer. Ctrl/Cmd+S saves through the Host,
      * which refuses the write when the file changed after it was read.
      */
-    function FileDoc({ sessionId, path, active, remote, t, signal, onDirtyChange, registerSaver, insertQuotes }) {
+    function FileDoc({ sessionId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -3012,8 +3013,10 @@ window.__ModuleLoader__.load({
       const suppressDirty = useRef(false)
       const alive = useRef(true)
       const pathRef = useRef(path)
+      const zoomRef = useRef(zoom)
       const dirtyListener = useRef(onDirtyChange)
       pathRef.current = path
+      zoomRef.current = zoom
       dirtyListener.current = onDirtyChange
 
       /** Read the whole file as raw bytes and decode it for the editor. */
@@ -3112,9 +3115,12 @@ window.__ModuleLoader__.load({
           return
         }
         const rect = wrap.getBoundingClientRect()
-        const left = Math.max(4, Math.min(start.left - rect.left, rect.width - 150))
-        const preferred = start.top - rect.top > 38 ? start.top - rect.top - 32 : start.bottom - rect.top + 6
-        const top = Math.max(4, Math.min(preferred, rect.height - 30))
+        const line = BASE_PX * (zoomRef.current ?? 1)
+        const gap = Math.round(line * 2.2)
+        const maxLeft = Math.max(4, rect.width - Math.round(line * 9))
+        const left = Math.max(4, Math.min(start.left - rect.left, maxLeft))
+        const preferred = start.top - rect.top > gap + 6 ? start.top - rect.top - gap : start.bottom - rect.top + 6
+        const top = Math.max(4, Math.min(preferred, rect.height - gap))
         setSelectionAction({ left, top })
       }, [])
 
@@ -3195,8 +3201,8 @@ window.__ModuleLoader__.load({
         }
       }, [status, refreshSelection])
 
-      // A hidden editor cannot measure itself; ask for a fresh measurement when
-      // its tab becomes visible again.
+      // A hidden editor cannot measure itself; zoom changes move the selection,
+      // so remeasure and reposition the floating action as well.
       useEffect(() => {
         if (!active) {
           setSelectionAction(null)
@@ -3204,9 +3210,12 @@ window.__ModuleLoader__.load({
         }
         const view = viewRef.current
         if (view === null) return undefined
-        const frame = requestAnimationFrame(() => view.requestMeasure())
+        const frame = requestAnimationFrame(() => {
+          view.requestMeasure()
+          refreshSelection(view)
+        })
         return () => cancelAnimationFrame(frame)
-      }, [active, status])
+      }, [active, status, zoom, refreshSelection])
 
       const save = useCallback(async (force) => {
         const view = viewRef.current
@@ -3546,7 +3555,11 @@ window.__ModuleLoader__.load({
           selectionAction === null ? null : h('button', {
             type: 'button',
             className: 'bpnd-add-to-chat',
-            style: { left: `${selectionAction.left}px`, top: `${selectionAction.top}px` },
+            style: {
+              left: `${selectionAction.left}px`,
+              top: `${selectionAction.top}px`,
+              fontSize: `${BASE_PX * zoom}px`,
+            },
             onMouseDown: (event) => event.preventDefault(),
             onClick: addSelectionToChat,
           }, t('addToChat')),
@@ -3822,7 +3835,7 @@ window.__ModuleLoader__.load({
       .bpnd-external-dismiss { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; padding: 0 .2em; }
       .bpnd-external-dismiss:hover { opacity: 1; }
       .bpnd-cm { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(112,168,255,.7); background: rgba(112,168,255,.96); color: #fff; font: inherit; font-size: .82em; line-height: 1.5; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.28); white-space: nowrap; }
+      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(112,168,255,.7); background: rgba(112,168,255,.96); color: #fff; font: inherit; font-size: 1em; line-height: 1.5; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.28); white-space: nowrap; }
       .bpnd-add-to-chat:hover { background: rgb(112,168,255); }
       .bpnd-add-to-chat:focus-visible { outline: 2px solid rgba(112,168,255,.85); outline-offset: 1px; }
       .bpnd-cm .cm-editor { flex: 1 1 auto; min-width: 0; }
