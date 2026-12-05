@@ -319,6 +319,10 @@ window.__ModuleLoader__.load({
         crossDevice: 'Moving between volumes is not supported',
         selected: 'Selected',
         applyToAll: 'Apply to all',
+        addedToChat: 'Added to chat',
+        chatUnavailable: 'Chat is unavailable right now',
+        dropToChat: 'Drop to add to chat',
+        removeReference: 'Remove reference',
         guideDescription: 'Workspace tree and file editor',
       },
       ru: {
@@ -405,6 +409,10 @@ window.__ModuleLoader__.load({
         crossDevice: 'Перемещение между томами не поддерживается',
         selected: 'Выбрано',
         applyToAll: 'Применить ко всем',
+        addedToChat: 'Добавлено в чат',
+        chatUnavailable: 'Чат сейчас недоступен',
+        dropToChat: 'Отпустите, чтобы добавить в чат',
+        removeReference: 'Убрать ссылку',
         guideDescription: 'Дерево workspace и редактор файлов',
       },
     }
@@ -603,6 +611,90 @@ window.__ModuleLoader__.load({
     /** Basename of a workspace path. */
     function nameOf(path) {
       return path.split('/').at(-1) ?? path
+    }
+
+    /** Per-session composer actions, captured by the dock bridge below. */
+    const composerActions = new Map()
+
+    /** One chat reference token for a workspace path. */
+    function referenceToken(path, isFolder) {
+      const target = isFolder ? `${path}/` : path
+      return /[\s"]/u.test(target) ? `@"${target}"` : `@${target}`
+    }
+
+    /** One structured composer reference for a dragged tree entry. */
+    function referenceOf(item) {
+      const folder = item.kind === 'folder'
+      const token = referenceToken(item.path, folder)
+      const name = nameOf(item.path)
+      return {
+        source: 'reference',
+        ref: token,
+        label: folder ? `${name}/` : name,
+        appearance: folder ? 'folder' : 'file',
+        clipboardText: token,
+      }
+    }
+
+    /** Capture the per-session composer actions for the panel's drop bridge. */
+    function ComposerBridge({ sessionId, inputActions }) {
+      useEffect(() => {
+        if (sessionId === undefined || inputActions === undefined) return undefined
+        composerActions.set(sessionId, inputActions)
+        return () => {
+          if (composerActions.get(sessionId) === inputActions) composerActions.delete(sessionId)
+        }
+      }, [sessionId, inputActions])
+      return null
+    }
+
+    /** Styles of the reference strip below the composer (also styled without the panel). */
+    const DRAFT_CSS = `
+      .bpnd-draft-refs { display: flex; flex-wrap: wrap; align-items: center; gap: .3em; padding: .35em .1em 0; font-size: 13px; }
+      .bpnd-draft-ref { display: inline-flex; align-items: center; gap: .15em; max-width: 24em; padding: .05em .2em .05em .5em; border-radius: 999px; background: rgba(112,168,255,.1); border: 1px solid rgba(112,168,255,.22); color: inherit; font-size: .82em; line-height: 1.7; }
+      .bpnd-draft-ref-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-draft-ref-remove { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; border: 0; border-radius: 50%; background: transparent; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: 0; }
+      .bpnd-draft-ref-remove:hover, .bpnd-draft-ref-remove:focus-visible { opacity: 1; background: rgba(229,83,75,.22); outline: none; }
+    `
+
+    /** Reference chips of the current draft, each with its own remove button. */
+    function DraftReferences({ useInput, inputActions, t }) {
+      const state = typeof useInput === 'function' ? useInput((value) => value) : undefined
+      if (state === undefined || inputActions === undefined || state.occurrences.length === 0) return null
+      const label = typeof t === 'function' ? t : fallbackT
+      // Occurrences use clipboard-text offsets while insertText takes detect
+      // offsets, where every chip is one U+FFFC. Walk in order and keep the
+      // accumulated (clipboard length - 1) of the preceding chips.
+      let shift = 0
+      const entries = state.occurrences.map((occurrence) => {
+        const start = occurrence.offset - shift
+        shift += occurrence.length - 1
+        return { occurrence, start }
+      })
+      return h('div', { className: 'bpnd-draft-refs' },
+        h('style', null, DRAFT_CSS),
+        entries.map(({ occurrence, start }) => h('span', {
+          key: occurrence.occurrenceId,
+          className: 'bpnd-draft-ref',
+          title: occurrence.clipboardText,
+        },
+          h('span', { className: 'bpnd-draft-ref-label' }, occurrence.label),
+          h('button', {
+            type: 'button',
+            className: 'bpnd-draft-ref-remove',
+            title: label('removeReference'),
+            'aria-label': label('removeReference'),
+            onClick: () => {
+              const removed = inputActions.insertText('', {
+                start,
+                end: start + 1,
+                draftRev: state.draftRev,
+              })
+              if (!removed) console.warn('[bpnd-ide] reference removal was refused', { start, draftRev: state.draftRev })
+            },
+          }, '×'),
+        )),
+      )
     }
 
     /** Bytes as a short human-readable size. */
@@ -1006,7 +1098,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -1154,7 +1246,8 @@ window.__ModuleLoader__.load({
         const dragItems = items.length > 0 ? items : [{ path, kind: isDir ? 'folder' : 'file' }]
         if (!inSelection) onSelectionChange([path], path)
         event.dataTransfer.effectAllowed = 'copyMove'
-        event.dataTransfer.setData('text/plain', path)
+        event.dataTransfer.setData('text/plain', dragItems.map((item) => referenceToken(item.path, item.kind === 'folder')).join(' '))
+        onReferenceDrag?.(dragItems)
         setDragging({ items: dragItems, source: path })
       }
 
@@ -1436,7 +1529,7 @@ window.__ModuleLoader__.load({
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
      */
-    function IdePanel({ sessionId, remote, t, signal }) {
+    function IdePanel({ sessionId, remote, t, signal, insertReferences }) {
       const zoom = useSettingsValue('zoom')
       const showHidden = useSettingsValue('showHidden')
       const [docs, setDocs] = useState([])
@@ -1464,6 +1557,10 @@ window.__ModuleLoader__.load({
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
       const [expandRequest, setExpandRequest] = useState(null)
+      const [dropHint, setDropHint] = useState(false)
+      const chatDrag = useRef(null)
+      const insertChatRef = useRef(insertReferences)
+      insertChatRef.current = insertReferences
 
       const setZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
@@ -1492,6 +1589,77 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { docsRef.current = docs }, [docs])
       useEffect(() => { treeWidthRef.current = treeWidth }, [treeWidth])
+
+      const startReferenceDrag = useCallback((items) => {
+        chatDrag.current = items
+      }, [])
+
+      // Dragging tree rows outside the panel drops chat references. The capture
+      // listeners run before the composer, so the drop is ours, not a native
+      // text drop; a drop inside the panel stays the tree's move/copy gesture.
+      useEffect(() => {
+        const insidePanel = (target) => target instanceof Element && target.closest('[data-bpnd-ide="panel"]') !== null
+        const insideTree = (target) => target instanceof Element && target.closest('.bpnd-tree') !== null
+        const finish = () => {
+          chatDrag.current = null
+          setDropHint(false)
+        }
+        const onDragOver = (event) => {
+          if (chatDrag.current === null) return
+          if (insideTree(event.target)) {
+            setDropHint(false)
+            return
+          }
+          if (insidePanel(event.target)) {
+            // A tree row dropped on the editor or splitter does nothing; it must
+            // not paste the reference text into the code either.
+            event.preventDefault()
+            event.stopPropagation()
+            setDropHint(false)
+            return
+          }
+          // Without the composer bridge, leave the native text drop to the
+          // composer: the drag already carries the reference tokens as text.
+          if (!composerActions.has(sessionId)) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'copy'
+          setDropHint(true)
+        }
+        const onDrop = (event) => {
+          const items = chatDrag.current
+          if (items === null) return
+          if (insideTree(event.target)) return
+          if (insidePanel(event.target)) {
+            event.preventDefault()
+            event.stopPropagation()
+            finish()
+            return
+          }
+          if (!composerActions.has(sessionId)) return
+          event.preventDefault()
+          event.stopPropagation()
+          finish()
+          const references = items.map(referenceOf)
+          const insert = insertChatRef.current
+          const result = typeof insert === 'function' ? insert(sessionId, references) : false
+          Promise.resolve(result).then((ok) => {
+            setCopyNotice(ok === true
+              ? { text: t('addedToChat'), error: false }
+              : { text: t('chatUnavailable'), error: true })
+          }).catch(() => {
+            setCopyNotice({ text: t('chatUnavailable'), error: true })
+          })
+        }
+        window.addEventListener('dragover', onDragOver, true)
+        window.addEventListener('drop', onDrop, true)
+        window.addEventListener('dragend', finish, true)
+        return () => {
+          window.removeEventListener('dragover', onDragOver, true)
+          window.removeEventListener('drop', onDrop, true)
+          window.removeEventListener('dragend', finish, true)
+        }
+      }, [sessionId, t])
 
       // The header menu: close on an outside press or Escape.
       useEffect(() => {
@@ -2217,6 +2385,7 @@ window.__ModuleLoader__.load({
               onWatchFailed: setWatchFailed,
               onMove: moveEntry,
               onCopy: copyTo,
+              onReferenceDrag: startReferenceDrag,
             }),
           ),
           h('div', {
@@ -2238,6 +2407,10 @@ window.__ModuleLoader__.load({
           }, statusText),
           selected.size > 0 ? h('span', { className: 'bpnd-status-selection' }, `${t('selected')}: ${selected.size}`) : null,
         ),
+        dropHint ? h('div', {
+          className: 'bpnd-drop-hint',
+          style: { fontSize: `${BASE_PX * zoom}px` },
+        }, t('dropToChat')) : null,
         treeMenu === null ? null : h('div', {
           ref: treeMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu',
@@ -3218,6 +3391,7 @@ window.__ModuleLoader__.load({
         remote: props.remote,
         t,
         signal: info?.tab?.signal,
+        insertReferences: props.insertReferences,
       })
     }
 
@@ -3271,6 +3445,7 @@ window.__ModuleLoader__.load({
       .bpnd-status-msg.is-error { color: #e5534b; }
       .bpnd-status-msg.is-ok { color: #7ccf8a; }
       .bpnd-status-msg.is-warn { opacity: .7; }
+      .bpnd-drop-hint { position: fixed; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 90; pointer-events: none; padding: .45em .95em; border-radius: 6px; background: rgba(112,168,255,.95); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); white-space: nowrap; }
       .bpnd-tree-pane { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 200px; max-width: 60%; min-height: 0; }
       .bpnd-tree { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
       .bpnd-tree.is-drop-root { background: rgba(112,168,255,.06); box-shadow: inset 0 0 0 1px rgba(112,168,255,.25); }
@@ -3353,6 +3528,46 @@ window.__ModuleLoader__.load({
         ctx.inject(['configForms'], (child) => { initSettings(child) })
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
 
+        // The panel drops references into the conversation composer through the
+        // public input facade. The dock bridge supplies the revision-guarded
+        // insertion span; a missing Session or composer refuses the drop.
+        const insertReferences = (sessionId, references) => {
+          const actions = composerActions.get(sessionId)
+          const sessions = ctx.get('sessions')
+          const conversation = ctx.get('conversation')
+          if (actions === undefined || sessions === undefined || conversation === undefined) return false
+          const binding = sessions.binding(sessionId)
+          if (binding === undefined) return false
+          const input = conversation.input.for(binding.ctx)
+          let inserted = 0
+          for (const reference of references) {
+            const span = actions.captureInsertion()
+            if (!input.insertReference(reference, span)) break
+            inserted += 1
+          }
+          if (inserted === 0) return false
+          input.focus()
+          actions.persistDraft()
+          return true
+        }
+
+        // Invisible composer bridge: it captures the per-Session input actions
+        // the panel cannot reach from a sidebar tab.
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: ID,
+          order: 50,
+        }, ComposerBridge)), 'bpnd-ide: composer bridge')
+
+        // Click-to-remove strip for the references currently in the draft. The
+        // core chip has no remove button of its own.
+        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: ID,
+          order: 40,
+          locale: NS,
+        }, DraftReferences)), 'bpnd-ide: draft references')
+
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: ID,
           kind: KIND,
@@ -3377,6 +3592,7 @@ window.__ModuleLoader__.load({
         }, (props) => h(Panel, {
           ...props,
           remote: ctx.remote,
+          insertReferences,
         }))), 'bpnd-ide: tab body')
 
         // The live chip title: a file's own name even for a tab whose title was
