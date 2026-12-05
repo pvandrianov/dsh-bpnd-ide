@@ -27,6 +27,8 @@ import { html as htmlLanguage } from '@codemirror/lang-html'
 import { xml as xmlLanguage } from '@codemirror/lang-xml'
 import { markdown as markdownLanguage } from '@codemirror/lang-markdown'
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
+import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 
 window.__ModuleLoader__.load({
   id: 'dsh-bpnd-ide',
@@ -262,6 +264,11 @@ window.__ModuleLoader__.load({
         reloadFromDisk: 'Reload',
         overwrite: 'Overwrite',
         editorTooLarge: 'This file is over 1 MiB, so it opens read-only.',
+        preview: 'Preview',
+        source: 'Source',
+        browser: 'Browser',
+        fit: 'Fit',
+        imageTooLarge: 'This image is over 50 MiB.',
         fileDeleted: 'The file was deleted on disk',
         saveFailed: 'Could not save the file',
         readFailed: 'Could not read the file',
@@ -359,6 +366,11 @@ window.__ModuleLoader__.load({
         reloadFromDisk: 'Перезагрузить',
         overwrite: 'Перезаписать',
         editorTooLarge: 'Файл больше 1 МиБ — открыт только для чтения.',
+        preview: 'Просмотр',
+        source: 'Исходник',
+        browser: 'Браузер',
+        fit: 'Вписать',
+        imageTooLarge: 'Изображение больше 50 МиБ.',
         fileDeleted: 'Файл удалён с диска',
         saveFailed: 'Не удалось сохранить файл',
         readFailed: 'Не удалось прочитать файл',
@@ -625,6 +637,100 @@ window.__ModuleLoader__.load({
     /** Basename of a workspace path. */
     function nameOf(path) {
       return path.split('/').at(-1) ?? path
+    }
+
+    /** Image formats the panel previews; everything else opens as text. */
+    const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg'])
+
+    /** Markdown files open in preview first and can switch to source. */
+    const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown'])
+
+    /** HTML files open as source first and can switch to the browser view. */
+    const HTML_EXTENSIONS = new Set(['html', 'htm'])
+
+    /** Largest image the panel loads, read in bounded byte windows. */
+    const IMAGE_LIMIT = 50 * 1024 * 1024
+
+    /** One image read window; the workspace-files page cap is 2 MiB by default. */
+    const IMAGE_CHUNK = 1024 * 1024
+
+    /** MIME type by image extension. */
+    const IMAGE_MIME = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      bmp: 'image/bmp',
+      ico: 'image/x-icon',
+      svg: 'image/svg+xml',
+    }
+
+    /** How one opened file is presented: text, markdown preview, html, image. */
+    function viewKindOf(path) {
+      const extension = extensionOf(path)
+      if (IMAGE_EXTENSIONS.has(extension)) return 'image'
+      if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
+      if (HTML_EXTENSIONS.has(extension)) return 'html'
+      return 'text'
+    }
+
+    let markdownHookReady = false
+
+    /** Render Markdown to sanitized HTML; scripts and event handlers are removed. */
+    function renderMarkdown(text) {
+      if (!markdownHookReady) {
+        markdownHookReady = true
+        DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+          if (node.tagName === 'A') {
+            node.setAttribute('target', '_blank')
+            node.setAttribute('rel', 'noopener noreferrer')
+          }
+        })
+      }
+      return DOMPurify.sanitize(marked.parse(text), { USE_PROFILES: { html: true } })
+    }
+
+    /** Read image bytes in bounded windows; the Remote refuses one window above 2 MiB. */
+    async function readImageBytes(remote, sessionId, path, signal) {
+      const readBytes = remote?.workspaceFiles?.readBytes
+      if (typeof readBytes !== 'function') return { error: 'unavailable' }
+      const parts = []
+      let offset = 0
+      let size
+      try {
+        for (let page = 0; page < 64; page += 1) {
+          const result = await readBytes(
+            sessionId,
+            path,
+            { range: { offset, length: IMAGE_CHUNK } },
+            signal,
+          )
+          if (!result || result.ok !== true) {
+            return { error: 'read-failed', code: result?.error?.code }
+          }
+          const value = result.value
+          if (value === undefined || value === null) return { error: 'read-failed' }
+          if (typeof value.bytes === 'number') size = value.bytes
+          if (size !== undefined && size > IMAGE_LIMIT) return { tooLarge: true, size }
+          const data = asBytes(value.data)
+          if (data === undefined) return { error: 'read-failed' }
+          parts.push(data)
+          offset += data.length
+          if (offset > IMAGE_LIMIT) return { tooLarge: true, size }
+          if (value.eof === true || data.length === 0) break
+        }
+      } catch (cause) {
+        return { error: String(cause?.message ?? cause) || 'read-failed' }
+      }
+      const total = parts.reduce((sum, part) => sum + part.length, 0)
+      const merged = new Uint8Array(total)
+      let at = 0
+      for (const part of parts) {
+        merged.set(part, at)
+        at += part.length
+      }
+      return { bytes: merged, size: size ?? total }
     }
 
     /** Per-session composer actions, captured by the dock bridge below. */
@@ -2986,7 +3092,206 @@ window.__ModuleLoader__.load({
      * metadata; CodeMirror owns the buffer. Ctrl/Cmd+S saves through the Host,
      * which refuses the write when the file changed after it was read.
      */
-    function FileDoc({ sessionId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
+    /** One raster or SVG document rendered as an image, read in bounded windows. */
+    function ImageView({ sessionId, path, active, remote, t, signal }) {
+      const [status, setStatus] = useState('loading')
+      const [url, setUrl] = useState('')
+      const [bytes, setBytes] = useState(undefined)
+      const [dimensions, setDimensions] = useState(undefined)
+      const [error, setError] = useState('')
+      const [scale, setScale] = useState(1)
+      const [custom, setCustom] = useState(false)
+      const scrollerRef = useRef(null)
+      const scaleRef = useRef(1)
+      const dimsRef = useRef(undefined)
+      const customRef = useRef(false)
+      scaleRef.current = scale
+      customRef.current = custom
+
+      const fitScale = useCallback((dims) => {
+        const scroller = scrollerRef.current
+        if (scroller === null || dims === undefined || dims.width <= 0 || dims.height <= 0) return 1
+        const style = getComputedStyle(scroller)
+        const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+        const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        const availW = scroller.clientWidth - padX
+        const availH = scroller.clientHeight - padY
+        if (availW <= 1 || availH <= 1) return 1
+        return Math.min(1, availW / dims.width, availH / dims.height)
+      }, [])
+
+      const applyFit = useCallback(() => {
+        const next = fitScale(dimsRef.current)
+        scaleRef.current = next
+        customRef.current = false
+        setCustom(false)
+        setScale(next)
+      }, [fitScale])
+
+      const zoomTo = useCallback((next) => {
+        const scroller = scrollerRef.current
+        const current = scaleRef.current
+        if (scroller === null || !Number.isFinite(current) || current <= 0) return
+        const clamped = Math.max(0.05, Math.min(8, next))
+        if (clamped === current) return
+        const centerX = scroller.scrollLeft + scroller.clientWidth / 2
+        const centerY = scroller.scrollTop + scroller.clientHeight / 2
+        const ratio = clamped / current
+        scaleRef.current = clamped
+        customRef.current = true
+        setCustom(true)
+        setScale(clamped)
+        requestAnimationFrame(() => {
+          scroller.scrollLeft = centerX * ratio - scroller.clientWidth / 2
+          scroller.scrollTop = centerY * ratio - scroller.clientHeight / 2
+        })
+      }, [])
+
+      useEffect(() => {
+        let alive = true
+        let objectUrl
+        setStatus('loading')
+        setUrl('')
+        setError('')
+        setBytes(undefined)
+        setDimensions(undefined)
+        void (async () => {
+          const data = await readImageBytes(remote, sessionId, path, signal)
+          if (!alive) return
+          if (data.tooLarge === true) {
+            setStatus('tooLarge')
+            return
+          }
+          if (data.error !== undefined) {
+            setError(data.code === 'workspace-file/not-found' ? t('notFound') : t('readFailed'))
+            setStatus('error')
+            return
+          }
+          const blob = new Blob([data.bytes], { type: IMAGE_MIME[extensionOf(path)] ?? 'application/octet-stream' })
+          objectUrl = URL.createObjectURL(blob)
+          setUrl(objectUrl)
+          setBytes(data.size)
+          setStatus('ready')
+        })()
+        return () => {
+          alive = false
+          if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
+        }
+      }, [remote, sessionId, path, signal, t])
+
+      // Wheel zoom and container-fit follow the visible image area.
+      useEffect(() => {
+        if (status !== 'ready') return undefined
+        const scroller = scrollerRef.current
+        if (scroller === null) return undefined
+        const onWheel = (event) => {
+          event.preventDefault()
+          const unit = event.deltaMode === 1 ? 0.05 : event.deltaMode === 2 ? 0.5 : 0.0015
+          zoomTo(scaleRef.current * Math.exp(-event.deltaY * unit))
+        }
+        scroller.addEventListener('wheel', onWheel, { passive: false })
+        let observer
+        if (typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(() => {
+            if (!customRef.current) applyFit()
+          })
+          observer.observe(scroller)
+        }
+        return () => {
+          scroller.removeEventListener('wheel', onWheel)
+          if (observer !== undefined) observer.disconnect()
+        }
+      }, [status, zoomTo, applyFit])
+
+      // A tab opened in the background measures zero; fit it once it is visible.
+      useEffect(() => {
+        if (!active || status !== 'ready' || customRef.current) return undefined
+        const frame = requestAnimationFrame(() => applyFit())
+        return () => cancelAnimationFrame(frame)
+      }, [active, status, applyFit])
+
+      const onImageLoad = (event) => {
+        const width = event.currentTarget.naturalWidth
+        const height = event.currentTarget.naturalHeight
+        if (width <= 0 || height <= 0) return
+        const dims = { width, height }
+        dimsRef.current = dims
+        setDimensions(dims)
+        applyFit()
+      }
+
+      if (status === 'error') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, error === '' ? t('readFailed') : error),
+          h('div', { className: 'bpnd-notice-sub' }, path))
+      }
+      if (status === 'tooLarge') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, t('imageTooLarge')),
+          h('div', { className: 'bpnd-notice-sub' }, path))
+      }
+      if (status === 'loading') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('loading')))
+      }
+
+      const meta = []
+      if (bytes !== undefined) meta.push(formatBytes(bytes))
+      if (dimensions !== undefined) meta.push(`${dimensions.width}×${dimensions.height}`)
+      const imageStyle = dimensions === undefined
+        ? { maxWidth: 'none', maxHeight: 'none' }
+        : {
+          width: `${dimensions.width * scale}px`,
+          height: `${dimensions.height * scale}px`,
+          maxWidth: 'none',
+          maxHeight: 'none',
+        }
+      return h('div', { className: 'bpnd-image-body' },
+        h('div', { className: 'bpnd-image-tools' },
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool', title: t('zoomOut'),
+            onClick: () => zoomTo(scaleRef.current / 1.25),
+          }, '−'),
+          h('span', { className: 'bpnd-image-zoom' }, `${Math.round(scale * 100)}%`),
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool', title: t('zoomIn'),
+            onClick: () => zoomTo(scaleRef.current * 1.25),
+          }, '+'),
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool',
+            onClick: applyFit,
+          }, t('fit')),
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool',
+            title: '100%',
+            onClick: () => zoomTo(1),
+          }, '100%'),
+        ),
+        h('div', { className: 'bpnd-image-scroll', ref: scrollerRef },
+          h('div', { className: 'bpnd-image-canvas' },
+            h('img', {
+              src: url,
+              alt: nameOf(path),
+              style: imageStyle,
+              onLoad: onImageLoad,
+              onError: () => {
+                setStatus('error')
+                setError(t('readFailed'))
+              },
+            }))),
+        h('div', { className: 'bpnd-status' },
+          h('span', { className: 'bpnd-status-path', title: path }, path),
+          h('span', { className: 'bpnd-status-meta' }, meta.join(' · ')),
+        ),
+      )
+    }
+
+    /** Route images to their own view; everything else uses the text editor. */
+    function FileDoc(props) {
+      return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
+    }
+
+    function TextDoc({ sessionId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -3001,6 +3306,11 @@ window.__ModuleLoader__.load({
       const [selectionAction, setSelectionAction] = useState(null)
       const [addDialog, setAddDialog] = useState(null)
       const [externalNotice, setExternalNotice] = useState(null)
+      const kind = viewKindOf(path)
+      const canPreview = kind === 'markdown' || kind === 'html'
+      const [mode, setMode] = useState(kind === 'markdown' ? 'preview' : 'source')
+      const effectiveMode = canPreview ? mode : 'source'
+      const [previewText, setPreviewText] = useState('')
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
@@ -3018,6 +3328,10 @@ window.__ModuleLoader__.load({
       pathRef.current = path
       zoomRef.current = zoom
       dirtyListener.current = onDirtyChange
+
+      const previewHtml = useMemo(() => (
+        kind === 'markdown' && effectiveMode === 'preview' ? renderMarkdown(previewText) : ''
+      ), [kind, effectiveMode, previewText])
 
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
@@ -3075,6 +3389,7 @@ window.__ModuleLoader__.load({
             return
           }
           textRef.current = data.text
+          setPreviewText(data.text)
           hashRef.current = data.hash
           setEncoding(data.encoding)
           setEol(data.eol)
@@ -3304,6 +3619,20 @@ window.__ModuleLoader__.load({
         pushReference(dialog)
       }, [addDialog, save, pushReference])
 
+      const switchToPreview = useCallback(() => {
+        if (!canPreview) return
+        const view = viewRef.current
+        if (view !== null) setPreviewText(view.state.doc.toString())
+        setSelectionAction(null)
+        setMode('preview')
+      }, [canPreview])
+
+      const switchToSource = useCallback(() => {
+        setMode('source')
+        const view = viewRef.current
+        if (view !== null) requestAnimationFrame(() => view.requestMeasure())
+      }, [])
+
       // Replacement for a dirty buffer on disk: hash and line endings reset.
       const reload = useCallback(async () => {
         const data = await readContent()
@@ -3321,6 +3650,7 @@ window.__ModuleLoader__.load({
         setEncoding(data.encoding)
         setEol(data.eol)
         setBytes(data.bytes)
+        setPreviewText(data.text)
         const view = viewRef.current
         if (view !== null && view.state.doc.toString() !== data.text) {
           suppressDirty.current = true
@@ -3363,6 +3693,7 @@ window.__ModuleLoader__.load({
           setEncoding(data.encoding)
           setEol(data.eol)
           setBytes(data.bytes)
+          setPreviewText(data.text)
           setExternalNotice(null)
           return
         }
@@ -3385,6 +3716,7 @@ window.__ModuleLoader__.load({
         setEncoding(data.encoding)
         setEol(data.eol)
         setBytes(data.bytes)
+        setPreviewText(data.text)
         setExternalNotice(null)
       }, [readContent, status, t])
       const syncRef = useRef(syncFromDisk)
@@ -3534,6 +3866,18 @@ window.__ModuleLoader__.load({
         )
 
       return h('div', { className: 'bpnd-editor-body' },
+        canPreview ? h('div', { className: 'bpnd-doc-toolbar' },
+          h('button', {
+            type: 'button',
+            className: 'bpnd-view-btn' + (effectiveMode === 'preview' ? ' is-active' : ''),
+            onClick: switchToPreview,
+          }, kind === 'html' ? t('browser') : t('preview')),
+          h('button', {
+            type: 'button',
+            className: 'bpnd-view-btn' + (effectiveMode === 'source' ? ' is-active' : ''),
+            onClick: switchToSource,
+          }, t('source')),
+        ) : null,
         externalNotice === null ? null : h('div', {
           className: 'bpnd-external-note' + (externalNotice.kind === 'error' ? ' is-error' : ''),
         },
@@ -3550,7 +3894,11 @@ window.__ModuleLoader__.load({
             onClick: () => setExternalNotice(null),
           }, '×'),
         ),
-        h('div', { className: 'bpnd-cm-wrap', ref: cmWrap },
+        h('div', {
+          className: 'bpnd-cm-wrap',
+          ref: cmWrap,
+          style: effectiveMode === 'source' ? undefined : { display: 'none' },
+        },
           h('div', { className: 'bpnd-cm', ref: container }),
           selectionAction === null ? null : h('button', {
             type: 'button',
@@ -3564,6 +3912,21 @@ window.__ModuleLoader__.load({
             onClick: addSelectionToChat,
           }, t('addToChat')),
         ),
+        effectiveMode === 'preview' && kind === 'markdown'
+          ? h('div', {
+            className: 'bpnd-preview bpnd-md',
+            dangerouslySetInnerHTML: { __html: previewHtml },
+          })
+          : null,
+        effectiveMode === 'preview' && kind === 'html'
+          ? h('div', { className: 'bpnd-preview is-html' },
+            h('iframe', {
+              className: 'bpnd-html-frame',
+              sandbox: 'allow-scripts allow-forms allow-popups allow-modals',
+              srcDoc: previewText,
+              title: path,
+            }))
+          : null,
         saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
         h('div', { className: 'bpnd-status' },
           h('span', { className: 'bpnd-status-path', title: path }, path),
@@ -3826,6 +4189,40 @@ window.__ModuleLoader__.load({
 
       /* File area: the editor fills the pane; the paged preview stays for big files. */
       .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+      .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: .35em; padding: .3em .8em; border-bottom: 1px solid rgba(127,127,127,.14); }
+      .bpnd-view-btn { background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; border-radius: 4px; font: inherit; font-size: .82em; line-height: 1.7; padding: 0 .55em; cursor: pointer; opacity: .7; }
+      .bpnd-view-btn:hover { background: rgba(127,127,127,.14); opacity: 1; }
+      .bpnd-view-btn.is-active { background: rgba(112,168,255,.18); border-color: rgba(112,168,255,.45); opacity: 1; }
+      .bpnd-preview { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .8em 1.2em; }
+      .bpnd-preview.is-html { padding: 0; display: flex; }
+      .bpnd-html-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #fff; }
+      .bpnd-md { line-height: 1.6; }
+      .bpnd-md > :first-child { margin-top: 0; }
+      .bpnd-md h1, .bpnd-md h2, .bpnd-md h3, .bpnd-md h4 { line-height: 1.3; margin: 1em 0 .45em; }
+      .bpnd-md h1 { font-size: 1.5em; }
+      .bpnd-md h2 { font-size: 1.3em; }
+      .bpnd-md h3 { font-size: 1.15em; }
+      .bpnd-md h4 { font-size: 1em; }
+      .bpnd-md p { margin: .55em 0; }
+      .bpnd-md ul, .bpnd-md ol { padding-left: 1.5em; margin: .5em 0; }
+      .bpnd-md li { margin: .15em 0; }
+      .bpnd-md a { color: rgb(112,168,255); }
+      .bpnd-md code { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; background: rgba(127,127,127,.13); padding: .05em .3em; border-radius: 3px; font-size: .92em; }
+      .bpnd-md pre { background: rgba(127,127,127,.1); padding: .6em .8em; border-radius: 6px; overflow: auto; }
+      .bpnd-md pre code { background: transparent; padding: 0; font-size: 1em; }
+      .bpnd-md blockquote { margin: .6em 0; padding: .1em .9em; border-left: 3px solid rgba(112,168,255,.45); opacity: .85; }
+      .bpnd-md table { border-collapse: collapse; margin: .6em 0; }
+      .bpnd-md th, .bpnd-md td { border: 1px solid rgba(127,127,127,.3); padding: .25em .55em; }
+      .bpnd-md img { max-width: 100%; height: auto; }
+      .bpnd-md hr { border: 0; border-top: 1px solid rgba(127,127,127,.25); margin: 1em 0; }
+      .bpnd-image-body { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .bpnd-image-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 1em; }
+      .bpnd-image-canvas { display: inline-flex; min-width: 100%; min-height: 100%; align-items: center; justify-content: center; }
+      .bpnd-image-canvas img { display: block; }
+      .bpnd-image-tools { position: absolute; top: .55em; right: .75em; z-index: 2; display: flex; align-items: center; gap: .1em; padding: .1em .25em; border-radius: 6px; border: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.16); backdrop-filter: blur(2px); }
+      .bpnd-image-tool { background: transparent; border: 0; color: inherit; font: inherit; font-size: .8em; line-height: 1.7; padding: 0 .4em; border-radius: 4px; cursor: pointer; }
+      .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
+      .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
       .bpnd-cm-wrap { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
       .bpnd-external-note { flex: 0 0 auto; display: flex; align-items: center; gap: .5em; padding: .3em .8em; font-size: .78em; background: rgba(246,190,96,.12); border-bottom: 1px solid rgba(246,190,96,.35); }
       .bpnd-external-note.is-error { background: rgba(229,83,75,.1); border-bottom-color: rgba(229,83,75,.35); }
