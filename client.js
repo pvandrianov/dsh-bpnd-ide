@@ -287,27 +287,143 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * One zoom shared by every open panel, so the tree and the file area keep
-     * the same size while both are on screen (split panes) and after switching.
+     * User settings: the Host config form is the source of truth, with a local
+     * mirror for the first paint and for compositions without settings.
+     *
+     * The plugin entry id is the profile row id from cordis.patch.yml.
      */
-    let zoomValue = readZoom()
-    const zoomWatchers = new Set()
+    const SETTINGS_ENTRY = 'bpnd-ide'
+    const SETTINGS_KEY = 'bpnd-ide.settings.v1'
+    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false })
+    const SETTINGS_KEYS = ['zoom', 'showHidden']
 
-    function useZoom() {
-      const [zoom, setLocal] = useState(zoomValue)
+    /** Local mirror, also the migration source for the old zoom key. */
+    function readLocalSettings() {
+      const local = { ...SETTINGS_DEFAULTS, zoom: readZoom() }
+      try {
+        const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')
+        if (raw !== null && typeof raw === 'object') {
+          if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
+          if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
+        }
+      } catch { /* ignore broken or unavailable storage */ }
+      return local
+    }
+
+    let settingsForm
+    let settingsValues = readLocalSettings()
+    const settingsListeners = new Map()
+    let pendingSettingsWrites = 0
+    let settingsMigrationDone = false
+
+    function notifySetting(key) {
+      const listeners = settingsListeners.get(key)
+      if (listeners === undefined) return
+      for (const listener of listeners) listener()
+    }
+
+    function writeLocalSettings() {
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settingsValues))
+        localStorage.setItem(ZOOM_KEY, String(settingsValues.zoom))
+      } catch { /* ignore quota */ }
+    }
+
+    /** Change one user setting: update the UI at once, then persist it. */
+    function settingsSet(key, value) {
+      if (settingsValues[key] === value) return
+      settingsValues = { ...settingsValues, [key]: value }
+      writeLocalSettings()
+      notifySetting(key)
+      if (settingsForm === undefined) return
+      const snapshot = settingsForm.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable) return
+      pendingSettingsWrites += 1
+      void settingsForm.set(key, value).then((accepted) => {
+        if (!accepted) console.warn('[bpnd-ide] settings write refused:', key)
+      }).catch((error) => {
+        console.warn('[bpnd-ide] settings write failed:', key, error)
+      }).finally(() => {
+        pendingSettingsWrites -= 1
+        adoptSettings()
+      })
+    }
+
+    /**
+     * Adopt the Host section once its writes settle. The first ready snapshot
+     * also migrates local values that the user has not saved to the Host yet.
+     */
+    function adoptSettings() {
+      if (settingsForm === undefined || pendingSettingsWrites > 0) return
+      const snapshot = settingsForm.getSnapshot()
+      if (snapshot.status !== 'ready' || snapshot.value === undefined) return
+      if (!settingsMigrationDone && snapshot.writable) {
+        settingsMigrationDone = true
+        const user = snapshot.user !== null && typeof snapshot.user === 'object' ? snapshot.user : {}
+        const ops = []
+        if (!('zoom' in user) && settingsValues.zoom !== SETTINGS_DEFAULTS.zoom) {
+          ops.push({ op: 'set', path: ['zoom'], value: settingsValues.zoom })
+        }
+        if (!('showHidden' in user) && settingsValues.showHidden !== SETTINGS_DEFAULTS.showHidden) {
+          ops.push({ op: 'set', path: ['showHidden'], value: settingsValues.showHidden })
+        }
+        if (ops.length > 0 && snapshot.writable) {
+          pendingSettingsWrites += 1
+          void settingsForm.mutate(ops).catch((error) => {
+            console.warn('[bpnd-ide] settings migration failed:', error)
+          }).finally(() => {
+            pendingSettingsWrites -= 1
+            adoptSettings()
+          })
+          return
+        }
+      }
+      let changed = false
+      const next = { ...settingsValues }
+      for (const key of SETTINGS_KEYS) {
+        const value = snapshot.value[key]
+        if (value !== undefined && next[key] !== value) {
+          next[key] = value
+          changed = true
+        }
+      }
+      if (!changed) return
+      settingsValues = next
+      writeLocalSettings()
+      for (const key of SETTINGS_KEYS) notifySetting(key)
+    }
+
+    /** Bind the Host config form; absent services leave the local mirror in charge. */
+    function initSettings(scope) {
+      try {
+        settingsForm = scope.configForms.get(SETTINGS_ENTRY)
+      } catch (error) {
+        console.warn('[bpnd-ide] settings form unavailable; using browser storage', error)
+        settingsForm = undefined
+        return
+      }
+      adoptSettings()
+      scope.effect(() => settingsForm.subscribe(adoptSettings), 'bpnd-ide: settings adoption')
+    }
+
+    /** Subscribe one component to a setting; the store is shared by all panels. */
+    function useSettingsValue(key) {
+      const [value, setValue] = useState(settingsValues[key])
       useEffect(() => {
-        zoomWatchers.add(setLocal)
-        setLocal(zoomValue)
-        return () => { zoomWatchers.delete(setLocal) }
-      }, [])
-      const setZoom = useCallback((next) => {
-        const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((typeof next === 'function' ? next(zoomValue) : next) * 10) / 10))
-        if (value === zoomValue) return
-        zoomValue = value
-        try { localStorage.setItem(ZOOM_KEY, String(zoomValue)) } catch { /* ignore quota */ }
-        for (const watcher of zoomWatchers) watcher(zoomValue)
-      }, [])
-      return [zoom, setZoom]
+        const listener = () => setValue(settingsValues[key])
+        let listeners = settingsListeners.get(key)
+        if (listeners === undefined) {
+          listeners = new Set()
+          settingsListeners.set(key, listeners)
+        }
+        listeners.add(listener)
+        setValue(settingsValues[key])
+        return () => {
+          listeners.delete(listener)
+          if (listeners.size === 0) settingsListeners.delete(key)
+        }
+      }, [key])
+      return value
     }
 
     /** Tree column width in the split view: px, persisted, clamped. */
@@ -636,7 +752,8 @@ window.__ModuleLoader__.load({
      * viewer, so the file area is always ours.
      */
     function IdePanel({ sessionId, remote, t, signal }) {
-      const [zoom, setZoom] = useZoom()
+      const zoom = useSettingsValue('zoom')
+      const showHidden = useSettingsValue('showHidden')
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       const [active, setActive] = useState('')
@@ -644,10 +761,14 @@ window.__ModuleLoader__.load({
       const treeWidthRef = useRef(treeWidth)
       const [resizing, setResizing] = useState(false)
       const drag = useRef({ x: 0, width: treeWidth })
-      const [showHidden, setShowHidden] = useState(false)
       const [refreshSerial, setRefreshSerial] = useState(0)
       const [menuOpen, setMenuOpen] = useState(false)
       const menuRef = useRef(null)
+
+      const setZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
+        settingsSet('zoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
 
       useEffect(() => { docsRef.current = docs }, [docs])
       useEffect(() => { treeWidthRef.current = treeWidth }, [treeWidth])
@@ -774,7 +895,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
                 className: 'bpnd-menu-item',
-                onClick: () => setShowHidden((value) => !value),
+                onClick: () => settingsSet('showHidden', !showHidden),
               }, t(showHidden ? 'hideHidden' : 'showHidden')),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
@@ -1032,6 +1153,9 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles'],
 
       apply(ctx) {
+        // Host-backed user settings (zoom, hidden files), with a local mirror.
+        // Optional: a composition without the settings service still works.
+        ctx.inject(['configForms'], (child) => { initSettings(child) })
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
