@@ -158,13 +158,50 @@ window.__ModuleLoader__.load({
       '.npmrc': ['NPM', '#F07A7A', '#B02A2A'],
     }
 
+    /** Explicit labels for extensions whose four-letter cut reads badly. */
+    const ABBR = {
+      properties: 'PROP',
+      graphql: 'GQL',
+      gql: 'GQL',
+      markdown: 'MD',
+      jsonc: 'JSON',
+      svelte: 'SVLT',
+      astro: 'AST',
+      ps1: 'PS1',
+      psm1: 'PSM',
+      sh: 'SH',
+      bash: 'SH',
+      zsh: 'SH',
+      yml: 'YML',
+      yaml: 'YAML',
+      html: 'HTML',
+      htm: 'HTML',
+      scss: 'SCSS',
+      sass: 'SASS',
+      less: 'LESS',
+      toml: 'TOML',
+      webp: 'WEBP',
+      jpeg: 'JPG',
+      flac: 'FLAC',
+      woff2: 'WOFF',
+      bisign: 'SIGN',
+      rvmat: 'MAT',
+      p3d: 'P3D',
+      png: 'PNG',
+      jpg: 'JPG',
+      gif: 'GIF',
+      mjs: 'MJS',
+      cjs: 'CJS',
+      json: 'JSON',
+    }
+
     const GENERIC = ['#E6EAF0', '#B0B5BE']
 
     /** Resolve label and gradient for one entry name. */
     function styleFor(name) {
       const ext = extensionOf(name)
       if (ext && PALETTE[ext]) {
-        return { colors: PALETTE[ext], label: ext.slice(0, 4).toUpperCase() }
+        return { colors: PALETTE[ext], label: ABBR[ext] ?? ext.slice(0, 4).toUpperCase() }
       }
       const byName = NAME_STYLE[name]
       if (byName) return { colors: [byName[1], byName[2]], label: byName[0] }
