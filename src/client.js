@@ -622,17 +622,14 @@ window.__ModuleLoader__.load({
       return /[\s"]/u.test(target) ? `@"${target}"` : `@${target}`
     }
 
-    /** One structured composer reference for a dragged tree entry. */
-    function referenceOf(item) {
+    /** One native quote carrying a reference token and a readable label. */
+    function quoteOf(item) {
       const folder = item.kind === 'folder'
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
       return {
-        source: 'reference',
-        ref: token,
-        label: folder ? `${name}/` : name,
-        appearance: folder ? 'folder' : 'file',
-        clipboardText: token,
+        text: token,
+        summary: { label: folder ? `${name}/` : name, title: item.path },
       }
     }
 
@@ -1529,7 +1526,7 @@ window.__ModuleLoader__.load({
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
      */
-    function IdePanel({ sessionId, remote, t, signal, insertReferences }) {
+    function IdePanel({ sessionId, remote, t, signal, insertQuotes }) {
       const zoom = useSettingsValue('zoom')
       const showHidden = useSettingsValue('showHidden')
       const [docs, setDocs] = useState([])
@@ -1559,8 +1556,8 @@ window.__ModuleLoader__.load({
       const [expandRequest, setExpandRequest] = useState(null)
       const [dropHint, setDropHint] = useState(false)
       const chatDrag = useRef(null)
-      const insertChatRef = useRef(insertReferences)
-      insertChatRef.current = insertReferences
+      const insertChatRef = useRef(insertQuotes)
+      insertChatRef.current = insertQuotes
 
       const setZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
@@ -1640,9 +1637,9 @@ window.__ModuleLoader__.load({
           event.preventDefault()
           event.stopPropagation()
           finish()
-          const references = items.map(referenceOf)
+          const quotes = items.map(quoteOf)
           const insert = insertChatRef.current
-          const result = typeof insert === 'function' ? insert(sessionId, references) : false
+          const result = typeof insert === 'function' ? insert(sessionId, quotes) : false
           Promise.resolve(result).then((ok) => {
             setCopyNotice(ok === true
               ? { text: t('addedToChat'), error: false }
@@ -3391,7 +3388,7 @@ window.__ModuleLoader__.load({
         remote: props.remote,
         t,
         signal: info?.tab?.signal,
-        insertReferences: props.insertReferences,
+        insertQuotes: props.insertQuotes,
       })
     }
 
@@ -3528,25 +3525,17 @@ window.__ModuleLoader__.load({
         ctx.inject(['configForms'], (child) => { initSettings(child) })
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
 
-        // The panel drops references into the conversation composer through the
-        // public input facade. The dock bridge supplies the revision-guarded
-        // insertion span; a missing Session or composer refuses the drop.
-        const insertReferences = (sessionId, references) => {
+        // Dragged entries become native composer quotes: the quote text is the
+        // reference token the model receives, the summary is the readable label.
+        // The quote chip carries its own remove button, so no span bookkeeping.
+        const insertQuotes = (sessionId, quotes) => {
           const actions = composerActions.get(sessionId)
-          const sessions = ctx.get('sessions')
-          const conversation = ctx.get('conversation')
-          if (actions === undefined || sessions === undefined || conversation === undefined) return false
-          const binding = sessions.binding(sessionId)
-          if (binding === undefined) return false
-          const input = conversation.input.for(binding.ctx)
+          if (actions === undefined) return false
           let inserted = 0
-          for (const reference of references) {
-            const span = actions.captureInsertion()
-            if (!input.insertReference(reference, span)) break
-            inserted += 1
+          for (const quote of quotes) {
+            if (actions.insertQuote(quote.text, quote.summary)) inserted += 1
           }
           if (inserted === 0) return false
-          input.focus()
           actions.persistDraft()
           return true
         }
@@ -3592,7 +3581,7 @@ window.__ModuleLoader__.load({
         }, (props) => h(Panel, {
           ...props,
           remote: ctx.remote,
-          insertReferences,
+          insertQuotes,
         }))), 'bpnd-ide: tab body')
 
         // The live chip title: a file's own name even for a tab whose title was
