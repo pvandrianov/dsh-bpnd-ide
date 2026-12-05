@@ -12,7 +12,8 @@
  * is a JSON operation and `recordInput: false` keeps it out of the session log.
  */
 
-import { lstat, mkdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 /** Services this plugin waits for before applying. */
@@ -263,6 +264,218 @@ async function pathEntry(ctx, invocation, request) {
 }
 
 /**
+ * Move one file or folder into another folder inside the workspace.
+ * @param ctx - host context carrying the Session store.
+ * @param invocation - command invocation with the receiving Agent.
+ * @param request - parsed JSON move operation.
+ * @returns the command result rendered by the dispatching UI.
+ */
+async function moveEntry(ctx, invocation, request) {
+  const path = typeof request?.path === 'string' ? request.path : ''
+  const dir = typeof request?.dir === 'string' ? request.dir : ''
+  const parts = relativePathParts(path)
+  if (parts === undefined || relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const sourceParent = await resolveParent(workspace.baseReal, parts.dir)
+  if (sourceParent === undefined || !insideWorkspace(sourceParent, workspace.baseReal)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  const source = join(sourceParent, parts.name)
+  if (dirname(source) !== sourceParent) return { kind: 'error', text: 'invalid-path' }
+  try {
+    await lstat(source)
+  } catch (error) {
+    return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'move-failed' }
+  }
+  if (parts.dir === dir) return { kind: 'success', text: 'moved' }
+  const targetParent = await resolveParent(workspace.baseReal, dir)
+  if (targetParent === undefined || !insideWorkspace(targetParent, workspace.baseReal)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  // Refuse to move an entry into itself or below itself. The canonical source
+  // also covers a symlinked folder, whose link path would otherwise look safe.
+  let sourceCanonical
+  try {
+    sourceCanonical = await realpath(source)
+  } catch {
+    sourceCanonical = source
+  }
+  if (targetParent === sourceCanonical || targetParent.startsWith(`${sourceCanonical}${sep}`)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  const destination = join(targetParent, parts.name)
+  if (dirname(destination) !== targetParent) return { kind: 'error', text: 'invalid-path' }
+  try {
+    await lstat(destination)
+    return { kind: 'error', text: 'exists' }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { kind: 'error', text: 'move-failed' }
+  }
+  try {
+    await rename(source, destination)
+  } catch (error) {
+    if (error?.code === 'EEXIST') return { kind: 'error', text: 'exists' }
+    console.warn('[bpnd-ide] move failed:', error)
+    return { kind: 'error', text: 'move-failed' }
+  }
+  return { kind: 'success', text: 'moved' }
+}
+
+/**
+ * Copy one file, folder or symlink without following symlinks.
+ * @param source - canonical source path.
+ * @param destination - destination path that must not exist.
+ * @param info - lstat result for the source.
+ */
+async function copyTree(source, destination, info) {
+  if (info.isSymbolicLink()) {
+    await symlink(await readlink(source), destination)
+    return
+  }
+  if (info.isDirectory()) {
+    await mkdir(destination)
+    for (const name of await readdir(source)) {
+      const child = join(source, name)
+      await copyTree(child, join(destination, name), await lstat(child))
+    }
+    return
+  }
+  if (!info.isFile()) throw new Error('unsupported entry')
+  await copyFile(source, destination, constants.COPYFILE_EXCL)
+}
+
+/** Remove one existing entry; symlinks are unlinked, directories recursively. */
+async function removeEntry(target, info) {
+  if (info.isSymbolicLink() || !info.isDirectory()) await unlink(target)
+  else await rm(target, { recursive: true })
+}
+
+/** Find a free "(copy)" / "(2)" name for a collision in one folder. */
+async function uniqueName(parent, name, mode, isDir) {
+  const dot = isDir ? -1 : name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const ext = dot > 0 ? name.slice(dot) : ''
+  for (let index = 1; index <= 1000; index += 1) {
+    const suffix = mode === 'copy'
+      ? (index === 1 ? ' (copy)' : ` (copy ${index})`)
+      : ` (${index + 1})`
+    const candidate = `${stem}${suffix}${ext}`
+    try {
+      await lstat(join(parent, candidate))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return candidate
+      throw error
+    }
+  }
+  return undefined
+}
+
+/**
+ * Paste a copied or cut entry into a folder. The first attempt reports a
+ * collision; the panel then retries with `onExists: 'rename'` or `'replace'`.
+ * @param ctx - host context carrying the Session store.
+ * @param invocation - command invocation with the receiving Agent.
+ * @param request - parsed JSON paste operation.
+ * @returns the command result; success text is the new workspace-relative path.
+ */
+async function pasteEntry(ctx, invocation, request) {
+  const mode = request?.mode === 'cut' ? 'cut' : request?.mode === 'copy' ? 'copy' : undefined
+  const path = typeof request?.path === 'string' ? request.path : ''
+  const dir = typeof request?.dir === 'string' ? request.dir : ''
+  const onExists = request?.onExists === 'replace' ? 'replace' : request?.onExists === 'rename' ? 'rename' : undefined
+  if (mode === undefined) return { kind: 'error', text: 'invalid-request' }
+  const parts = relativePathParts(path)
+  if (parts === undefined || relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const sourceParent = await resolveParent(workspace.baseReal, parts.dir)
+  if (sourceParent === undefined || !insideWorkspace(sourceParent, workspace.baseReal)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  const source = join(sourceParent, parts.name)
+  let sourceInfo
+  try {
+    sourceInfo = await lstat(source)
+  } catch (error) {
+    return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'paste-failed' }
+  }
+  if (parts.dir === dir) {
+    if (mode === 'cut') return { kind: 'error', text: 'same-location' }
+    // A copy into its own parent collides with the source; let the caller choose.
+  }
+  const targetParent = await resolveParent(workspace.baseReal, dir)
+  if (targetParent === undefined || !insideWorkspace(targetParent, workspace.baseReal)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  let sourceCanonical
+  try {
+    sourceCanonical = await realpath(source)
+  } catch {
+    sourceCanonical = source
+  }
+  if (targetParent === sourceCanonical || targetParent.startsWith(`${sourceCanonical}${sep}`)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  let name = parts.name
+  let destination = join(targetParent, name)
+  if (dirname(destination) !== targetParent) return { kind: 'error', text: 'invalid-path' }
+  let destinationInfo
+  try {
+    destinationInfo = await lstat(destination)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { kind: 'error', text: 'paste-failed' }
+    destinationInfo = undefined
+  }
+  if (destinationInfo !== undefined) {
+    if (onExists === 'replace') {
+      if (source === destination) return { kind: 'error', text: 'exists' }
+      let destinationCanonical
+      try {
+        destinationCanonical = await realpath(destination)
+      } catch {
+        destinationCanonical = destination
+      }
+      // Never delete a destination that contains the source.
+      if (destinationCanonical === sourceCanonical || sourceCanonical.startsWith(`${destinationCanonical}${sep}`)) {
+        return { kind: 'error', text: 'exists' }
+      }
+      try {
+        await removeEntry(destination, destinationInfo)
+      } catch (error) {
+        console.warn('[bpnd-ide] replace failed:', error)
+        return { kind: 'error', text: 'paste-failed' }
+      }
+    } else if (onExists === 'rename') {
+      let candidate
+      try {
+        candidate = await uniqueName(targetParent, parts.name, mode, sourceInfo.isDirectory())
+      } catch (error) {
+        console.warn('[bpnd-ide] free name search failed:', error)
+        return { kind: 'error', text: 'paste-failed' }
+      }
+      if (candidate === undefined) return { kind: 'error', text: 'exists' }
+      name = candidate
+      destination = join(targetParent, name)
+    } else {
+      return { kind: 'error', text: 'exists' }
+    }
+  }
+  try {
+    if (mode === 'copy') await copyTree(source, destination, sourceInfo)
+    else await rename(source, destination)
+  } catch (error) {
+    if (mode === 'copy') {
+      try { await rm(destination, { recursive: true, force: true }) } catch { /* best effort */ }
+    }
+    if (error?.code === 'EXDEV') return { kind: 'error', text: 'cross-device' }
+    console.warn('[bpnd-ide] paste failed:', error)
+    return { kind: 'error', text: mode === 'copy' ? 'copy-failed' : 'move-failed' }
+  }
+  return { kind: 'success', text: dir === '' ? name : `${dir}/${name}` }
+}
+
+/**
  * Dispatch one JSON file action from the panel.
  * @param ctx - host context carrying the Session store.
  * @param invocation - command invocation with the receiving Agent and JSON input.
@@ -277,6 +490,8 @@ async function handleCommand(ctx, invocation) {
   }
   if (request?.action === 'delete') return deleteEntry(ctx, invocation, request)
   if (request?.action === 'rename') return renameEntry(ctx, invocation, request)
+  if (request?.action === 'move') return moveEntry(ctx, invocation, request)
+  if (request?.action === 'paste') return pasteEntry(ctx, invocation, request)
   if (request?.action === 'path') return pathEntry(ctx, invocation, request)
   return createEntry(ctx, invocation, request)
 }

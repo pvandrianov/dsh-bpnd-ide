@@ -261,6 +261,24 @@ window.__ModuleLoader__.load({
         copyFullPath: 'Copy full path',
         copied: 'Copied',
         copyFailed: 'Could not copy',
+        moveInvalid: 'Cannot move the entry there',
+        moveError: 'Could not move the entry',
+        moved: 'Moved',
+        copy: 'Copy',
+        cut: 'Cut',
+        paste: 'Paste',
+        cutEntry: 'Cut to clipboard',
+        pasteConflictTitle: 'Entry already exists',
+        pasteConflictCopy: 'Copy with a new name or replace the existing entry?',
+        pasteConflictCut: 'Move with a new name or replace the existing entry?',
+        pasteRename: 'With a new name',
+        replace: 'Replace',
+        pasting: 'Pasting…',
+        copying: 'Copying…',
+        moving: 'Moving…',
+        pasteError: 'Could not paste the entry',
+        sameLocation: 'The entry is already in this folder',
+        crossDevice: 'Moving between volumes is not supported',
         guideDescription: 'Workspace tree and file viewer',
       },
       ru: {
@@ -309,6 +327,24 @@ window.__ModuleLoader__.load({
         copyFullPath: 'Скопировать полный путь',
         copied: 'Скопировано',
         copyFailed: 'Не удалось скопировать',
+        moveInvalid: 'Сюда переместить нельзя',
+        moveError: 'Не удалось переместить запись',
+        moved: 'Перемещено',
+        copy: 'Копировать',
+        cut: 'Вырезать',
+        paste: 'Вставить',
+        cutEntry: 'Вырезано',
+        pasteConflictTitle: 'Запись уже существует',
+        pasteConflictCopy: 'Скопировать с новым именем или заменить существующую запись?',
+        pasteConflictCut: 'Переместить с новым именем или заменить существующую запись?',
+        pasteRename: 'С новым именем',
+        replace: 'Заменить',
+        pasting: 'Вставка…',
+        copying: 'Копирование…',
+        moving: 'Перемещение…',
+        pasteError: 'Не удалось вставить запись',
+        sameLocation: 'Запись уже находится в этой папке',
+        crossDevice: 'Перемещение между томами не поддерживается',
         guideDescription: 'Дерево workspace и просмотр файлов',
       },
     }
@@ -566,6 +602,32 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Localized explanation of a failed move command. */
+    function moveErrorText(code, t) {
+      switch (code) {
+        case 'exists': return t('nameExists')
+        case 'invalid-path': return t('moveInvalid')
+        case 'not-found': return t('notFound')
+        case 'no-workspace': return t('noWorkspace')
+        default: return t('moveError')
+      }
+    }
+
+    /** Localized explanation of a failed copy/cut paste. */
+    function pasteErrorText(code, t) {
+      switch (code) {
+        case 'not-found': return t('notFound')
+        case 'same-location': return t('sameLocation')
+        case 'invalid-path': return t('moveInvalid')
+        case 'cross-device': return t('crossDevice')
+        case 'no-workspace': return t('noWorkspace')
+        case 'invalid-name':
+        case 'invalid-request':
+        case 'unavailable': return t('fileActionsUnavailable')
+        default: return t('pasteError')
+      }
+    }
+
     /** Copy text to the OS clipboard; fall back to a hidden textarea. */
     async function copyText(text) {
       try {
@@ -670,7 +732,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One tree row, with an inline rename field while `editing`. */
-    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel }) {
+    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, cut, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
       // A dot entry is a hidden entry shown only while the setting is on.
@@ -705,11 +767,37 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', {
-        className: 'bpnd-row' + (editing ? ' is-editing' : ''),
+        className: 'bpnd-row' + (editing ? ' is-editing' : '') + (dragging ? ' is-drag' : '') + (dropTarget ? ' is-drop' : '') + (cut ? ' is-cut' : ''),
         style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
         role: 'treeitem',
         'aria-expanded': isDir ? isOpen : undefined,
         tabIndex: editing ? -1 : 0,
+        draggable: !editing,
+        onDragStart: (event) => {
+          if (editing) return
+          onDragStartRow?.(event)
+        },
+        onDragEnd: () => onDragEndRow?.(),
+        onDragOver: isDir
+          ? (event) => {
+            if (onDragOverDir?.(event) !== true) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+          }
+          : undefined,
+        onDragLeave: isDir
+          ? (event) => {
+            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+            onDragLeaveDir?.(event)
+          }
+          : undefined,
+        onDrop: isDir
+          ? (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onDropDir?.(event)
+          }
+          : undefined,
         onClick: () => {
           if (editing) return
           isDir ? onToggle(path) : onOpen(path)
@@ -824,9 +912,11 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, clipboard, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
+      const [dragging, setDragging] = useState(null)
+      const [dropDir, setDropDir] = useState(null)
       const alive = useRef(true)
       const nodesRef = useRef(nodes)
       const watches = useRef(new Map())
@@ -951,6 +1041,46 @@ window.__ModuleLoader__.load({
         watch(path)
       }, [expandRequest, load, watch])
 
+      const dragStart = (event, path, isDir) => {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', path)
+        setDragging({ path, kind: isDir ? 'folder' : 'file' })
+      }
+
+      const dragEnd = () => {
+        setDragging(null)
+        setDropDir(null)
+      }
+
+      const canDrop = (dir) => {
+        if (dragging === null) return false
+        if (dir === dragging.path) return false
+        if (dragging.kind === 'folder' && dir.startsWith(`${dragging.path}/`)) return false
+        const parent = dragging.path.includes('/') ? dragging.path.slice(0, dragging.path.lastIndexOf('/')) : ''
+        return parent !== dir
+      }
+
+      const overDir = (dir) => {
+        if (!canDrop(dir)) return false
+        if (dropDir !== dir) setDropDir(dir)
+        return true
+      }
+
+      const leaveDir = (dir) => {
+        if (dropDir === dir) setDropDir(null)
+      }
+
+      const dropInto = (dir) => {
+        if (dragging === null || !canDrop(dir)) {
+          dragEnd()
+          return
+        }
+        const source = dragging.path
+        setDragging(null)
+        setDropDir(null)
+        onMove(source, dir)
+      }
+
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
         key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
@@ -992,6 +1122,14 @@ window.__ModuleLoader__.load({
             busy: renaming?.path === childPath ? renaming.busy : false,
             onRenameCommit,
             onRenameCancel,
+            dragging: dragging?.path === childPath,
+            dropTarget: dropDir === childPath,
+            cut: clipboard?.mode === 'cut' && clipboard.path === childPath,
+            onDragStartRow: (event) => dragStart(event, childPath, entry.type === 'directory'),
+            onDragEndRow: dragEnd,
+            onDragOverDir: () => overDir(childPath),
+            onDragLeaveDir: () => leaveDir(childPath),
+            onDropDir: () => dropInto(childPath),
           }))
           if (entry.type === 'directory' && expanded.has(childPath)) walk(childPath, depth + 1)
         }
@@ -999,7 +1137,31 @@ window.__ModuleLoader__.load({
       }
       walk('', 0)
 
-      return h(React.Fragment, null,
+      const rootDragOver = (event) => {
+        if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
+        if (!overDir('')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+      }
+
+      const rootDragLeave = (event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        leaveDir('')
+      }
+
+      const rootDrop = (event) => {
+        if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
+        if (!canDrop('')) return
+        event.preventDefault()
+        dropInto('')
+      }
+
+      return h('div', {
+        className: 'bpnd-tree' + (dropDir === '' ? ' is-drop-root' : ''),
+        onDragOver: rootDragOver,
+        onDragLeave: rootDragLeave,
+        onDrop: rootDrop,
+      },
         h('div', { className: 'bpnd-toolbar' },
           h('span', { className: 'bpnd-root' }, 'workspace'),
         ),
@@ -1049,6 +1211,10 @@ window.__ModuleLoader__.load({
       const [renaming, setRenaming] = useState(null)
       const [creating, setCreating] = useState(null)
       const [copyNotice, setCopyNotice] = useState(null)
+      const [moveNotice, setMoveNotice] = useState(null)
+      const [clipboard, setClipboard] = useState(null)
+      const [pasteBusy, setPasteBusy] = useState(null)
+      const [pasteDialog, setPasteDialog] = useState(null)
       const [watchFailed, setWatchFailed] = useState(false)
       const [expandRequest, setExpandRequest] = useState(null)
 
@@ -1206,7 +1372,7 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         const fontSize = BASE_PX * zoom
         const width = Math.ceil(17 * fontSize + 8)
-        const height = Math.ceil(18.5 * fontSize + 16)
+        const height = Math.ceil(24 * fontSize + 16)
         setTreeMenu({
           x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
           y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
@@ -1392,6 +1558,145 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const moveEntry = async (path, dir) => {
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') {
+            setMoveNotice({ text: t('fileActionsUnavailable'), error: true })
+            return
+          }
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('moveError'))), 10000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'move', path, dir })}`, []),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) {
+            setMoveNotice({ text: result?.error?.message || t('moveError'), error: true })
+            return
+          }
+          if (result.value === undefined || result.value === null) {
+            setMoveNotice({ text: t('fileActionsUnavailable'), error: true })
+            return
+          }
+          if (result.value.result.kind === 'error') {
+            setMoveNotice({ text: moveErrorText(result.value.result.text, t), error: true })
+            return
+          }
+          const name = path.split('/').at(-1) ?? ''
+          renameDocs(path, dir === '' ? name : `${dir}/${name}`)
+          if (dir !== '') setExpandRequest({ path: dir, serial: Date.now() })
+          setMoveNotice({ text: t('moved'), error: false })
+        } catch (error) {
+          console.error('[bpnd-ide] move failed:', error)
+          setMoveNotice({ text: String(error?.message ?? error) || t('moveError'), error: true })
+        }
+      }
+
+      const runPaste = async (request) => {
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
+          setPasteBusy(request.mode === 'cut' ? t('moving') : t('copying'))
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('pasteError'))), 120000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'paste', ...request })}`, []),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) return { ok: false, code: result?.error?.message ?? 'failed' }
+          if (result.value === undefined || result.value === null) return { ok: false, code: 'unavailable' }
+          if (result.value.result.kind === 'error') return { ok: false, code: result.value.result.text }
+          return { ok: true, text: result.value.result.text }
+        } catch (error) {
+          console.error('[bpnd-ide] paste failed:', error)
+          return { ok: false, code: String(error?.message ?? error) || 'failed' }
+        } finally {
+          setPasteBusy(null)
+        }
+      }
+
+      const finishPaste = (item, resultPath, replaced) => {
+        if (replaced) forgetDocs(resultPath)
+        if (item.mode === 'cut') {
+          renameDocs(item.path, resultPath)
+          setClipboard((current) => current !== null && current.mode === 'cut' && current.path === item.path ? null : current)
+          setCopyNotice({ text: t('moved'), error: false })
+        } else {
+          setCopyNotice({ text: t('copied'), error: false })
+        }
+        if (item.dir !== '') setExpandRequest({ path: item.dir, serial: Date.now() })
+        setPasteDialog(null)
+      }
+
+      const pasteInto = async (dir) => {
+        const item = clipboard
+        if (item === null) return
+        const parent = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : ''
+        if (item.mode === 'cut' && parent === dir) {
+          setCopyNotice({ text: t('sameLocation'), error: false })
+          return
+        }
+        if (item.kind === 'folder' && (dir === item.path || dir.startsWith(`${item.path}/`))) {
+          setCopyNotice({ text: t('moveInvalid'), error: true })
+          return
+        }
+        const result = await runPaste({ mode: item.mode, path: item.path, dir })
+        if (!result.ok) {
+          console.warn('[bpnd-ide] paste failed:', result.code)
+          if (result.code === 'exists') {
+            const destPath = dir === '' ? item.name : `${dir}/${item.name}`
+            setPasteDialog({
+              mode: item.mode,
+              path: item.path,
+              dir,
+              name: item.name,
+              destPath,
+              canReplace: destPath !== item.path && !item.path.startsWith(`${destPath}/`),
+              busy: false,
+              error: '',
+            })
+            return
+          }
+          setCopyNotice({ text: pasteErrorText(result.code, t), error: true })
+          return
+        }
+        finishPaste({ ...item, dir }, result.text, false)
+      }
+
+      const resolvePaste = async (onExists) => {
+        const dialog = pasteDialog
+        if (dialog === null || dialog.busy) return
+        if (onExists === 'replace' && !dialog.canReplace) return
+        setPasteDialog({ ...dialog, busy: true, error: '' })
+        const item = { mode: dialog.mode, path: dialog.path, dir: dialog.dir, name: dialog.name }
+        const result = await runPaste({ ...item, onExists })
+        if (!result.ok) {
+          console.warn('[bpnd-ide] paste retry failed:', result.code)
+          setPasteDialog({ ...dialog, busy: false, error: pasteErrorText(result.code, t) })
+          return
+        }
+        finishPaste(item, result.text, onExists === 'replace')
+      }
+
+      const closePasteDialog = useCallback(() => {
+        setPasteDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
+      }, [])
+
       const showCopy = async (text) => {
         const ok = await copyText(text)
         setCopyNotice({ text: ok ? t('copied') : t('copyFailed'), error: !ok })
@@ -1426,6 +1731,12 @@ window.__ModuleLoader__.load({
       }, [copyNotice])
 
       useEffect(() => {
+        if (moveNotice === null) return undefined
+        const timer = setTimeout(() => setMoveNotice(null), 1800)
+        return () => clearTimeout(timer)
+      }, [moveNotice])
+
+      useEffect(() => {
         if (deleteDialog === null) return undefined
         const onKey = (event) => {
           if (event.key === 'Escape') closeDeleteDialog()
@@ -1433,6 +1744,15 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKey)
         return () => { document.removeEventListener('keydown', onKey) }
       }, [deleteDialog, closeDeleteDialog])
+
+      useEffect(() => {
+        if (pasteDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') closePasteDialog()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [pasteDialog, closePasteDialog])
 
       const editor = docs.length === 0
         ? h('div', { className: 'bpnd-empty' },
@@ -1471,15 +1791,27 @@ window.__ModuleLoader__.load({
           ),
         )
 
-      const statusText = renaming?.error || creating?.error || copyNotice?.text
+      const menuTarget = treeMenu === null ? undefined : treeMenu.target
+      const menuPasteKindOk = treeMenu !== null && (menuTarget === null || menuTarget.kind === 'folder')
+      const menuPasteDir = menuTarget === null || menuTarget === undefined ? '' : menuTarget.path
+      const menuPasteParent = clipboard === null ? '' : (clipboard.path.includes('/') ? clipboard.path.slice(0, clipboard.path.lastIndexOf('/')) : '')
+      const menuPasteInside = clipboard?.kind === 'folder' && (menuPasteDir === clipboard.path || menuPasteDir.startsWith(`${clipboard.path}/`))
+      const menuPasteNoop = clipboard?.mode === 'cut' && menuPasteParent === menuPasteDir
+      const menuShowPaste = menuPasteKindOk && clipboard !== null && !menuPasteInside && !menuPasteNoop
+
+      const statusText = pasteBusy || renaming?.error || creating?.error || copyNotice?.text || moveNotice?.text
         || (watchFailed ? t('watchOff') : '')
-      const statusTone = renaming?.error || creating?.error || copyNotice?.error
-        ? 'is-error'
-        : copyNotice
-          ? 'is-ok'
-          : watchFailed
-            ? 'is-warn'
-            : ''
+      const statusTone = pasteBusy
+        ? ''
+        : renaming?.error || creating?.error || copyNotice?.error || moveNotice?.error
+          ? 'is-error'
+          : copyNotice
+            ? 'is-ok'
+            : moveNotice
+              ? 'is-ok'
+              : watchFailed
+                ? 'is-warn'
+                : ''
 
       return h('div', { className: 'bpnd-panel' + (resizing ? ' is-resizing' : ''), 'data-bpnd-ide': 'panel' },
         h('style', null, CSS),
@@ -1539,9 +1871,11 @@ window.__ModuleLoader__.load({
               onRenameCommit: commitRename,
               onRenameCancel: () => setRenaming(null),
               creating,
+              clipboard,
               onCreateCommit: commitCreateInline,
               onCreateCancel: () => setCreating(null),
               onWatchFailed: setWatchFailed,
+              onMove: moveEntry,
             }),
           ),
           h('div', {
@@ -1588,8 +1922,43 @@ window.__ModuleLoader__.load({
               }, t('newFile')),
             )
             : null,
-          treeMenu.target !== null && treeMenu.target.kind === 'folder'
+          (treeMenu.target !== null && treeMenu.target.kind === 'folder') || (treeMenu.target === null && menuShowPaste)
             ? h('div', { className: 'bpnd-menu-sep', role: 'separator' })
+            : null,
+          treeMenu.target === null
+            ? null
+            : h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                const target = treeMenu.target
+                setTreeMenu(null)
+                if (target !== null) {
+                  setClipboard({ mode: 'copy', path: target.path, kind: target.kind, name: target.path.split('/').at(-1) ?? '' })
+                  setCopyNotice({ text: t('copied'), error: false })
+                }
+              },
+            }, t('copy')),
+          treeMenu.target === null
+            ? null
+            : h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                const target = treeMenu.target
+                setTreeMenu(null)
+                if (target !== null) {
+                  setClipboard({ mode: 'cut', path: target.path, kind: target.kind, name: target.path.split('/').at(-1) ?? '' })
+                  setCopyNotice({ text: t('cutEntry'), error: false })
+                }
+              },
+            }, t('cut')),
+          menuShowPaste
+            ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setTreeMenu(null)
+                void pasteInto(menuPasteDir)
+              },
+            }, t('paste'))
             : null,
           treeMenu.target === null
             ? null
@@ -1670,6 +2039,39 @@ window.__ModuleLoader__.load({
                 disabled: deleteDialog.busy,
                 onClick: () => { void submitDelete() },
               }, deleteDialog.busy ? t('deleting') : t('delete')),
+            ),
+          ),
+        ),
+        pasteDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) closePasteDialog()
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+            h('div', { className: 'bpnd-dialog-title' }, t('pasteConflictTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, pasteDialog.destPath),
+            h('div', { className: 'bpnd-dialog-warning' }, pasteDialog.mode === 'cut'
+              ? t('pasteConflictCut')
+              : t('pasteConflictCopy')),
+            pasteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, pasteDialog.error),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: pasteDialog.busy,
+                onClick: closePasteDialog,
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary',
+                disabled: pasteDialog.busy,
+                onClick: () => { void resolvePaste('rename') },
+              }, pasteDialog.busy ? t('pasting') : t('pasteRename')),
+              pasteDialog.canReplace
+                ? h('button', {
+                  type: 'button', className: 'bpnd-dialog-btn is-danger',
+                  disabled: pasteDialog.busy,
+                  onClick: () => { void resolvePaste('replace') },
+                }, t('replace'))
+                : null,
             ),
           ),
         ),
@@ -1847,7 +2249,7 @@ window.__ModuleLoader__.load({
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
-      .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; }
+      .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; }
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
       .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); }
       body[data-ds-dark-theme] .bpnd-dialog { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 12px 32px rgba(0,0,0,.55); }
@@ -1872,12 +2274,14 @@ window.__ModuleLoader__.load({
       .bpnd-status-msg.is-ok { color: #7ccf8a; }
       .bpnd-status-msg.is-warn { opacity: .7; }
       .bpnd-tree-pane { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 200px; max-width: 60%; min-height: 0; }
+      .bpnd-tree { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      .bpnd-tree.is-drop-root { background: rgba(112,168,255,.06); box-shadow: inset 0 0 0 1px rgba(112,168,255,.25); }
       .bpnd-splitter { flex: 0 0 5px; cursor: col-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
       .bpnd-splitter:hover, .bpnd-panel.is-resizing .bpnd-splitter { background: rgba(127,127,127,.35); }
       .bpnd-panel.is-resizing { user-select: none; cursor: col-resize; }
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.18); scrollbar-width: thin; }
-      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: .86em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
+      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
       .bpnd-doc-tab:hover { background: rgba(127,127,127,.08); opacity: 1; }
       .bpnd-doc-tab.is-active { background: rgba(127,127,127,.14); opacity: 1; box-shadow: inset 0 -2px 0 rgba(112,168,255,.8); }
       .bpnd-doc-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1894,6 +2298,9 @@ window.__ModuleLoader__.load({
       .bpnd-row { display: flex; align-items: center; gap: .55em; height: 2.15em; padding-right: .6em; cursor: pointer; user-select: none; outline: none; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
+      .bpnd-row.is-drag { opacity: .5; }
+      .bpnd-row.is-cut { opacity: .55; }
+      .bpnd-row.is-drop { background: rgba(112,168,255,.16); box-shadow: inset 0 0 0 1px rgba(112,168,255,.55); }
       .bpnd-row.is-editing { cursor: default; }
       .bpnd-rename { flex: 1 1 auto; min-width: 0; height: 1.8em; background: rgba(127,127,127,.08); border: 1px solid rgba(112,168,255,.85); border-radius: 4px; color: inherit; font: inherit; padding: 0 .35em; outline: none; }
       .bpnd-rename:disabled { opacity: .6; }
