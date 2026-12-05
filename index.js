@@ -6,21 +6,28 @@
  * needs its own explanation), and the user-settings schema the panel reads and
  * writes through the Host settings service.
  *
- * File creation rides the human-command registry: the browser has no generic
- * Host-call channel for a plugin, while a command handler runs Host-side with
- * the receiving Session. The command is also visible as `/bpnd-ide`; its input
- * is a JSON operation and `recordInput: false` keeps it out of the session log.
+ * File actions and the editor's saves ride the human-command registry: the
+ * browser has no generic Host-call channel for a plugin, while a command
+ * handler runs Host-side with the receiving Session. The command is also
+ * visible as `/bpnd-ide`; its input is a JSON operation and
+ * `recordInput: false` keeps it out of the session log. File content never
+ * travels through the command result (the command log would record it); the
+ * panel reads bytes through `workspaceFiles.readBytes` instead.
  */
 
 import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
 
 /** Slash command used by the panel as its Host-call channel. */
 const CREATE_COMMAND = 'bpnd-ide'
+
+/** Largest file the panel opens in the editor, in bytes. */
+const EDIT_LIMIT = 1024 * 1024
 
 /** Windows-reserved device names, with or without an extension. */
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
@@ -263,6 +270,195 @@ async function pathEntry(ctx, invocation, request) {
   return { kind: 'success', text: join(workspace.base, parts.dir, parts.name) }
 }
 
+/** Reduce CRLF and lone CR to LF, the form the editor exchanges with the Host. */
+function normalizeNewlines(text) {
+  return text.replace(/\r\n?/gu, '\n')
+}
+
+/** The dominant line ending of a file, defaulting to LF for new content. */
+function detectEol(text) {
+  let crlf = 0
+  let lf = 0
+  let cr = 0
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '\r' && text[index] !== '\n') continue
+    if (text[index] === '\r') {
+      if (text[index + 1] === '\n') {
+        crlf += 1
+        index += 1
+      } else {
+        cr += 1
+      }
+    } else {
+      lf += 1
+    }
+  }
+  if (crlf === 0 && lf === 0 && cr === 0) return 'lf'
+  if (crlf >= lf && crlf >= cr) return 'crlf'
+  if (cr > lf) return 'cr'
+  return 'lf'
+}
+
+/** Serialize editor text with the requested line ending. */
+function applyEol(text, eol) {
+  const lf = normalizeNewlines(text)
+  if (eol === 'crlf') return lf.replace(/\n/gu, '\r\n')
+  if (eol === 'cr') return lf.replace(/\n/gu, '\r')
+  return lf
+}
+
+/**
+ * Conflict fingerprint of one file version: two 32-bit hashes of its
+ * LF-normalized text. The panel computes the same value in the browser, so a
+ * save is refused when the file changed after it was loaded.
+ */
+function textFingerprint(text) {
+  const value = normalizeNewlines(text)
+  let left = 0x811c9dc5
+  let right = 0x9e3779b9
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    left = Math.imul(left ^ code, 0x01000193)
+    right = Math.imul(right ^ (code + index), 0x85ebca6b)
+  }
+  return (left >>> 0).toString(16).padStart(8, '0') + (right >>> 0).toString(16).padStart(8, '0')
+}
+
+/** Decode a byte buffer with BOM detection; throws on invalid input. */
+function decodeFile(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return { encoding: 'utf8', bom: true, text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(3)) }
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return { encoding: 'utf16le', bom: true, text: new TextDecoder('utf-16le', { fatal: true }).decode(buffer.subarray(2)) }
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const body = Buffer.from(buffer.subarray(2))
+    for (let index = 0; index + 1 < body.length; index += 2) {
+      const byte = body[index]
+      body[index] = body[index + 1]
+      body[index + 1] = byte
+    }
+    return { encoding: 'utf16be', bom: true, text: new TextDecoder('utf-16le', { fatal: true }).decode(body) }
+  }
+  return { encoding: 'utf8', bom: false, text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
+}
+
+/** Encode editor text back with the original encoding and BOM. */
+function encodeFile(text, encoding, bom) {
+  let body
+  if (encoding === 'utf16le') {
+    body = Buffer.from(text, 'utf16le')
+  } else if (encoding === 'utf16be') {
+    body = Buffer.from(text, 'utf16le')
+    for (let index = 0; index + 1 < body.length; index += 2) {
+      const byte = body[index]
+      body[index] = body[index + 1]
+      body[index + 1] = byte
+    }
+  } else {
+    body = Buffer.from(text, 'utf8')
+  }
+  if (!bom) return body
+  const prefix = encoding === 'utf8' ? [0xef, 0xbb, 0xbf] : (encoding === 'utf16le' ? [0xff, 0xfe] : [0xfe, 0xff])
+  return Buffer.concat([Buffer.from(prefix), body])
+}
+
+/**
+ * Resolve one workspace-relative file to its canonical path. Symlinks are
+ * followed only when their target stays inside the workspace.
+ * @returns `{ error }` or `{ target, info }` for a regular file.
+ */
+async function resolveFile(ctx, invocation, path) {
+  const parts = relativePathParts(path)
+  if (parts === undefined) return { error: 'invalid-path' }
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { error: 'no-workspace' }
+  const parentReal = await resolveParent(workspace.baseReal, parts.dir)
+  if (parentReal === undefined) return { error: 'invalid-path' }
+  if (!insideWorkspace(parentReal, workspace.baseReal)) return { error: 'invalid-path' }
+  const target = join(parentReal, parts.name)
+  if (dirname(target) !== parentReal) return { error: 'invalid-path' }
+  let info
+  try {
+    info = await lstat(target)
+  } catch (error) {
+    return { error: error?.code === 'ENOENT' ? 'not-found' : 'read-failed' }
+  }
+  let actual = target
+  if (info.isSymbolicLink()) {
+    try {
+      actual = await realpath(target)
+    } catch {
+      return { error: 'read-failed' }
+    }
+    if (!insideWorkspace(actual, workspace.baseReal)) return { error: 'invalid-path' }
+    try {
+      info = await stat(actual)
+    } catch {
+      return { error: 'not-found' }
+    }
+  }
+  if (!info.isFile()) return { error: 'not-regular-file' }
+  return { target: actual, info }
+}
+
+/**
+ * Save editor text back to one file, preserving its BOM, encoding and line
+ * endings. The save is refused when the file changed after it was read, unless
+ * the caller explicitly forces the overwrite.
+ * @param ctx - host context carrying the Session store.
+ * @param invocation - command invocation with the receiving Agent.
+ * @param request - parsed JSON write operation.
+ * @returns the command result whose text is a JSON payload with the new hash.
+ */
+async function writeEntry(ctx, invocation, request) {
+  const content = typeof request?.content === 'string' ? request.content : undefined
+  if (content === undefined) return { kind: 'error', text: 'invalid-request' }
+  if (Buffer.byteLength(content, 'utf8') > EDIT_LIMIT * 2) return { kind: 'error', text: 'too-large' }
+  const found = await resolveFile(ctx, invocation, typeof request?.path === 'string' ? request.path : '')
+  if (found.error !== undefined) return { kind: 'error', text: found.error }
+  let buffer
+  try {
+    buffer = await readFile(found.target)
+  } catch (error) {
+    console.warn('[bpnd-ide] save read failed:', error)
+    return { kind: 'error', text: 'write-failed' }
+  }
+  let decoded
+  try {
+    decoded = decodeFile(buffer)
+  } catch {
+    return { kind: 'error', text: 'not-text' }
+  }
+  const expected = typeof request?.expectedHash === 'string' ? request.expectedHash : ''
+  if (request?.force !== true && textFingerprint(decoded.text) !== expected) {
+    return { kind: 'error', text: 'conflict' }
+  }
+  const eol = detectEol(decoded.text)
+  const bytes = encodeFile(applyEol(content, eol), decoded.encoding, decoded.bom)
+  // Write beside the target and rename over it, so a crash never leaves a
+  // half-written file. The temporary name is dot-prefixed and unique.
+  const temporary = join(dirname(found.target), `.bpnd-${randomBytes(4).toString('hex')}.tmp`)
+  try {
+    await writeFile(temporary, bytes, { mode: found.info.mode })
+    await rename(temporary, found.target)
+  } catch (error) {
+    try { await unlink(temporary) } catch { /* the temporary file may not exist */ }
+    console.warn('[bpnd-ide] write failed:', error)
+    return { kind: 'error', text: 'write-failed' }
+  }
+  return {
+    kind: 'success',
+    text: JSON.stringify({
+      hash: textFingerprint(content),
+      bytes: bytes.length,
+      encoding: decoded.encoding,
+      eol,
+    }),
+  }
+}
+
 /**
  * Move one file or folder into another folder inside the workspace.
  * @param ctx - host context carrying the Session store.
@@ -499,6 +695,7 @@ async function handleCommand(ctx, invocation) {
   if (request?.action === 'move') return moveEntry(ctx, invocation, request)
   if (request?.action === 'paste') return pasteEntry(ctx, invocation, request)
   if (request?.action === 'path') return pathEntry(ctx, invocation, request)
+  if (request?.action === 'write') return writeEntry(ctx, invocation, request)
   return createEntry(ctx, invocation, request)
 }
 
@@ -550,12 +747,13 @@ export function apply(ctx) {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
   })
 
-  // The panel's create actions call this command with a JSON payload. It is a
-  // normal slash command so a user can also run it by hand.
+  // The panel calls this command with a JSON payload for file actions, reads
+  // and saves included. It is a normal slash command, so a user can also run it
+  // by hand.
   ctx.inject(['commands', 'sessions'], (child) => {
     child.effect(() => child.commands.register({
       name: CREATE_COMMAND,
-      description: 'BPND IDE: create a workspace file or folder',
+      description: 'BPND IDE: workspace file actions (create, edit, move, delete)',
       recordInput: false,
       handler: (invocation) => handleCommand(child, invocation),
     }), 'bpnd-ide: create command')

@@ -1,0 +1,3391 @@
+/**
+ * Client half of dsh-bpnd-ide: the IDE page of the right Sidebar.
+ *
+ * The page is a split: a resizable workspace tree on the left and editable
+ * document tabs on the right. Text is read and saved through the host command
+ * channel, which keeps the original BOM, encoding and line endings. The tab
+ * type claims no resource address, so a tree click never leaves for another
+ * plugin's viewer. Every size below is `em` and every glyph is inline SVG, so
+ * the zoom buttons only change one root font size.
+ *
+ * This file is bundled with esbuild together with CodeMirror 6; see
+ * `scripts/build.mjs`. `react` stays a runtime import provided by DSH.
+ */
+
+import { Compartment, EditorState } from '@codemirror/state'
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars } from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { tags } from '@lezer/highlight'
+import { cpp as cppLanguage } from '@codemirror/lang-cpp'
+import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
+import { json as jsonLanguage } from '@codemirror/lang-json'
+import { css as cssLanguage } from '@codemirror/lang-css'
+import { html as htmlLanguage } from '@codemirror/lang-html'
+import { xml as xmlLanguage } from '@codemirror/lang-xml'
+import { markdown as markdownLanguage } from '@codemirror/lang-markdown'
+import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
+
+window.__ModuleLoader__.load({
+  id: 'dsh-bpnd-ide',
+
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback, useMemo, useRef } = React
+
+    const NS = 'bpnd-ide'
+    const KIND = 'bpnd-ide.editor'
+    const ID = 'dsh-bpnd-ide'
+    const TITLE = 'BPND IDE'
+
+    /** Host command the panel uses as its file-action channel. */
+    const CREATE_COMMAND = 'bpnd-ide'
+
+    /** Base font size at 100% zoom; every size below is relative to it. */
+    const BASE_PX = 13
+
+    /** Dot-files and dot-folders keep their icon slightly muted. */
+    const HIDDEN_ICON_OPACITY = 0.4
+
+    /** Names never listed, whatever the hidden toggle says. */
+    const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
+
+    /**
+     * Icon palette: "ext topColor bottomColor" per line, grouped by family.
+     * Keeping it as text keeps the table readable next to the code.
+     */
+    const PALETTE = Object.fromEntries(`
+      js 7CC0F0 2E6FB0
+      mjs 7CC0F0 2E6FB0
+      cjs 7CC0F0 2E6FB0
+      jsx 7CC0F0 2E6FB0
+      ts 7AA8FF 245CBE
+      tsx 7AA8FF 245CBE
+      c 8FA8FF 3A55C8
+      h 8FA8FF 3A55C8
+      cpp 8FA8FF 3A55C8
+      cc 8FA8FF 3A55C8
+      hpp 8FA8FF 3A55C8
+      hh 8FA8FF 3A55C8
+      cs 8FA8FF 3A55C8
+      go 79D7E8 2A8FA8
+      rs E09A6A B05A2A
+      java E8A06A B0602A
+      kt B08CFF 6C4AC8
+      swift FFA06A C85A2A
+      dart 6AC8E8 2A8AB0
+      rb F07A7A B02A2A
+      php A79BF0 6A5AC8
+      lua 7A9BF0 2A4AA8
+      pl 8CA8F0 3A5AB0
+      r 7AA8FF 2C62C8
+      py 6ADB9B 1E8F5A
+      sh 8CD98C 3A8F3A
+      bash 8CD98C 3A8F3A
+      zsh 8CD98C 3A8F3A
+      ps1 7AB8F0 2A6AB0
+      psm1 7AB8F0 2A6AB0
+      bat B8BCC6 7A808C
+      cmd B8BCC6 7A808C
+      vue 6ADB9B 2A8F5A
+      svelte FF8A6A C84A2A
+      astro C08CFF 7A4AC8
+      css BB8CFF 7844C8
+      scss BB8CFF 7844C8
+      sass BB8CFF 7844C8
+      less C89CFF 8A58C8
+      html FF9B6A C8592A
+      htm FF9B6A C8592A
+      xml FFB070 C86A2A
+      svg F0C05A B08020
+      md 56CCD6 188496
+      markdown 56CCD6 188496
+      rst 7AB8B0 2A7A70
+      tex 8CB88C 3A7A3A
+      adoc 8CB8C8 3A7A88
+      json F6BE60 CB841E
+      jsonc F6BE60 CB841E
+      yml AC96FA 6C4AC8
+      yaml AC96FA 6C4AC8
+      toml F0A868 C87020
+      ini D0B070 907020
+      cfg D0B070 907020
+      conf D0B070 907020
+      properties D0B070 907020
+      env D0B070 907020
+      lock C0B080 807030
+      csv 9CD17A 4A9030
+      tsv 9CD17A 4A9030
+      sql 6AC8D8 2A8AA0
+      graphql E88AC8 B04090
+      gql E88AC8 B04090
+      pdf F07A7A B02A2A
+      doc 7AA8E8 2A5AB0
+      docx 7AA8E8 2A5AB0
+      xls 7AC88A 2A8A4A
+      xlsx 7AC88A 2A8A4A
+      ppt F0A070 C0602A
+      pptx F0A070 C0602A
+      png FF8FB1 C84A78
+      jpg FF8FB1 C84A78
+      jpeg FF8FB1 C84A78
+      gif FF8FB1 C84A78
+      webp FF8FB1 C84A78
+      bmp FF8FB1 C84A78
+      ico FF8FB1 C84A78
+      mp3 C79CFF 8A5AC8
+      ogg C79CFF 8A5AC8
+      wav C79CFF 8A5AC8
+      flac C79CFF 8A5AC8
+      mp4 FF7A9A C03A60
+      webm FF7A9A C03A60
+      mov FF7A9A C03A60
+      avi FF7A9A C03A60
+      woff B0B4BE 7A7F8A
+      woff2 B0B4BE 7A7F8A
+      ttf B0B4BE 7A7F8A
+      otf B0B4BE 7A7F8A
+      zip C8B49A 8A7050
+      7z C8B49A 8A7050
+      rar C8B49A 8A7050
+      gz C8B49A 8A7050
+      tar C8B49A 8A7050
+      bz2 C8B49A 8A7050
+      sqf A8C96A 6E8F2A
+      pbo B8A86A 807030
+      paa B8A86A 807030
+      p3d A8C96A 6E8F2A
+      rvmat A8C96A 6E8F2A
+      bisign B0B4BE 7A7F8A
+      wss A8C96A 6E8F2A
+      txt C8CCD4 7A808C
+      log C8CCD4 7A808C
+    `.trim().split('\n').map((line) => {
+      const [ext, top, bottom] = line.trim().split(/\s+/)
+      return [ext, [`#${top}`, `#${bottom}`]]
+    }))
+
+    /** Files whose meaning comes from the name, not an extension. */
+    const NAME_STYLE = {
+      Makefile: ['MK', '#B8A86A', '#807030'],
+      Dockerfile: ['DK', '#7AB8F0', '#2A6AB0'],
+      LICENSE: ['LIC', '#D0B070', '#907020'],
+      'LICENSE.md': ['LIC', '#D0B070', '#907020'],
+      README: ['RD', '#56CCD6', '#188496'],
+      CHANGELOG: ['CHG', '#56CCD6', '#188496'],
+      '.gitignore': ['IGN', '#C8CCD4', '#7A808C'],
+      '.gitattributes': ['ATT', '#C8CCD4', '#7A808C'],
+      '.editorconfig': ['EDC', '#D0B070', '#907020'],
+      '.env': ['ENV', '#D0B070', '#907020'],
+      '.npmrc': ['NPM', '#F07A7A', '#B02A2A'],
+    }
+
+    /** Explicit labels for extensions whose four-letter cut reads badly. */
+    const ABBR = {
+      properties: 'PROP',
+      graphql: 'GQL',
+      gql: 'GQL',
+      markdown: 'MD',
+      jsonc: 'JSON',
+      svelte: 'SVLT',
+      astro: 'AST',
+      ps1: 'PS1',
+      psm1: 'PSM',
+      sh: 'SH',
+      bash: 'SH',
+      zsh: 'SH',
+      yml: 'YML',
+      yaml: 'YAML',
+      html: 'HTML',
+      htm: 'HTML',
+      scss: 'SCSS',
+      sass: 'SASS',
+      less: 'LESS',
+      toml: 'TOML',
+      webp: 'WEBP',
+      jpeg: 'JPG',
+      flac: 'FLAC',
+      woff2: 'WOFF',
+      bisign: 'SIGN',
+      rvmat: 'MAT',
+      p3d: 'P3D',
+      png: 'PNG',
+      jpg: 'JPG',
+      gif: 'GIF',
+      mjs: 'MJS',
+      cjs: 'CJS',
+      json: 'JSON',
+    }
+
+    const GENERIC = ['#E6EAF0', '#B0B5BE']
+
+    /** Resolve label and gradient for one entry name. */
+    function styleFor(name) {
+      const ext = extensionOf(name)
+      if (ext && PALETTE[ext]) {
+        return { colors: PALETTE[ext], label: ABBR[ext] ?? ext.slice(0, 4).toUpperCase() }
+      }
+      const byName = NAME_STYLE[name]
+      if (byName) return { colors: [byName[1], byName[2]], label: byName[0] }
+      // Unknown extension or none: a plain light sheet, as agreed.
+      return { colors: GENERIC, label: '' }
+    }
+
+    const dicts = {
+      en: {
+        title: 'BPND IDE',
+        loading: 'Loading…',
+        error: 'Cannot read folder',
+        refresh: 'Refresh',
+        truncated: 'Listing truncated',
+        emptyFolder: 'Empty folder',
+        menu: 'Settings',
+        showHidden: 'Show hidden files and folders',
+        hideHidden: 'Hide hidden files and folders',
+        zoomIn: 'Zoom in',
+        zoomOut: 'Zoom out',
+        zoomReset: 'Reset to 100%',
+        watchOff: 'Live updates unavailable - use Refresh in the … menu',
+        readOnly: 'read-only',
+        unsaved: 'unsaved',
+        saved: 'saved',
+        saving: 'Saving…',
+        save: 'Save',
+        discard: 'Don’t save',
+        closeDirtyTitle: 'Save changes?',
+        closeDirtyBody: 'This file has unsaved changes.',
+        saveConflictTitle: 'The file changed on disk',
+        saveConflictBody: 'Reload it from disk, or overwrite it with the editor content?',
+        reloadFromDisk: 'Reload',
+        overwrite: 'Overwrite',
+        editorTooLarge: 'This file is over 1 MiB, so it opens read-only.',
+        fileDeleted: 'The file was deleted on disk',
+        saveFailed: 'Could not save the file',
+        readFailed: 'Could not read the file',
+        loadMore: 'Load more lines',
+        lines: 'lines',
+        emptyFile: 'Empty file',
+        notText: 'This file is not plain text',
+        tooLarge: 'This file is too large to show',
+        notFound: 'File not found',
+        notRegular: 'This is not a regular file',
+        noFileOpen: 'No file open',
+        noFileOpenSub: 'Pick a file in the tree to open it here.',
+        closeTab: 'Close',
+        newFolder: 'New folder',
+        newFile: 'New file',
+        cancel: 'Cancel',
+        createError: 'Could not create the entry',
+        invalidName: 'Enter a valid name',
+        nameExists: 'An entry with this name already exists',
+        noWorkspace: 'This session has no workspace',
+        fileActionsUnavailable: 'File actions are unavailable; restart Harness after updating the plugin',
+        delete: 'Delete',
+        deleteTitle: 'Delete?',
+        deleting: 'Deleting…',
+        deleteFileWarning: 'The file will be deleted permanently.',
+        deleteFolderWarning: 'The folder and all its contents will be deleted permanently.',
+        deleteError: 'Could not delete the entry',
+        deleteWarning: 'The entry will be deleted permanently. Folders are deleted with all contents.',
+        deleted: 'Deleted',
+        rename: 'Rename',
+        renameError: 'Could not rename the entry',
+        copyName: 'Copy name',
+        copyRelativePath: 'Copy relative path',
+        copyFullPath: 'Copy full path',
+        copied: 'Copied',
+        copyFailed: 'Could not copy',
+        copySuffix: 'copy',
+        moveInvalid: 'Cannot move the entry there',
+        moveError: 'Could not move the entry',
+        moved: 'Moved',
+        copy: 'Copy',
+        cut: 'Cut',
+        paste: 'Paste',
+        cutEntry: 'Cut to clipboard',
+        pasteConflictTitle: 'Entry already exists',
+        pasteConflictCopy: 'Copy with a new name or replace the existing entry?',
+        pasteConflictCut: 'Move with a new name or replace the existing entry?',
+        pasteRename: 'With a new name',
+        replace: 'Replace',
+        pasting: 'Pasting…',
+        copying: 'Copying…',
+        moving: 'Moving…',
+        pasteError: 'Could not paste the entry',
+        sameLocation: 'The entry is already in this folder',
+        crossDevice: 'Moving between volumes is not supported',
+        selected: 'Selected',
+        applyToAll: 'Apply to all',
+        guideDescription: 'Workspace tree and file editor',
+      },
+      ru: {
+        title: 'BPND IDE',
+        loading: 'Загрузка…',
+        error: 'Не удалось прочитать папку',
+        refresh: 'Обновить',
+        truncated: 'Список обрезан',
+        emptyFolder: 'Папка пуста',
+        menu: 'Настройки',
+        showHidden: 'Показывать скрытые файлы и папки',
+        hideHidden: 'Скрывать скрытые файлы и папки',
+        zoomIn: 'Крупнее',
+        zoomOut: 'Мельче',
+        zoomReset: 'Сбросить на 100%',
+        watchOff: 'Автообновление недоступно — «Обновить» в меню «…»',
+        readOnly: 'только чтение',
+        unsaved: 'не сохранено',
+        saved: 'сохранено',
+        saving: 'Сохранение…',
+        save: 'Сохранить',
+        discard: 'Не сохранять',
+        closeDirtyTitle: 'Сохранить изменения?',
+        closeDirtyBody: 'В файле есть несохранённые изменения.',
+        saveConflictTitle: 'Файл изменён на диске',
+        saveConflictBody: 'Перезагрузить его с диска или перезаписать содержимым редактора?',
+        reloadFromDisk: 'Перезагрузить',
+        overwrite: 'Перезаписать',
+        editorTooLarge: 'Файл больше 1 МиБ — открыт только для чтения.',
+        fileDeleted: 'Файл удалён с диска',
+        saveFailed: 'Не удалось сохранить файл',
+        readFailed: 'Не удалось прочитать файл',
+        loadMore: 'Показать ещё строки',
+        lines: 'строк',
+        emptyFile: 'Пустой файл',
+        notText: 'Файл не является текстовым',
+        tooLarge: 'Файл слишком большой для просмотра',
+        notFound: 'Файл не найден',
+        notRegular: 'Это не обычный файл',
+        noFileOpen: 'Файл не открыт',
+        noFileOpenSub: 'Выберите файл в дереве — он откроется здесь.',
+        closeTab: 'Закрыть',
+        newFolder: 'Новая папка',
+        newFile: 'Новый файл',
+        cancel: 'Отмена',
+        createError: 'Не удалось создать запись',
+        invalidName: 'Введите корректное имя',
+        nameExists: 'Запись с таким именем уже существует',
+        noWorkspace: 'У этой сессии нет workspace',
+        fileActionsUnavailable: 'Действия с файлами недоступны — перезапустите Harness после обновления плагина',
+        delete: 'Удалить',
+        deleteTitle: 'Удалить?',
+        deleting: 'Удаление…',
+        deleteFileWarning: 'Файл будет удалён без возможности восстановления.',
+        deleteFolderWarning: 'Папка будет удалена со всем содержимым. Восстановить нельзя.',
+        deleteError: 'Не удалось удалить запись',
+        deleteWarning: 'Запись будет удалена безвозвратно. Папки — со всем содержимым.',
+        deleted: 'Удалено',
+        rename: 'Переименовать',
+        renameError: 'Не удалось переименовать запись',
+        copyName: 'Скопировать имя',
+        copyRelativePath: 'Скопировать относительный путь',
+        copyFullPath: 'Скопировать полный путь',
+        copied: 'Скопировано',
+        copyFailed: 'Не удалось скопировать',
+        copySuffix: 'Копия',
+        moveInvalid: 'Сюда переместить нельзя',
+        moveError: 'Не удалось переместить запись',
+        moved: 'Перемещено',
+        copy: 'Копировать',
+        cut: 'Вырезать',
+        paste: 'Вставить',
+        cutEntry: 'Вырезано',
+        pasteConflictTitle: 'Запись уже существует',
+        pasteConflictCopy: 'Скопировать с новым именем или заменить существующую запись?',
+        pasteConflictCut: 'Переместить с новым именем или заменить существующую запись?',
+        pasteRename: 'С новым именем',
+        replace: 'Заменить',
+        pasting: 'Вставка…',
+        copying: 'Копирование…',
+        moving: 'Перемещение…',
+        pasteError: 'Не удалось вставить запись',
+        sameLocation: 'Запись уже находится в этой папке',
+        crossDevice: 'Перемещение между томами не поддерживается',
+        selected: 'Выбрано',
+        applyToAll: 'Применить ко всем',
+        guideDescription: 'Дерево workspace и редактор файлов',
+      },
+    }
+
+    const fallbackT = (key) => dicts.en[key] ?? key
+
+    /** Panel zoom: persisted per browser profile, one step at a time. */
+    const ZOOM_KEY = 'bpnd-ide.zoom.v1'
+    const ZOOM_MIN = 0.7
+    const ZOOM_MAX = 2
+    const ZOOM_STEP = 0.1
+
+    function readZoom() {
+      try {
+        const value = Number(localStorage.getItem(ZOOM_KEY))
+        return Number.isFinite(value) && value >= ZOOM_MIN && value <= ZOOM_MAX ? value : 1
+      } catch {
+        return 1
+      }
+    }
+
+    function stepZoom(value, delta) {
+      return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((value + delta) * 10) / 10))
+    }
+
+    /**
+     * User settings: the Host config form is the source of truth, with a local
+     * mirror for the first paint and for compositions without settings.
+     *
+     * The plugin entry id is the profile row id from cordis.patch.yml.
+     */
+    const SETTINGS_ENTRY = 'bpnd-ide'
+    const SETTINGS_KEY = 'bpnd-ide.settings.v1'
+    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false })
+    const SETTINGS_KEYS = ['zoom', 'showHidden']
+
+    /** Local mirror, also the migration source for the old zoom key. */
+    function readLocalSettings() {
+      const local = { ...SETTINGS_DEFAULTS, zoom: readZoom() }
+      try {
+        const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')
+        if (raw !== null && typeof raw === 'object') {
+          if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
+          if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
+        }
+      } catch { /* ignore broken or unavailable storage */ }
+      return local
+    }
+
+    let settingsForm
+    let settingsValues = readLocalSettings()
+    const settingsListeners = new Map()
+    let pendingSettingsWrites = 0
+    let settingsMigrationDone = false
+
+    function notifySetting(key) {
+      const listeners = settingsListeners.get(key)
+      if (listeners === undefined) return
+      for (const listener of listeners) listener()
+    }
+
+    function writeLocalSettings() {
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settingsValues))
+        localStorage.setItem(ZOOM_KEY, String(settingsValues.zoom))
+      } catch { /* ignore quota */ }
+    }
+
+    /** Change one user setting: update the UI at once, then persist it. */
+    function settingsSet(key, value) {
+      if (settingsValues[key] === value) return
+      settingsValues = { ...settingsValues, [key]: value }
+      writeLocalSettings()
+      notifySetting(key)
+      if (settingsForm === undefined) return
+      const snapshot = settingsForm.getSnapshot()
+      if (snapshot.status !== 'ready' || !snapshot.writable) return
+      pendingSettingsWrites += 1
+      void settingsForm.set(key, value).then((accepted) => {
+        if (!accepted) console.warn('[bpnd-ide] settings write refused:', key)
+      }).catch((error) => {
+        console.warn('[bpnd-ide] settings write failed:', key, error)
+      }).finally(() => {
+        pendingSettingsWrites -= 1
+        adoptSettings()
+      })
+    }
+
+    /**
+     * Adopt the Host section once its writes settle. The first ready snapshot
+     * also migrates local values that the user has not saved to the Host yet.
+     */
+    function adoptSettings() {
+      if (settingsForm === undefined || pendingSettingsWrites > 0) return
+      const snapshot = settingsForm.getSnapshot()
+      if (snapshot.status !== 'ready' || snapshot.value === undefined) return
+      if (!settingsMigrationDone && snapshot.writable) {
+        settingsMigrationDone = true
+        const user = snapshot.user !== null && typeof snapshot.user === 'object' ? snapshot.user : {}
+        const ops = []
+        if (!('zoom' in user) && settingsValues.zoom !== SETTINGS_DEFAULTS.zoom) {
+          ops.push({ op: 'set', path: ['zoom'], value: settingsValues.zoom })
+        }
+        if (!('showHidden' in user) && settingsValues.showHidden !== SETTINGS_DEFAULTS.showHidden) {
+          ops.push({ op: 'set', path: ['showHidden'], value: settingsValues.showHidden })
+        }
+        if (ops.length > 0 && snapshot.writable) {
+          pendingSettingsWrites += 1
+          void settingsForm.mutate(ops).catch((error) => {
+            console.warn('[bpnd-ide] settings migration failed:', error)
+          }).finally(() => {
+            pendingSettingsWrites -= 1
+            adoptSettings()
+          })
+          return
+        }
+      }
+      let changed = false
+      const next = { ...settingsValues }
+      for (const key of SETTINGS_KEYS) {
+        const value = snapshot.value[key]
+        if (value !== undefined && next[key] !== value) {
+          next[key] = value
+          changed = true
+        }
+      }
+      if (!changed) return
+      settingsValues = next
+      writeLocalSettings()
+      for (const key of SETTINGS_KEYS) notifySetting(key)
+    }
+
+    /** Bind the Host config form; absent services leave the local mirror in charge. */
+    function initSettings(scope) {
+      try {
+        settingsForm = scope.configForms.get(SETTINGS_ENTRY)
+      } catch (error) {
+        console.warn('[bpnd-ide] settings form unavailable; using browser storage', error)
+        settingsForm = undefined
+        return
+      }
+      adoptSettings()
+      scope.effect(() => settingsForm.subscribe(adoptSettings), 'bpnd-ide: settings adoption')
+    }
+
+    /** Subscribe one component to a setting; the store is shared by all panels. */
+    function useSettingsValue(key) {
+      const [value, setValue] = useState(settingsValues[key])
+      useEffect(() => {
+        const listener = () => setValue(settingsValues[key])
+        let listeners = settingsListeners.get(key)
+        if (listeners === undefined) {
+          listeners = new Set()
+          settingsListeners.set(key, listeners)
+        }
+        listeners.add(listener)
+        setValue(settingsValues[key])
+        return () => {
+          listeners.delete(listener)
+          if (listeners.size === 0) settingsListeners.delete(key)
+        }
+      }, [key])
+      return value
+    }
+
+    /** Tree column width in the split view: px, persisted, clamped. */
+    const TREE_WIDTH_KEY = 'bpnd-ide.tree-width.v1'
+    const TREE_MIN = 200
+    const TREE_MAX = 560
+
+    function readTreeWidth() {
+      try {
+        const value = Number(localStorage.getItem(TREE_WIDTH_KEY))
+        return Number.isFinite(value) && value >= TREE_MIN && value <= TREE_MAX ? Math.round(value) : 240
+      } catch {
+        return 240
+      }
+    }
+
+    /** Folders first, then natural name order. */
+    function sorted(entries) {
+      return [...entries].sort((left, right) => {
+        const leftDir = left.type === 'directory'
+        const rightDir = right.type === 'directory'
+        if (leftDir !== rightDir) return leftDir ? -1 : 1
+        return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' })
+      })
+    }
+
+    /** Extension of a name, lowercase, without dots. */
+    function extensionOf(name) {
+      const index = name.lastIndexOf('.')
+      return index <= 0 ? '' : name.slice(index + 1).toLowerCase()
+    }
+
+    /** Basename of a workspace path. */
+    function nameOf(path) {
+      return path.split('/').at(-1) ?? path
+    }
+
+    /** Bytes as a short human-readable size. */
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 0) return ''
+      if (bytes < 1024) return `${bytes} B`
+      const units = ['KB', 'MB', 'GB']
+      let value = bytes / 1024
+      let unit = 0
+      while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024
+        unit += 1
+      }
+      return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+    }
+
+    /** Localized explanation of a failed page read. */
+    function readError(t, error) {
+      switch (error?.code) {
+        case 'workspace-file/not-text': return t('notText')
+        case 'workspace-file/too-large': return t('tooLarge')
+        case 'workspace-file/not-found': return t('notFound')
+        case 'workspace-file/not-regular-file': return t('notRegular')
+        default: return error?.message ? String(error.message) : t('error')
+      }
+    }
+
+    /** Localized explanation of a failed create command. */
+    function createErrorText(code, t) {
+      switch (code) {
+        case 'exists': return t('nameExists')
+        case 'invalid-name':
+        case 'invalid-request':
+        case 'invalid-path': return t('invalidName')
+        case 'no-workspace': return t('noWorkspace')
+        default: return t('createError')
+      }
+    }
+
+    /** Localized explanation of a failed delete command. */
+    function deleteErrorText(code, t) {
+      switch (code) {
+        case 'not-found': return t('notFound')
+        case 'no-workspace': return t('noWorkspace')
+        case 'invalid-name':
+        case 'invalid-request':
+        case 'unavailable': return t('fileActionsUnavailable')
+        default: return t('deleteError')
+      }
+    }
+
+    /** Localized explanation of a failed rename command. */
+    function renameErrorText(code, t) {
+      switch (code) {
+        case 'exists': return t('nameExists')
+        case 'invalid-name': return t('invalidName')
+        case 'not-found': return t('notFound')
+        case 'no-workspace': return t('noWorkspace')
+        default: return t('renameError')
+      }
+    }
+
+    /** Localized explanation of a failed copy/cut paste. */
+    function pasteErrorText(code, t) {
+      switch (code) {
+        case 'not-found': return t('notFound')
+        case 'same-location': return t('sameLocation')
+        case 'invalid-path': return t('moveInvalid')
+        case 'cross-device': return t('crossDevice')
+        case 'no-workspace': return t('noWorkspace')
+        case 'invalid-name':
+        case 'invalid-request':
+        case 'unavailable': return t('fileActionsUnavailable')
+        default: return t('pasteError')
+      }
+    }
+
+    /** Workspace-relative parent of a tree path ('' for the root). */
+    function parentOf(path) {
+      return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+    }
+
+    /** Keep only the outermost paths so a folder and its child are not handled twice. */
+    function outermostPaths(paths) {
+      return paths.filter((path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)))
+    }
+
+    /** Copy text to the OS clipboard; fall back to a hidden textarea. */
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch (error) {
+        console.warn('[bpnd-ide] clipboard API unavailable:', error)
+      }
+      try {
+        const area = document.createElement('textarea')
+        area.value = text
+        area.style.position = 'fixed'
+        area.style.left = '-9999px'
+        area.style.top = '0'
+        document.body.appendChild(area)
+        area.focus()
+        area.select()
+        const ok = document.execCommand('copy')
+        area.remove()
+        return ok
+      } catch (error) {
+        console.warn('[bpnd-ide] clipboard fallback failed:', error)
+        return false
+      }
+    }
+
+    /** Tab chip text: the IDE page is always the brand. */
+    function title() {
+      return TITLE
+    }
+
+    /**
+     * A page icon: A-series proportions (1 : 1.414), padded so the type label
+     * may run past the sheet, gradient by file type.
+     */
+    function PageIcon({ name, dim }) {
+      const { colors, label } = styleFor(name)
+      const [top, bottom] = colors
+      const gid = `bpnd-g-${top.slice(1)}`
+      return h('svg', {
+        viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.77em', height: '1.62em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('defs', null,
+          h('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: top }),
+            h('stop', { offset: 1, stopColor: bottom }),
+          ),
+        ),
+        // sheet: x 4..19, y 1..20.2, folded corner 3 units
+        h('path', { d: 'M4.6 1 H16 L19 4 V20.2 H4.6 Z', fill: `url(#${gid})` }),
+        h('path', { d: 'M16 1 L19 4 H16 Z', fill: '#000', opacity: 0.22 }),
+        h('path', { d: 'M16 1 L19 4', stroke: '#fff', strokeOpacity: 0.55, strokeWidth: 0.9 }),
+        label === ''
+          ? null
+          : h('text', {
+            x: 11.8, y: 11, textAnchor: 'middle', dominantBaseline: 'central',
+            fontSize: 7.2, fontWeight: 700, fill: '#fff', fontFamily: 'inherit',
+            style: { paintOrder: 'stroke' }, stroke: 'rgba(0,0,0,0.42)', strokeWidth: 2.2,
+            strokeLinejoin: 'round',
+          }, label),
+      )
+    }
+
+    /** The folder: a page turned 90 degrees with a tab on top. */
+    function FolderIcon({ dim }) {
+      return h('svg', {
+        viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.62em', height: '1.31em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('defs', null,
+          h('linearGradient', { id: 'bpnd-g-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: '#DFA43C' }),
+            h('stop', { offset: 1, stopColor: '#BA7E1C' }),
+          ),
+          h('linearGradient', { id: 'bpnd-g-folder-front', x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: '#FACE70' }),
+            h('stop', { offset: 1, stopColor: '#E4A42E' }),
+          ),
+        ),
+        h('rect', { x: 0.6, y: 3.4, width: 19.8, height: 12.4, rx: 1.8, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.6, y: 0.9, width: 8.8, height: 4.5, rx: 1.2, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.6, y: 5.6, width: 19.8, height: 11, rx: 1.8, fill: 'url(#bpnd-g-folder-front)' }),
+        h('path', { d: 'M1.2 5.7 H19.8', stroke: 'rgba(150,96,12,0.5)', strokeWidth: 1 }),
+      )
+    }
+
+    /** Disclosure chevron. */
+    function Chevron({ open }) {
+      return h('svg', {
+        viewBox: '0 0 10 8', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '0.77em', height: '0.62em' },
+      },
+        h('path', {
+          d: open ? 'M1 2 L5 6 L9 2' : 'M2.5 1 L6.5 4 L2.5 7',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Floppy-disk save button on a dirty document tab. */
+    function FloppyIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M2.6 2.6h8.6l2.2 2.2v8.6H2.6z', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M5.1 2.6v3h4.6v-3', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.2, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M4.8 9.2h6.4v4.2H4.8z', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.2, strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** One tree row, with an inline rename field while `editing`. */
+    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir }) {
+      const isDir = node.type === 'directory'
+      const isOpen = expanded.has(path)
+      // A dot entry is a hidden entry shown only while the setting is on.
+      const muted = node.name.startsWith('.')
+      const inputRef = useRef(null)
+      const committing = useRef(false)
+
+      useEffect(() => {
+        if (!editing) return
+        committing.current = false
+        const input = inputRef.current
+        if (input === null) return
+        input.focus()
+        const dot = node.name.lastIndexOf('.')
+        const end = !isDir && dot > 0 ? dot : node.name.length
+        input.setSelectionRange(0, end)
+      }, [editing])
+
+      useEffect(() => {
+        if (!busy) committing.current = false
+      }, [busy])
+
+      const commit = (value) => {
+        if (committing.current) return
+        const name = value.trim()
+        if (name === '' || name === node.name) {
+          onRenameCancel()
+          return
+        }
+        committing.current = true
+        onRenameCommit(name)
+      }
+
+      return h('div', {
+        className: 'bpnd-row' + (editing ? ' is-editing' : '') + (dragging ? ' is-drag' : '') + (dropTarget ? ' is-drop' : '') + (dropCopy ? ' is-drop-copy' : '') + (cut ? ' is-cut' : '') + (isSelected ? ' is-selected' : ''),
+        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+        role: 'treeitem',
+        'data-path': path,
+        'aria-expanded': isDir ? isOpen : undefined,
+        tabIndex: editing ? -1 : 0,
+        onDragOver: isDir
+          ? (event) => {
+            const effect = onDragOverDir?.(event)
+            if (effect !== 'move' && effect !== 'copy') return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = effect
+          }
+          : undefined,
+        onDragLeave: isDir
+          ? (event) => {
+            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+            onDragLeaveDir?.(event)
+          }
+          : undefined,
+        onDrop: isDir
+          ? (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onDropDir?.(event)
+          }
+          : undefined,
+        onClick: (event) => {
+          if (editing) return
+          onSelect?.(event)
+          if (event.shiftKey || event.ctrlKey || event.metaKey) return
+          isDir ? onToggle(path) : onOpen(path)
+        },
+        onContextMenu: (event) => {
+          if (editing) return
+          event.preventDefault()
+          event.stopPropagation()
+          onSelectContext?.(path)
+          onContextMenu?.(event, { kind: isDir ? 'folder' : 'file', path })
+        },
+        onKeyDown: (event) => {
+          if (editing) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onSelect?.(event)
+            if (event.shiftKey || event.ctrlKey || event.metaKey) return
+            isDir ? onToggle(path) : onOpen(path)
+          }
+        },
+      },
+        isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
+        h('span', {
+          className: 'bpnd-row-drag',
+          draggable: !editing,
+          onDragStart: (event) => {
+            if (editing) return
+            onDragStartRow?.(event)
+          },
+          onDragEnd: () => onDragEndRow?.(),
+        },
+          isDir ? h(FolderIcon, { dim: muted }) : h(PageIcon, { name: node.name, dim: muted }),
+          editing
+            ? h('input', {
+              ref: inputRef,
+              className: 'bpnd-rename',
+              defaultValue: node.name,
+              disabled: busy,
+              spellCheck: false,
+              'aria-label': node.name,
+              onClick: (event) => event.stopPropagation(),
+              onMouseDown: (event) => event.stopPropagation(),
+              onKeyDown: (event) => {
+                event.stopPropagation()
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  commit(event.currentTarget.value)
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  committing.current = true
+                  onRenameCancel()
+                }
+              },
+              onBlur: (event) => {
+                if (busy) return
+                commit(event.currentTarget.value)
+              },
+            })
+            : h('span', { className: 'bpnd-name' }, node.name),
+        ),
+      )
+    }
+
+    /** A transient inline row for creating one file or folder. */
+    function CreateRow({ kind, depth, defaultName, busy, onCommit, onCancel }) {
+      const inputRef = useRef(null)
+      const committing = useRef(false)
+
+      useEffect(() => {
+        committing.current = false
+        const input = inputRef.current
+        if (input === null) return
+        input.focus()
+        input.select()
+      }, [])
+
+      useEffect(() => {
+        if (!busy) committing.current = false
+      }, [busy])
+
+      const commit = (value) => {
+        if (committing.current) return
+        const name = value.trim()
+        if (name === '') {
+          onCancel()
+          return
+        }
+        committing.current = true
+        onCommit(name)
+      }
+
+      return h('div', {
+        className: 'bpnd-row is-editing',
+        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+        role: 'treeitem',
+      },
+        h('span', { className: 'bpnd-chev is-empty' }),
+        kind === 'folder' ? h(FolderIcon) : h(PageIcon, { name: defaultName }),
+        h('input', {
+          ref: inputRef,
+          className: 'bpnd-rename',
+          defaultValue: defaultName,
+          disabled: busy,
+          spellCheck: false,
+          'aria-label': defaultName,
+          onClick: (event) => event.stopPropagation(),
+          onMouseDown: (event) => event.stopPropagation(),
+          onKeyDown: (event) => {
+            event.stopPropagation()
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commit(event.currentTarget.value)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              committing.current = true
+              onCancel()
+            }
+          },
+          onBlur: (event) => {
+            if (busy) return
+            commit(event.currentTarget.value)
+          },
+        }),
+      )
+    }
+
+    /** The workspace tree: lazy listings plus one change watch per expanded folder. */
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy }) {
+      const [expanded, setExpanded] = useState(() => new Set(['']))
+      const [nodes, setNodes] = useState(() => new Map())
+      const [dragging, setDragging] = useState(null)
+      const [dropDir, setDropDir] = useState(null)
+      const [dropCopy, setDropCopy] = useState(false)
+      const [marquee, setMarquee] = useState(null)
+      const treeRef = useRef(null)
+      const marqueeCleanup = useRef(null)
+      const suppressClick = useRef(false)
+      const alive = useRef(true)
+      const nodesRef = useRef(nodes)
+      const watches = useRef(new Map())
+      const timers = useRef(new Map())
+      const expandHandled = useRef(0)
+
+      useEffect(() => { nodesRef.current = nodes }, [nodes])
+
+      useEffect(() => () => {
+        alive.current = false
+        for (const controller of watches.current.values()) controller.abort()
+        watches.current.clear()
+        for (const timer of timers.current.values()) clearTimeout(timer)
+        timers.current.clear()
+      }, [])
+
+      useEffect(() => () => {
+        marqueeCleanup.current?.()
+      }, [])
+
+      const load = useCallback(async (path, silent) => {
+        const current = nodesRef.current.get(path)
+        if (!silent || current === undefined || current.status !== 'ready') {
+          setNodes((prev) => new Map(prev).set(path, { status: 'loading' }))
+        }
+        let next
+        try {
+          // The remote rejects an empty path; `.` resolves to the workspace root.
+          const result = await remote.workspaceFiles.list(sessionId, path === '' ? '.' : path)
+          if (result && result.ok === true) {
+            next = { status: 'ready', entries: sorted(result.value.entries ?? []), truncated: result.value.truncated === true }
+          } else {
+            next = { status: 'error', error: result?.error?.message ?? t('error') }
+          }
+        } catch (error) {
+          next = { status: 'error', error: String(error?.message ?? error) }
+        }
+        if (!alive.current) return
+        setNodes((prev) => new Map(prev).set(path, next))
+      }, [remote, sessionId, t])
+
+      const loadRef = useRef(load)
+      useEffect(() => { loadRef.current = load }, [load])
+
+      /** Coalesce bursts of change frames into one re-read per folder. */
+      const schedule = useCallback((path) => {
+        const pending = timers.current.get(path)
+        if (pending !== undefined) clearTimeout(pending)
+        timers.current.set(path, setTimeout(() => {
+          timers.current.delete(path)
+          void loadRef.current(path, true)
+        }, 150))
+      }, [])
+
+      /** Follow one folder's direct entries; the host closes the watch with the signal. */
+      const watch = useCallback((path) => {
+        if (typeof remote.workspaceFiles?.changes !== 'function') return
+        if (watches.current.has(path)) return
+        const controller = new AbortController()
+        watches.current.set(path, controller)
+        const target = path === '' ? '.' : path
+        void (async () => {
+          try {
+            for await (const frame of remote.workspaceFiles.changes(sessionId, target, controller.signal)) {
+              if (!alive.current) return
+              if (frame && frame.kind === 'change') schedule(path)
+            }
+          } catch (error) {
+            watches.current.delete(path)
+            if (controller.signal.aborted || !alive.current) return
+            onWatchFailed?.(true)
+            console.warn('[bpnd-ide] change watch unavailable for', target, error)
+          }
+        })()
+      }, [remote, sessionId, schedule, onWatchFailed])
+
+      useEffect(() => {
+        watch('')
+        void load('', false)
+      }, [watch, load])
+
+      const toggle = useCallback((path) => {
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          if (next.has(path)) next.delete(path)
+          else {
+            next.add(path)
+            if (!nodesRef.current.has(path)) void load(path, false)
+            watch(path)
+          }
+          return next
+        })
+      }, [load, watch])
+
+      const refresh = useCallback(() => {
+        for (const path of ['', ...expanded]) {
+          void load(path, true)
+          watch(path)
+        }
+      }, [expanded, load, watch])
+
+      // The header menu's Refresh is an action on this tree: the serial is a
+      // one-way trigger, and the ref keeps the latest closure without making the
+      // effect re-run when folders are expanded.
+      const refreshRef = useRef(refresh)
+      useEffect(() => { refreshRef.current = refresh }, [refresh])
+      useEffect(() => {
+        if (refreshSerial === 0) return
+        refreshRef.current()
+      }, [refreshSerial])
+
+      // Expand the folder a create action targeted, so its new child is visible.
+      useEffect(() => {
+        if (expandRequest === null || expandRequest === undefined) return
+        if (expandRequest.serial === expandHandled.current) return
+        expandHandled.current = expandRequest.serial
+        const path = expandRequest.path
+        if (path === '') return
+        setExpanded((prev) => {
+          if (prev.has(path)) return prev
+          const next = new Set(prev)
+          next.add(path)
+          return next
+        })
+        void load(path, true)
+        watch(path)
+      }, [expandRequest, load, watch])
+
+      const dragStart = (event, path, isDir) => {
+        const inSelection = selected.has(path)
+        const chosen = inSelection
+          ? visible.filter((item) => selected.has(item.path))
+          : [{ path, kind: isDir ? 'folder' : 'file' }]
+        const outer = new Set(outermostPaths(chosen.map((item) => item.path)))
+        const items = chosen.filter((item) => outer.has(item.path))
+        const dragItems = items.length > 0 ? items : [{ path, kind: isDir ? 'folder' : 'file' }]
+        if (!inSelection) onSelectionChange([path], path)
+        event.dataTransfer.effectAllowed = 'copyMove'
+        event.dataTransfer.setData('text/plain', path)
+        setDragging({ items: dragItems, source: path })
+      }
+
+      const dragEnd = () => {
+        setDragging(null)
+        setDropDir(null)
+        setDropCopy(false)
+      }
+
+      const canDrop = (dir, copy) => {
+        if (dragging === null || dragging.items.length === 0) return false
+        for (const item of dragging.items) {
+          if (dir === item.path) return false
+          if (item.kind === 'folder' && dir.startsWith(`${item.path}/`)) return false
+        }
+        // Moving every selected item into its current parent is a no-op;
+        // a Ctrl-copy there creates copies and is allowed.
+        if (!copy && dragging.items.every((item) => parentOf(item.path) === dir)) return false
+        return true
+      }
+
+      const overDir = (dir, copy) => {
+        if (!canDrop(dir, copy)) return false
+        if (dropDir !== dir) setDropDir(dir)
+        if (dropCopy !== copy) setDropCopy(copy)
+        return copy ? 'copy' : 'move'
+      }
+
+      const leaveDir = (dir) => {
+        if (dropDir === dir) {
+          setDropDir(null)
+          setDropCopy(false)
+        }
+      }
+
+      const dropInto = (dir, copy) => {
+        if (dragging === null || !canDrop(dir, copy)) {
+          dragEnd()
+          return
+        }
+        const items = dragging.items.map((item) => item.path)
+        setDragging(null)
+        setDropDir(null)
+        setDropCopy(false)
+        if (copy) onCopy(items, dir)
+        else onMove(items, dir)
+      }
+
+      const visible = []
+
+      const selectRow = (path, event) => {
+        if (event.shiftKey) {
+          const from = visible.findIndex((item) => item.path === selectionAnchor)
+          const to = visible.findIndex((item) => item.path === path)
+          if (from >= 0 && to >= 0) {
+            const [lo, hi] = from < to ? [from, to] : [to, from]
+            onSelectionChange(visible.slice(lo, hi + 1).map((item) => item.path), selectionAnchor)
+            return
+          }
+          onSelectionChange([path], path)
+          return
+        }
+        if (event.ctrlKey || event.metaKey) {
+          const next = new Set(selected)
+          if (next.has(path)) next.delete(path)
+          else next.add(path)
+          onSelectionChange([...next], path)
+          return
+        }
+        onSelectionChange([path], path)
+      }
+
+      const selectContext = (path) => {
+        if (!selected.has(path)) onSelectionChange([path], path)
+      }
+
+      const rows = []
+      const note = (key, path, depth, text, error) => rows.push(h('div', {
+        key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
+        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+      }, text))
+
+      const walk = (path, depth) => {
+        const node = nodes.get(path)
+        if (!node) return
+        if (node.status === 'loading') { note('loading', path, depth, t('loading')); return }
+        if (node.status === 'error') { note('error', path, depth, node.error, true); return }
+        if (node.status !== 'ready') return
+        const pendingCreate = creating !== null && creating.dir === path
+        if (pendingCreate) {
+          rows.push(h(CreateRow, {
+            key: `create:${path}:${creating.kind}`,
+            kind: creating.kind,
+            depth,
+            defaultName: creating.kind === 'folder' ? t('newFolder') : t('newFile'),
+            busy: creating.busy,
+            onCommit: onCreateCommit,
+            onCancel: onCreateCancel,
+          }))
+        }
+        const items = node.entries.filter((entry) => !ALWAYS_HIDDEN.has(entry.name) && (showHidden || !entry.name.startsWith('.')))
+        if (items.length === 0 && path !== '' && !pendingCreate) { note('empty', path, depth, t('emptyFolder')); return }
+        for (const entry of items) {
+          const childPath = path === '' ? entry.name : `${path}/${entry.name}`
+          visible.push({ path: childPath, kind: entry.type === 'directory' ? 'folder' : 'file' })
+          rows.push(h(Row, {
+            key: childPath,
+            node: entry,
+            path: childPath,
+            depth,
+            expanded,
+            onToggle: toggle,
+            onOpen,
+            onContextMenu,
+            editing: renaming?.path === childPath,
+            busy: renaming?.path === childPath ? renaming.busy : false,
+            onRenameCommit,
+            onRenameCancel,
+            isSelected: selected.has(childPath),
+            onSelect: (event) => selectRow(childPath, event),
+            onSelectContext: () => selectContext(childPath),
+            dragging: dragging?.items.some((item) => item.path === childPath) === true,
+            dropTarget: dropDir === childPath,
+            dropCopy: dropDir === childPath && dropCopy,
+            cut: clipboard?.mode === 'cut' && clipboard.items.some((item) => item.path === childPath) === true,
+            onDragStartRow: (event) => dragStart(event, childPath, entry.type === 'directory'),
+            onDragEndRow: dragEnd,
+            onDragOverDir: (event) => overDir(childPath, event.ctrlKey),
+            onDragLeaveDir: () => leaveDir(childPath),
+            onDropDir: (event) => dropInto(childPath, event.ctrlKey),
+          }))
+          if (entry.type === 'directory' && expanded.has(childPath)) walk(childPath, depth + 1)
+        }
+        if (node.truncated) note('cut', path, depth, t('truncated'))
+      }
+      walk('', 0)
+
+      const rootDragOver = (event) => {
+        if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
+        const effect = overDir('', event.ctrlKey)
+        if (effect !== 'move' && effect !== 'copy') return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = effect
+      }
+
+      const rootDragLeave = (event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        leaveDir('')
+      }
+
+      const rootDrop = (event) => {
+        if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
+        const copy = event.ctrlKey === true
+        if (!canDrop('', copy)) return
+        event.preventDefault()
+        dropInto('', copy)
+      }
+
+      const startMarquee = (event) => {
+        if (event.button !== 0) return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (target.closest('.bpnd-row-drag, button, input, .bpnd-toolbar, .bpnd-chev') !== null) return
+        const scroller = target.closest('.bpnd-rows')
+        if (scroller === null) return
+        const rect = scroller.getBoundingClientRect()
+        if (event.clientX > rect.left + scroller.clientWidth || event.clientY > rect.top + scroller.clientHeight) return
+        event.preventDefault()
+        marqueeCleanup.current?.()
+        const startX = event.clientX
+        const startY = event.clientY
+        const additive = event.ctrlKey || event.metaKey
+        const base = additive ? new Set(selected) : new Set()
+        let moved = false
+
+        const collect = (x1, y1, x2, y2) => {
+          const root = treeRef.current
+          if (root === null) return []
+          const minX = Math.min(x1, x2)
+          const maxX = Math.max(x1, x2)
+          const minY = Math.min(y1, y2)
+          const maxY = Math.max(y1, y2)
+          const hits = []
+          for (const row of root.querySelectorAll('.bpnd-row[data-path]')) {
+            const box = row.getBoundingClientRect()
+            if (box.right < minX || box.left > maxX || box.bottom < minY || box.top > maxY) continue
+            const path = row.getAttribute('data-path')
+            if (path !== null) hits.push(path)
+          }
+          return hits
+        }
+
+        const cleanup = () => {
+          document.removeEventListener('mousemove', onMove)
+          document.removeEventListener('mouseup', onUp)
+          if (marqueeCleanup.current === cleanup) marqueeCleanup.current = null
+        }
+
+        const onMove = (move) => {
+          if (!moved) {
+            if (Math.abs(move.clientX - startX) <= 3 && Math.abs(move.clientY - startY) <= 3) return
+            moved = true
+            // Only a real marquee drag consumes the following click; a plain
+            // click on the empty part of a row still opens the row.
+            suppressClick.current = true
+          }
+          setMarquee({ x1: startX, y1: startY, x2: move.clientX, y2: move.clientY })
+          const hits = collect(startX, startY, move.clientX, move.clientY)
+          const next = additive ? new Set([...base, ...hits]) : new Set(hits)
+          if (next.size === 0 && !additive) onSelectionChange([], '')
+          else onSelectionChange([...next], hits[0] ?? (additive ? selectionAnchor : ''))
+        }
+
+        const onUp = () => {
+          cleanup()
+          setMarquee(null)
+        }
+
+        marqueeCleanup.current = cleanup
+        document.addEventListener('mousemove', onMove)
+        document.addEventListener('mouseup', onUp)
+      }
+
+      const onClickCapture = (event) => {
+        if (!suppressClick.current) return
+        suppressClick.current = false
+        event.preventDefault()
+        event.stopPropagation()
+      }
+
+      return h('div', {
+        ref: treeRef,
+        className: 'bpnd-tree'
+          + (dropDir === '' ? ' is-drop-root' : '')
+          + (dropDir === '' && dropCopy ? ' is-drop-root-copy' : ''),
+        onDragOver: rootDragOver,
+        onDragLeave: rootDragLeave,
+        onDrop: rootDrop,
+        onMouseDown: startMarquee,
+        onMouseDownCapture: () => { suppressClick.current = false },
+        onClickCapture,
+      },
+        h('div', { className: 'bpnd-toolbar' },
+          h('span', { className: 'bpnd-root' }, 'workspace'),
+        ),
+        h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
+        marquee === null ? null : h('div', {
+          className: 'bpnd-marquee',
+          style: {
+            left: `${Math.min(marquee.x1, marquee.x2)}px`,
+            top: `${Math.min(marquee.y1, marquee.y2)}px`,
+            width: `${Math.abs(marquee.x2 - marquee.x1)}px`,
+            height: `${Math.abs(marquee.y2 - marquee.y1)}px`,
+          },
+        }),
+      )
+    }
+
+    /** Zoom buttons shared by the tree page and the file area. */
+    function ZoomControls({ zoom, setZoom, t }) {
+      return h('div', { className: 'bpnd-zoom' },
+        h('button', {
+          type: 'button', className: 'bpnd-zbtn', title: t('zoomOut'),
+          onClick: () => setZoom((value) => stepZoom(value, -ZOOM_STEP)),
+        }, '−'),
+        h('button', {
+          type: 'button', className: 'bpnd-zval', title: t('zoomReset'),
+          onClick: () => setZoom(1),
+        }, `${Math.round(zoom * 100)}%`),
+        h('button', {
+          type: 'button', className: 'bpnd-zbtn', title: t('zoomIn'),
+          onClick: () => setZoom((value) => stepZoom(value, ZOOM_STEP)),
+        }, '+'),
+      )
+    }
+
+    /**
+     * The IDE page: a resizable tree column on the left and open documents on
+     * the right. Rows open files into this panel, never into another plugin's
+     * viewer, so the file area is always ours.
+     */
+    function IdePanel({ sessionId, remote, t, signal }) {
+      const zoom = useSettingsValue('zoom')
+      const showHidden = useSettingsValue('showHidden')
+      const [docs, setDocs] = useState([])
+      const docsRef = useRef(docs)
+      const [active, setActive] = useState('')
+      const [treeWidth, setTreeWidth] = useState(readTreeWidth)
+      const treeWidthRef = useRef(treeWidth)
+      const [resizing, setResizing] = useState(false)
+      const drag = useRef({ x: 0, width: treeWidth })
+      const [refreshSerial, setRefreshSerial] = useState(0)
+      const [menuOpen, setMenuOpen] = useState(false)
+      const menuRef = useRef(null)
+      const [treeMenu, setTreeMenu] = useState(null)
+      const treeMenuRef = useRef(null)
+      const [deleteDialog, setDeleteDialog] = useState(null)
+      const [renaming, setRenaming] = useState(null)
+      const [creating, setCreating] = useState(null)
+      const [selected, setSelected] = useState(() => new Set())
+      const [selectionAnchor, setSelectionAnchor] = useState('')
+      const [copyNotice, setCopyNotice] = useState(null)
+      const [clipboard, setClipboard] = useState(null)
+      const [pasteBusy, setPasteBusy] = useState(null)
+      const [pasteDialog, setPasteDialog] = useState(null)
+      const [closeDialog, setCloseDialog] = useState(null)
+      const savers = useRef(new Map())
+      const [watchFailed, setWatchFailed] = useState(false)
+      const [expandRequest, setExpandRequest] = useState(null)
+
+      const setZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
+        settingsSet('zoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      const updateSelection = useCallback((paths, anchor) => {
+        setSelected(new Set(paths))
+        if (anchor !== undefined) setSelectionAnchor(anchor)
+      }, [])
+
+      const renameSelection = useCallback((oldPath, newPath) => {
+        setSelected((current) => {
+          const next = new Set()
+          for (const item of current) {
+            if (item === oldPath) next.add(newPath)
+            else if (item.startsWith(`${oldPath}/`)) next.add(`${newPath}${item.slice(oldPath.length)}`)
+            else next.add(item)
+          }
+          return next
+        })
+        setSelectionAnchor((current) => current === oldPath
+          ? newPath
+          : (current.startsWith(`${oldPath}/`) ? `${newPath}${current.slice(oldPath.length)}` : current))
+      }, [])
+
+      useEffect(() => { docsRef.current = docs }, [docs])
+      useEffect(() => { treeWidthRef.current = treeWidth }, [treeWidth])
+
+      // The header menu: close on an outside press or Escape.
+      useEffect(() => {
+        if (!menuOpen) return undefined
+        const onDown = (event) => {
+          if (menuRef.current !== null && !menuRef.current.contains(event.target)) setMenuOpen(false)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setMenuOpen(false)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [menuOpen])
+
+      // The tree's empty-space menu: close on an outside press or Escape.
+      useEffect(() => {
+        if (treeMenu === null) return undefined
+        const onDown = (event) => {
+          if (treeMenuRef.current !== null && !treeMenuRef.current.contains(event.target)) setTreeMenu(null)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setTreeMenu(null)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [treeMenu])
+
+      // One drag gesture from the splitter, clamped; persisted on release.
+      useEffect(() => {
+        if (!resizing) return undefined
+        const move = (event) => {
+          const next = Math.min(TREE_MAX, Math.max(TREE_MIN, drag.current.width + event.clientX - drag.current.x))
+          setTreeWidth(next)
+        }
+        const stop = () => {
+          setResizing(false)
+          try { localStorage.setItem(TREE_WIDTH_KEY, String(Math.round(treeWidthRef.current))) } catch { /* ignore quota */ }
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [resizing])
+
+      const open = useCallback((path) => {
+        const prev = docsRef.current
+        if (!prev.some((doc) => doc.path === path)) {
+          // `id` follows the tab through renames; the path does not.
+          const next = [...prev, { id: path, path, dirty: false }]
+          docsRef.current = next
+          setDocs(next)
+        }
+        setActive(path)
+      }, [])
+
+      /** Dirty flag for the tab marker and the close confirmation. */
+      const setDocDirty = useCallback((path, dirty) => {
+        const prev = docsRef.current
+        let changed = false
+        const next = prev.map((doc) => {
+          if (doc.path !== path || doc.dirty === dirty) return doc
+          changed = true
+          return { ...doc, dirty }
+        })
+        if (!changed) return
+        docsRef.current = next
+        setDocs(next)
+      }, [])
+
+      /** Save hooks by tab path, so the close dialog can flush a buffer. */
+      const registerSaver = useCallback((path, save) => {
+        if (typeof save === 'function') savers.current.set(path, save)
+        else savers.current.delete(path)
+      }, [])
+
+      const removeDoc = useCallback((path) => {
+        const prev = docsRef.current
+        const index = prev.findIndex((doc) => doc.path === path)
+        if (index < 0) return
+        const next = prev.filter((doc) => doc.path !== path)
+        docsRef.current = next
+        setDocs(next)
+        setActive((current) => current !== path ? current : (next[Math.min(index, next.length - 1)]?.path ?? ''))
+      }, [])
+
+      const close = useCallback((path) => {
+        const doc = docsRef.current.find((entry) => entry.path === path)
+        if (doc === undefined) return
+        if (doc.dirty === true) {
+          setCloseDialog({ path, busy: false, error: '' })
+          return
+        }
+        removeDoc(path)
+      }, [removeDoc])
+
+      const closeDiscard = useCallback(() => {
+        const dialog = closeDialog
+        if (dialog === null || dialog.busy) return
+        setCloseDialog(null)
+        removeDoc(dialog.path)
+      }, [closeDialog, removeDoc])
+
+      const closeSave = useCallback(async () => {
+        const dialog = closeDialog
+        if (dialog === null || dialog.busy) return
+        const saver = savers.current.get(dialog.path)
+        if (typeof saver !== 'function') {
+          setCloseDialog({ ...dialog, busy: false, error: t('fileActionsUnavailable') })
+          return
+        }
+        setCloseDialog({ ...dialog, busy: true, error: '' })
+        const saved = await saver()
+        if (!saved) {
+          // The document body shows its own save error or conflict dialog.
+          setCloseDialog(null)
+          return
+        }
+        setCloseDialog(null)
+        removeDoc(dialog.path)
+      }, [closeDialog, removeDoc, t])
+
+      /** Drop document tabs for a deleted file, or for everything under a deleted folder. */
+      const forgetDocs = useCallback((path) => {
+        const prev = docsRef.current
+        const next = prev.filter((doc) => doc.path !== path && !doc.path.startsWith(`${path}/`))
+        if (next.length === prev.length) return
+        docsRef.current = next
+        setDocs(next)
+        setActive((current) => next.some((doc) => doc.path === current) ? current : (next.at(-1)?.path ?? ''))
+      }, [])
+
+      /** Follow a rename in every open document tab and in the active tab. */
+      const renameDocs = useCallback((oldPath, newPath) => {
+        const prev = docsRef.current
+        let changed = false
+        const next = prev.map((doc) => {
+          if (doc.path === oldPath) {
+            changed = true
+            return { ...doc, path: newPath }
+          }
+          if (doc.path.startsWith(`${oldPath}/`)) {
+            changed = true
+            return { ...doc, path: `${newPath}${doc.path.slice(oldPath.length)}` }
+          }
+          return doc
+        })
+        if (!changed) return
+        docsRef.current = next
+        setDocs(next)
+        setActive((current) => {
+          if (current === oldPath) return newPath
+          if (current !== undefined && current.startsWith(`${oldPath}/`)) return `${newPath}${current.slice(oldPath.length)}`
+          return current
+        })
+      }, [])
+
+      const startResize = useCallback((event) => {
+        event.preventDefault()
+        drag.current = { x: event.clientX, width: treeWidth }
+        setResizing(true)
+      }, [treeWidth])
+
+      // Right-click target: a folder row creates inside it; empty space creates
+      // in the workspace root.
+      const lookupFullPath = useCallback(async (path) => {
+        const commands = remote?.commands
+        if (commands === undefined || typeof commands.execute !== 'function') return null
+        let timer
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('timeout')), 10000)
+        })
+        try {
+          const result = await Promise.race([
+            commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'path', path })}`, []),
+            timeout,
+          ])
+          if (!result || result.ok !== true) return null
+          if (result.value === undefined || result.value === null) return null
+          if (result.value.result.kind === 'error') return null
+          const full = result.value.result.text
+          return typeof full === 'string' && full !== '' ? full : null
+        } catch {
+          return null
+        } finally {
+          clearTimeout(timer)
+        }
+      }, [remote, sessionId])
+
+      const showTreeMenu = useCallback((event, target) => {
+        event.preventDefault()
+        const fontSize = BASE_PX * zoom
+        const width = Math.ceil(17 * fontSize + 8)
+        const height = Math.ceil(24 * fontSize + 16)
+        setTreeMenu({
+          x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
+          y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
+          target,
+        })
+      }, [zoom])
+
+      const openTreeMenu = useCallback((event) => {
+        const target = event.target
+        if (target instanceof Element && target.closest('.bpnd-row, button, input') !== null) return
+        showTreeMenu(event, null)
+      }, [showTreeMenu])
+
+      const startCreate = useCallback((kind, dir) => {
+        setRenaming(null)
+        setCreating({ kind, dir, busy: false, error: '' })
+        if (dir !== '') setExpandRequest({ path: dir, serial: Date.now() })
+      }, [])
+
+      const closeDeleteDialog = useCallback(() => {
+        setDeleteDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
+      }, [])
+
+      const commitCreateInline = async (name) => {
+        const current = creating
+        if (current === null || current.busy) return
+        const nextName = name.trim()
+        if (nextName === '') {
+          setCreating({ ...current, error: t('invalidName') })
+          return
+        }
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') {
+            setCreating({ ...current, busy: false, error: t('fileActionsUnavailable') })
+            return
+          }
+          setCreating({ ...current, busy: true, error: '' })
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('createError'))), 10000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(
+                sessionId,
+                `/${CREATE_COMMAND} ${JSON.stringify({ kind: current.kind, name: nextName, dir: current.dir })}`,
+                [],
+              ),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) {
+            setCreating({ ...current, busy: false, error: result?.error?.message || t('createError') })
+            return
+          }
+          if (result.value === undefined || result.value === null) {
+            setCreating({ ...current, busy: false, error: t('fileActionsUnavailable') })
+            return
+          }
+          if (result.value.result.kind === 'error') {
+            setCreating({ ...current, busy: false, error: createErrorText(result.value.result.text, t) })
+            return
+          }
+          setCreating(null)
+          if (current.kind === 'file') open(current.dir === '' ? nextName : `${current.dir}/${nextName}`)
+        } catch (error) {
+          console.error('[bpnd-ide] create failed:', error)
+          setCreating((value) => value === null
+            ? value
+            : { ...value, busy: false, error: String(error?.message ?? error) || t('createError') })
+        }
+      }
+
+      const runDelete = async (path) => {
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('deleteError'))), 60000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'delete', path })}`, []),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) return { ok: false, code: result?.error?.message ?? 'failed' }
+          if (result.value === undefined || result.value === null) return { ok: false, code: 'unavailable' }
+          if (result.value.result.kind === 'error') return { ok: false, code: result.value.result.text }
+          return { ok: true }
+        } catch (error) {
+          console.error('[bpnd-ide] delete failed:', error)
+          return { ok: false, code: String(error?.message ?? error) || 'failed' }
+        }
+      }
+
+      const submitDelete = async () => {
+        const dialog = deleteDialog
+        if (dialog === null || dialog.busy) return
+        const targets = dialog.targets
+        setDeleteDialog({ ...dialog, busy: true, error: '' })
+        for (let index = 0; index < targets.length; index += 1) {
+          const target = targets[index]
+          const result = await runDelete(target.path)
+          if (!result.ok) {
+            setDeleteDialog({ ...dialog, targets: targets.slice(index), busy: false, error: deleteErrorText(result.code, t) })
+            return
+          }
+          forgetDocs(target.path)
+          setSelected((current) => new Set([...current].filter((item) => item !== target.path && !item.startsWith(`${target.path}/`))))
+          setSelectionAnchor((current) => current === target.path || current.startsWith(`${target.path}/`) ? '' : current)
+        }
+        setDeleteDialog(null)
+        setCopyNotice({ text: t('deleted'), error: false })
+      }
+
+      const commitRename = async (name) => {
+        const current = renaming
+        if (current === null || current.busy) return
+        const nextName = name.trim()
+        if (nextName === '') {
+          setRenaming({ ...current, busy: false, error: t('invalidName') })
+          return
+        }
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') {
+            setRenaming({ ...current, busy: false, error: t('fileActionsUnavailable') })
+            return
+          }
+          setRenaming({ ...current, busy: true, error: '' })
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('renameError'))), 10000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(
+                sessionId,
+                `/${CREATE_COMMAND} ${JSON.stringify({ action: 'rename', path: current.path, name: nextName })}`,
+                [],
+              ),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) {
+            setRenaming({ ...current, busy: false, error: result?.error?.message || t('renameError') })
+            return
+          }
+          if (result.value === undefined || result.value === null) {
+            setRenaming({ ...current, busy: false, error: t('fileActionsUnavailable') })
+            return
+          }
+          if (result.value.result.kind === 'error') {
+            setRenaming({ ...current, busy: false, error: renameErrorText(result.value.result.text, t) })
+            return
+          }
+          setRenaming(null)
+          const slash = current.path.lastIndexOf('/')
+          const dir = slash < 0 ? '' : current.path.slice(0, slash)
+          const newPath = dir === '' ? nextName : `${dir}/${nextName}`
+          renameDocs(current.path, newPath)
+          renameSelection(current.path, newPath)
+        } catch (error) {
+          console.error('[bpnd-ide] rename failed:', error)
+          setRenaming({
+            ...current,
+            busy: false,
+            error: String(error?.message ?? error) || t('renameError'),
+          })
+        }
+      }
+
+      const runPaste = async (request) => {
+        try {
+          const commands = remote?.commands
+          if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
+          setPasteBusy(request.mode === 'cut' ? t('moving') : t('copying'))
+          let timer
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(t('pasteError'))), 120000)
+          })
+          let result
+          try {
+            result = await Promise.race([
+              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'paste', copySuffix: t('copySuffix'), ...request })}`, []),
+              timeout,
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+          if (!result || result.ok !== true) return { ok: false, code: result?.error?.message ?? 'failed' }
+          if (result.value === undefined || result.value === null) return { ok: false, code: 'unavailable' }
+          if (result.value.result.kind === 'error') return { ok: false, code: result.value.result.text }
+          return { ok: true, text: result.value.result.text }
+        } catch (error) {
+          console.error('[bpnd-ide] paste failed:', error)
+          return { ok: false, code: String(error?.message ?? error) || 'failed' }
+        } finally {
+          setPasteBusy(null)
+        }
+      }
+
+      const finishItem = (item, resultPath, replaced) => {
+        if (replaced) forgetDocs(resultPath)
+        if (item.mode === 'cut') {
+          renameDocs(item.path, resultPath)
+          setCopyNotice({ text: t('moved'), error: false })
+        } else {
+          setCopyNotice({ text: t('copied'), error: false })
+        }
+        if (item.dir !== '') setExpandRequest({ path: item.dir, serial: Date.now() })
+      }
+
+      const processQueue = async (mode, items, dir, fromClipboard, policy) => {
+        const queue = [...items]
+        while (queue.length > 0) {
+          const item = queue.shift()
+          if (mode === 'cut' && parentOf(item.path) === dir) continue
+          const result = await runPaste({ mode, path: item.path, dir, ...(policy !== undefined ? { onExists: policy } : {}) })
+          if (!result.ok) {
+            console.warn('[bpnd-ide] paste failed:', result)
+            const code = String(result.code ?? '').toLowerCase()
+            if (code === 'exists' || code.includes('exists')) {
+              const destPath = dir === '' ? item.name : `${dir}/${item.name}`
+              setPasteDialog({
+                mode,
+                path: item.path,
+                dir,
+                name: item.name,
+                destPath,
+                canReplace: destPath !== item.path && !item.path.startsWith(`${destPath}/`),
+                queue,
+                fromClipboard,
+                applyAll: false,
+                busy: false,
+                error: '',
+              })
+              return
+            }
+            setCopyNotice({ text: pasteErrorText(result.code, t), error: true })
+            return
+          }
+          finishItem({ mode, path: item.path, dir, name: item.name }, result.text, false)
+        }
+        if (mode === 'cut') {
+          if (fromClipboard) setClipboard(null)
+          setSelected(new Set())
+          setSelectionAnchor('')
+        }
+      }
+
+      const copyTo = (paths, dir) => {
+        void processQueue('copy', paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })), dir, false)
+      }
+
+      const moveEntry = (paths, dir) => {
+        void processQueue('cut', paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })), dir, false)
+      }
+
+      const pasteInto = (dir) => {
+        const clip = clipboard
+        if (clip === null || clip.items.length === 0) return
+        if (clip.mode === 'cut' && clip.items.every((item) => parentOf(item.path) === dir)) {
+          setCopyNotice({ text: t('sameLocation'), error: false })
+          return
+        }
+        if (clip.items.some((item) => dir === item.path || dir.startsWith(`${item.path}/`))) {
+          setCopyNotice({ text: t('moveInvalid'), error: true })
+          return
+        }
+        void processQueue(clip.mode, clip.items, dir, true)
+      }
+
+      const resolvePaste = async (onExists) => {
+        const dialog = pasteDialog
+        if (dialog === null || dialog.busy) return
+        if (onExists === 'replace' && !dialog.canReplace) return
+        setPasteDialog({ ...dialog, busy: true, error: '' })
+        const item = { mode: dialog.mode, path: dialog.path, dir: dialog.dir, name: dialog.name }
+        const result = await runPaste({ ...item, onExists })
+        if (!result.ok) {
+          console.warn('[bpnd-ide] paste retry failed:', result.code)
+          setPasteDialog({ ...dialog, busy: false, error: pasteErrorText(result.code, t) })
+          return
+        }
+        finishItem(item, result.text, onExists === 'replace')
+        setPasteDialog(null)
+        if (dialog.queue.length > 0) {
+          void processQueue(dialog.mode, dialog.queue, dialog.dir, dialog.fromClipboard, dialog.applyAll ? onExists : undefined)
+          return
+        }
+        if (dialog.fromClipboard && dialog.mode === 'cut') setClipboard(null)
+        if (dialog.mode === 'cut') {
+          setSelected(new Set())
+          setSelectionAnchor('')
+        }
+      }
+
+      const closePasteDialog = useCallback(() => {
+        setPasteDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
+      }, [])
+
+      const showCopy = async (text) => {
+        const ok = await copyText(text)
+        setCopyNotice({ text: ok ? t('copied') : t('copyFailed'), error: !ok })
+      }
+
+      const copyFullPath = async (path) => {
+        const full = await lookupFullPath(path)
+        if (full === null) {
+          setCopyNotice({ text: t('copyFailed'), error: true })
+          return
+        }
+        await showCopy(full)
+      }
+
+      const copyEntry = (target, mode) => {
+        if (target === null) return
+        if (mode === 'name') {
+          void showCopy(target.path.split('/').at(-1) ?? '')
+          return
+        }
+        if (mode === 'relative') {
+          void showCopy(target.path)
+          return
+        }
+        void copyFullPath(target.path)
+      }
+
+      useEffect(() => {
+        if (copyNotice === null) return undefined
+        const timer = setTimeout(() => setCopyNotice(null), 1800)
+        return () => clearTimeout(timer)
+      }, [copyNotice])
+
+      useEffect(() => {
+        if (deleteDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') closeDeleteDialog()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [deleteDialog, closeDeleteDialog])
+
+      useEffect(() => {
+        if (pasteDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') closePasteDialog()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [pasteDialog, closePasteDialog])
+
+      useEffect(() => {
+        if (closeDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          setCloseDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [closeDialog])
+
+      const editor = docs.length === 0
+        ? h('div', { className: 'bpnd-empty' },
+          h('div', { className: 'bpnd-empty-title' }, t('noFileOpen')),
+          h('div', { className: 'bpnd-empty-sub' }, t('noFileOpenSub')))
+        : h(React.Fragment, null,
+          h('div', { className: 'bpnd-doc-tabs', role: 'tablist' },
+            docs.map((doc) => h('div', {
+              key: doc.id,
+              className: 'bpnd-doc-tab' + (doc.path === active ? ' is-active' : ''),
+              role: 'tab',
+              'aria-selected': doc.path === active,
+              title: doc.path,
+              onClick: () => setActive(doc.path),
+              onAuxClick: (event) => {
+                if (event.button !== 1) return
+                event.preventDefault()
+                close(doc.path)
+              },
+            },
+              doc.dirty === true ? h('button', {
+                type: 'button', className: 'bpnd-doc-save', title: t('save'),
+                onClick: (event) => {
+                  event.stopPropagation()
+                  setActive(doc.path)
+                  const saver = savers.current.get(doc.path)
+                  if (typeof saver === 'function') void saver()
+                },
+              }, h(FloppyIcon, null)) : null,
+              h('span', { className: 'bpnd-doc-name' }, nameOf(doc.path)),
+              doc.dirty === true ? h('span', { className: 'bpnd-doc-dirty', title: t('unsaved') }, '●') : null,
+              h('button', {
+                type: 'button', className: 'bpnd-doc-close', title: t('closeTab'),
+                onClick: (event) => { event.stopPropagation(); close(doc.path) },
+              }, '×'),
+            )),
+          ),
+          h('div', { className: 'bpnd-doc-bodies' },
+            // Every open document stays mounted, so switching tabs keeps its
+            // buffer, undo history and scroll position; only the active one is
+            // visible. `doc.id` is stable through renames.
+            docs.map((doc) => h('div', {
+              key: doc.id,
+              className: 'bpnd-doc-body',
+              style: { display: doc.path === active ? 'flex' : 'none' },
+            }, h(FileDoc, {
+              sessionId,
+              path: doc.path,
+              active: doc.path === active,
+              remote,
+              t,
+              signal,
+              onDirtyChange: setDocDirty,
+              registerSaver,
+            }))),
+          ),
+        )
+
+      const menuTarget = treeMenu === null ? undefined : treeMenu.target
+      const menuPasteKindOk = treeMenu !== null && (menuTarget === null || menuTarget.kind === 'folder')
+      const menuPasteDir = menuTarget === null || menuTarget === undefined ? '' : menuTarget.path
+      const clipItems = clipboard === null ? [] : clipboard.items
+      const menuPasteInside = clipItems.some((item) => menuPasteDir === item.path || menuPasteDir.startsWith(`${item.path}/`))
+      const menuPasteNoop = clipboard?.mode === 'cut' && clipItems.length > 0
+        && clipItems.every((item) => parentOf(item.path) === menuPasteDir)
+      const menuShowPaste = menuPasteKindOk && clipItems.length > 0 && !menuPasteInside && !menuPasteNoop
+
+      const statusText = pasteBusy || renaming?.error || creating?.error || copyNotice?.text
+        || (watchFailed ? t('watchOff') : '')
+      const statusTone = pasteBusy
+        ? ''
+        : renaming?.error || creating?.error || copyNotice?.error
+          ? 'is-error'
+          : copyNotice
+            ? 'is-ok'
+            : watchFailed
+              ? 'is-warn'
+              : ''
+
+      return h('div', { className: 'bpnd-panel' + (resizing ? ' is-resizing' : ''), 'data-bpnd-ide': 'panel' },
+        h('style', null, CSS),
+        h('div', { className: 'bpnd-head' },
+          h('span', { className: 'bpnd-title' }, t('title')),
+          h(ZoomControls, { zoom, setZoom, t }),
+          // Plugin settings live here, right of the zoom: the tree toolbar keeps
+          // only its label.
+          h('div', { className: 'bpnd-menu-wrap', ref: menuRef },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn' + (menuOpen ? ' is-open' : ''),
+              title: t('menu'),
+              'aria-label': t('menu'),
+              'aria-haspopup': 'menu',
+              'aria-expanded': menuOpen,
+              onClick: () => setMenuOpen((value) => !value),
+            }, '⋯'),
+            menuOpen ? h('div', {
+              className: 'bpnd-menu',
+              role: 'menu',
+              style: { fontSize: `${BASE_PX * zoom}px` },
+            },
+              h('button', {
+                type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
+                className: 'bpnd-menu-item',
+                onClick: () => settingsSet('showHidden', !showHidden),
+              }, t(showHidden ? 'hideHidden' : 'showHidden')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenuOpen(false)
+                  setRefreshSerial((value) => value + 1)
+                },
+              }, t('refresh')),
+            ) : null,
+          ),
+        ),
+        // Zoom is one font size for the whole split: every size inside is em.
+        h('div', { className: 'bpnd-workbench', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h('aside', {
+            className: 'bpnd-tree-pane',
+            style: { width: `${treeWidth}px` },
+            onContextMenu: openTreeMenu,
+          },
+            h(Tree, {
+              sessionId,
+              remote,
+              onOpen: open,
+              onContextMenu: showTreeMenu,
+              t,
+              showHidden,
+              refreshSerial,
+              expandRequest,
+              renaming,
+              onRenameCommit: commitRename,
+              onRenameCancel: () => setRenaming(null),
+              creating,
+              clipboard,
+              selected,
+              selectionAnchor,
+              onSelectionChange: updateSelection,
+              onCreateCommit: commitCreateInline,
+              onCreateCancel: () => setCreating(null),
+              onWatchFailed: setWatchFailed,
+              onMove: moveEntry,
+              onCopy: copyTo,
+            }),
+          ),
+          h('div', {
+            className: 'bpnd-splitter',
+            role: 'separator',
+            'aria-orientation': 'vertical',
+            onMouseDown: startResize,
+          }),
+          h('section', { className: 'bpnd-editor-pane' }, editor),
+        ),
+        h('div', {
+          className: 'bpnd-statusbar',
+          role: 'status',
+          'aria-live': 'polite',
+          style: { fontSize: `${BASE_PX * zoom}px` },
+        },
+          statusText === '' ? null : h('span', {
+            className: 'bpnd-status-msg' + (statusTone === '' ? '' : ` ${statusTone}`),
+          }, statusText),
+          selected.size > 0 ? h('span', { className: 'bpnd-status-selection' }, `${t('selected')}: ${selected.size}`) : null,
+        ),
+        treeMenu === null ? null : h('div', {
+          ref: treeMenuRef,
+          className: 'bpnd-menu bpnd-ctx-menu',
+          role: 'menu',
+          style: { left: `${treeMenu.x}px`, top: `${treeMenu.y}px`, fontSize: `${BASE_PX * zoom}px` },
+        },
+          treeMenu.target === null || treeMenu.target.kind === 'folder'
+            ? h(React.Fragment, null,
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const dir = treeMenu.target?.kind === 'folder' ? treeMenu.target.path : ''
+                  setTreeMenu(null)
+                  startCreate('folder', dir)
+                },
+              }, t('newFolder')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const dir = treeMenu.target?.kind === 'folder' ? treeMenu.target.path : ''
+                  setTreeMenu(null)
+                  startCreate('file', dir)
+                },
+              }, t('newFile')),
+            )
+            : null,
+          (treeMenu.target !== null && treeMenu.target.kind === 'folder') || (treeMenu.target === null && menuShowPaste)
+            ? h('div', { className: 'bpnd-menu-sep', role: 'separator' })
+            : null,
+          treeMenu.target === null
+            ? null
+            : h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                const target = treeMenu.target
+                setTreeMenu(null)
+                if (target !== null) {
+                  const paths = outermostPaths(selected.size > 0 ? [...selected] : [target.path])
+                  setClipboard({
+                    mode: 'copy',
+                    items: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
+                  })
+                  setCopyNotice({ text: t('copied'), error: false })
+                }
+              },
+            }, t('copy')),
+          treeMenu.target === null
+            ? null
+            : h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                const target = treeMenu.target
+                setTreeMenu(null)
+                if (target !== null) {
+                  const paths = outermostPaths(selected.size > 0 ? [...selected] : [target.path])
+                  setClipboard({
+                    mode: 'cut',
+                    items: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
+                  })
+                  setCopyNotice({ text: t('cutEntry'), error: false })
+                }
+              },
+            }, t('cut')),
+          menuShowPaste
+            ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setTreeMenu(null)
+                void pasteInto(menuPasteDir)
+              },
+            }, t('paste'))
+            : null,
+          treeMenu.target === null
+            ? null
+            : h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                const target = treeMenu.target
+                setTreeMenu(null)
+                setCreating(null)
+                if (target !== null) setRenaming({ path: target.path, busy: false, error: '' })
+              },
+            }, t('rename')),
+          treeMenu.target === null
+            ? null
+            : h(React.Fragment, null,
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const target = treeMenu.target
+                  setTreeMenu(null)
+                  if (target !== null) copyEntry(target, 'name')
+                },
+              }, t('copyName')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const target = treeMenu.target
+                  setTreeMenu(null)
+                  if (target !== null) copyEntry(target, 'relative')
+                },
+              }, t('copyRelativePath')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const target = treeMenu.target
+                  setTreeMenu(null)
+                  if (target !== null) copyEntry(target, 'full')
+                },
+              }, t('copyFullPath')),
+            ),
+          treeMenu.target === null
+            ? null
+            : h(React.Fragment, null,
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const target = treeMenu.target
+                  setTreeMenu(null)
+                  setCreating(null)
+                  setRenaming(null)
+                  if (target !== null) {
+                  const paths = outermostPaths(selected.size > 0 ? [...selected] : [target.path])
+                  setDeleteDialog({
+                    targets: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
+                    error: '',
+                    busy: false,
+                  })
+                }
+                },
+              }, t('delete')),
+            ),
+        ),
+        deleteDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) closeDeleteDialog()
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+            h('div', { className: 'bpnd-dialog-title' }, deleteDialog.targets.length > 1
+              ? `${t('deleteTitle')} (${deleteDialog.targets.length})`
+              : t('deleteTitle')),
+            deleteDialog.targets.length === 1
+              ? h('div', { className: 'bpnd-dialog-sub' }, deleteDialog.targets[0].path)
+              : h('div', { className: 'bpnd-dialog-list' }, deleteDialog.targets.map((target) => h('div', { key: target.path }, target.path))),
+            h('div', { className: 'bpnd-dialog-warning' }, t('deleteWarning')),
+            deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, deleteDialog.error),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: deleteDialog.busy,
+                onClick: closeDeleteDialog,
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-danger',
+                disabled: deleteDialog.busy,
+                onClick: () => { void submitDelete() },
+              }, deleteDialog.busy ? t('deleting') : t('delete')),
+            ),
+          ),
+        ),
+        pasteDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) closePasteDialog()
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+            h('div', { className: 'bpnd-dialog-title' }, t('pasteConflictTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, pasteDialog.destPath),
+            h('div', { className: 'bpnd-dialog-warning' }, pasteDialog.mode === 'cut'
+              ? t('pasteConflictCut')
+              : t('pasteConflictCopy')),
+            pasteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, pasteDialog.error),
+            pasteDialog.queue !== undefined && pasteDialog.queue.length > 0
+              ? h('label', { className: 'bpnd-dialog-check' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: pasteDialog.applyAll === true,
+                  disabled: pasteDialog.busy,
+                  onChange: (event) => setPasteDialog((dialog) => dialog === null
+                    ? dialog
+                    : { ...dialog, applyAll: event.target.checked }),
+                }),
+                t('applyToAll'),
+              )
+              : null,
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: pasteDialog.busy,
+                onClick: closePasteDialog,
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary',
+                disabled: pasteDialog.busy,
+                onClick: () => { void resolvePaste('rename') },
+              }, pasteDialog.busy ? t('pasting') : t('pasteRename')),
+              pasteDialog.canReplace
+                ? h('button', {
+                  type: 'button', className: 'bpnd-dialog-btn is-danger',
+                  disabled: pasteDialog.busy,
+                  onClick: () => { void resolvePaste('replace') },
+                }, t('replace'))
+                : null,
+            ),
+          ),
+        ),
+        closeDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !closeDialog.busy) setCloseDialog(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+            h('div', { className: 'bpnd-dialog-title' }, t('closeDirtyTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, closeDialog.path),
+            h('div', { className: 'bpnd-dialog-warning' }, t('closeDirtyBody')),
+            closeDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, closeDialog.error),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
+                onClick: () => setCloseDialog(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
+                onClick: closeDiscard,
+              }, t('discard')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: closeDialog.busy,
+                onClick: () => { void closeSave() },
+              }, closeDialog.busy ? t('saving') : t('save')),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /** Timeout for one editor read/save round trip through the Host. */
+    const EDIT_TIMEOUT = 20000
+
+    /** Human labels for the encodings the Host reports. */
+    const ENCODING_LABELS = { utf8: 'UTF-8', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE' }
+
+    /** Human labels for line endings. */
+    const EOL_LABELS = { lf: 'LF', crlf: 'CRLF', cr: 'CR' }
+
+    /** Editor cap, matching the Host's 1 MiB editable-file limit. */
+    const EDIT_LIMIT = 1024 * 1024
+
+    /** Reduce CRLF and lone CR to LF, the buffer's internal form. */
+    function normalizeNewlines(text) {
+      return text.replace(/\r\n?/gu, '\n')
+    }
+
+    /** Dominant line ending of the raw file text. */
+    function detectEol(text) {
+      let crlf = 0
+      let lf = 0
+      let cr = 0
+      for (let index = 0; index < text.length; index += 1) {
+        if (text[index] !== '\r' && text[index] !== '\n') continue
+        if (text[index] === '\r') {
+          if (text[index + 1] === '\n') {
+            crlf += 1
+            index += 1
+          } else {
+            cr += 1
+          }
+        } else {
+          lf += 1
+        }
+      }
+      if (crlf === 0 && lf === 0 && cr === 0) return 'lf'
+      if (crlf >= lf && crlf >= cr) return 'crlf'
+      if (cr > lf) return 'cr'
+      return 'lf'
+    }
+
+    /** Two 32-bit hashes of the LF-normalized text; the Host computes the same. */
+    function textFingerprint(text) {
+      const value = normalizeNewlines(text)
+      let left = 0x811c9dc5
+      let right = 0x9e3779b9
+      for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index)
+        left = Math.imul(left ^ code, 0x01000193)
+        right = Math.imul(right ^ (code + index), 0x85ebca6b)
+      }
+      return (left >>> 0).toString(16).padStart(8, '0') + (right >>> 0).toString(16).padStart(8, '0')
+    }
+
+    /** Raw editor bytes as a Uint8Array, whatever array-like the wire returns. */
+    function asBytes(data) {
+      if (data instanceof Uint8Array) return data
+      if (data === null || data === undefined) return undefined
+      try {
+        if (Array.isArray(data) || typeof data.length === 'number') return Uint8Array.from(data)
+      } catch {
+        return undefined
+      }
+      return undefined
+    }
+
+    /**
+     * Decode raw editor bytes with BOM detection. Returns the text and the
+     * encoding needed to save it back, or undefined when it is not text.
+     */
+    function decodeBytes(data) {
+      const bytes = asBytes(data)
+      if (bytes === undefined) return undefined
+      let encoding = 'utf8'
+      let bom = false
+      let body = bytes
+      if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        bom = true
+        body = bytes.subarray(3)
+      } else if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+        encoding = 'utf16le'
+        bom = true
+        body = bytes.subarray(2)
+      } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+        encoding = 'utf16be'
+        bom = true
+        body = bytes.subarray(2)
+      }
+      let text
+      try {
+        if (encoding === 'utf16be') {
+          const swapped = Uint8Array.from(body)
+          for (let index = 0; index + 1 < swapped.length; index += 2) {
+            const byte = swapped[index]
+            swapped[index] = swapped[index + 1]
+            swapped[index + 1] = byte
+          }
+          text = new TextDecoder('utf-16le', { fatal: true }).decode(swapped)
+        } else if (encoding === 'utf16le') {
+          text = new TextDecoder('utf-16le', { fatal: true }).decode(body)
+        } else {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(body)
+        }
+      } catch {
+        return undefined
+      }
+      if (text.includes('\u0000')) return undefined
+      return { text, encoding, bom }
+    }
+
+    /**
+     * Run one JSON file action through the Host command channel and unwrap its
+     * `{ kind, text }` result. Returns a code instead of throwing.
+     */
+    async function runFileAction(remote, sessionId, payload, timeoutMs = EDIT_TIMEOUT) {
+      const commands = remote?.commands
+      if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
+      let timer
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), timeoutMs)
+      })
+      try {
+        const result = await Promise.race([
+          commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify(payload)}`, []),
+          timeout,
+        ])
+        if (!result || result.ok !== true) return { ok: false, code: 'request-failed' }
+        const value = result.value?.result
+        if (value === undefined || value === null) return { ok: false, code: 'unavailable' }
+        if (value.kind === 'error') return { ok: false, code: value.text }
+        return { ok: true, text: value.text }
+      } catch {
+        return { ok: false, code: 'request-failed' }
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    /** Localized explanation of a failed editor read or save. */
+    function saveErrorText(code, t) {
+      switch (code) {
+        case 'not-found': return t('fileDeleted')
+        case 'too-large': return t('editorTooLarge')
+        case 'not-text': return t('notText')
+        case 'read-failed': return t('readFailed')
+        case 'unavailable': return t('fileActionsUnavailable')
+        case 'conflict': return t('saveConflictTitle')
+        default: return t('saveFailed')
+      }
+    }
+
+    /** CodeMirror language support chosen by file extension. */
+    function languageExtension(path) {
+      switch (extensionOf(path)) {
+        case 'js':
+        case 'mjs':
+        case 'cjs': return javascriptLanguage()
+        case 'jsx': return javascriptLanguage({ jsx: true })
+        case 'ts': return javascriptLanguage({ typescript: true })
+        case 'tsx': return javascriptLanguage({ typescript: true, jsx: true })
+        case 'c':
+        case 'h':
+        case 'cc':
+        case 'cpp':
+        case 'cxx':
+        case 'hpp':
+        case 'hh':
+        case 'hxx':
+        case 'cs':
+        case 'java':
+        case 'sqf': return cppLanguage()
+        case 'json':
+        case 'jsonc': return jsonLanguage()
+        case 'xml':
+        case 'svg': return xmlLanguage()
+        case 'html':
+        case 'htm': return htmlLanguage()
+        case 'css':
+        case 'scss':
+        case 'sass':
+        case 'less': return cssLanguage()
+        case 'md':
+        case 'markdown': return markdownLanguage()
+        case 'yml':
+        case 'yaml': return yamlLanguage()
+        default: return []
+      }
+    }
+
+    /** Whether the page currently shows the dark DSH theme. */
+    function isDarkTheme() {
+      try {
+        return document.body?.hasAttribute('data-ds-dark-theme') === true
+      } catch {
+        return false
+      }
+    }
+
+    /** Syntax palette for the light theme. */
+    const LIGHT_SYNTAX = HighlightStyle.define([
+      { tag: tags.comment, color: '#a0a1a7', fontStyle: 'italic' },
+      { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: '#a626a4' },
+      { tag: [tags.string, tags.special(tags.string), tags.regexp], color: '#50a14f' },
+      { tag: [tags.number, tags.bool, tags.null], color: '#986801' },
+      { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#4078f2' },
+      { tag: [tags.className, tags.typeName, tags.namespace], color: '#c18401' },
+      { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName), tags.propertyName, tags.attributeName], color: '#e45649' },
+      { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#0184bc' },
+      { tag: [tags.heading, tags.strong], fontWeight: '600' },
+      { tag: tags.emphasis, fontStyle: 'italic' },
+      { tag: [tags.link, tags.url, tags.escape], color: '#0184bc' },
+      { tag: tags.invalid, color: '#e5534b' },
+    ])
+
+    /** Syntax palette for the dark theme. */
+    const DARK_SYNTAX = HighlightStyle.define([
+      { tag: tags.comment, color: '#7f848e', fontStyle: 'italic' },
+      { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: '#c678dd' },
+      { tag: [tags.string, tags.special(tags.string), tags.regexp], color: '#98c379' },
+      { tag: [tags.number, tags.bool, tags.null], color: '#d19a66' },
+      { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#61afef' },
+      { tag: [tags.className, tags.typeName, tags.namespace], color: '#e5c07b' },
+      { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName), tags.propertyName, tags.attributeName], color: '#e06c75' },
+      { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#56b6c2' },
+      { tag: [tags.heading, tags.strong], fontWeight: '600' },
+      { tag: tags.emphasis, fontStyle: 'italic' },
+      { tag: [tags.link, tags.url, tags.escape], color: '#61afef' },
+      { tag: tags.invalid, color: '#e5534b' },
+    ])
+
+    /** CodeMirror theme matching the panel: transparent, inherits color and zoom. */
+    function editorTheme(dark) {
+      return EditorView.theme({
+        '&': { height: '100%', backgroundColor: 'transparent', color: 'inherit', fontSize: 'inherit' },
+        '&.cm-focused': { outline: 'none' },
+        '.cm-scroller': {
+          fontFamily: "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
+          lineHeight: '1.6',
+          overflow: 'auto',
+        },
+        '.cm-content': { padding: '.35em 0', caretColor: 'currentColor' },
+        '.cm-line': { padding: '0 1.4em 0 .5em' },
+        '.cm-gutters': {
+          backgroundColor: 'transparent',
+          border: 'none',
+          color: dark ? 'rgba(255,255,255,.38)' : 'rgba(0,0,0,.38)',
+        },
+        '.cm-lineNumbers .cm-gutterElement': { padding: '0 .5em 0 .9em' },
+        '.cm-activeLineGutter': {
+          backgroundColor: 'transparent',
+          color: dark ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.72)',
+        },
+        '.cm-activeLine': { backgroundColor: dark ? 'rgba(255,255,255,.055)' : 'rgba(0,0,0,.045)' },
+        '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
+          backgroundColor: 'rgba(112,168,255,.28)',
+        },
+        '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'currentColor' },
+        '.cm-selectionMatch': { backgroundColor: 'rgba(112,168,255,.18)' },
+        '.cm-searchMatch': { backgroundColor: 'rgba(246,190,96,.3)' },
+        '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
+          backgroundColor: 'rgba(112,168,255,.2)',
+          outline: '1px solid rgba(112,168,255,.45)',
+        },
+        '.cm-panels': { backgroundColor: dark ? '#232327' : '#fff', color: 'inherit' },
+        '.cm-tooltip': { backgroundColor: dark ? '#232327' : '#fff', border: '1px solid rgba(127,127,127,.35)' },
+      }, { dark })
+    }
+
+    /**
+     * One editable document. The Host reads the whole file with its encoding
+     * metadata; CodeMirror owns the buffer. Ctrl/Cmd+S saves through the Host,
+     * which refuses the write when the file changed after it was read.
+     */
+    function FileDoc({ sessionId, path, active, remote, t, signal, onDirtyChange, registerSaver }) {
+      const [status, setStatus] = useState('loading')
+      const [error, setError] = useState('')
+      const [encoding, setEncoding] = useState('utf8')
+      const [eol, setEol] = useState('lf')
+      const [bytes, setBytes] = useState(undefined)
+      const [cursor, setCursor] = useState(null)
+      const [dirty, setDirty] = useState(false)
+      const [saving, setSaving] = useState(false)
+      const [saveError, setSaveError] = useState('')
+      const [conflict, setConflict] = useState(false)
+      const [justSaved, setJustSaved] = useState(false)
+      const container = useRef(null)
+      const viewRef = useRef(null)
+      const saveRef = useRef(null)
+      const hashRef = useRef('')
+      const textRef = useRef('')
+      const loadedRef = useRef(false)
+      const dirtyRef = useRef(false)
+      const savingRef = useRef(false)
+      const suppressDirty = useRef(false)
+      const alive = useRef(true)
+      const pathRef = useRef(path)
+      const dirtyListener = useRef(onDirtyChange)
+      pathRef.current = path
+      dirtyListener.current = onDirtyChange
+
+      /** Read the whole file as raw bytes and decode it for the editor. */
+      const readContent = useCallback(async () => {
+        if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed') }
+        let result
+        try {
+          result = await remote.workspaceFiles.readBytes(
+            sessionId,
+            pathRef.current,
+            { range: { offset: 0, length: EDIT_LIMIT + 1 } },
+            signal,
+          )
+        } catch (cause) {
+          return { error: String(cause?.message ?? cause) || t('readFailed') }
+        }
+        if (!result || result.ok !== true) {
+          return { error: readError(t, result?.error ?? { message: t('error') }) }
+        }
+        const page = result.value
+        if (page === undefined || page === null) return { error: t('readFailed') }
+        if ((typeof page.bytes === 'number' && page.bytes > EDIT_LIMIT) || page.eof !== true) {
+          return { tooLarge: true }
+        }
+        const decoded = decodeBytes(page.data)
+        if (decoded === undefined) return { error: t('notText') }
+        const text = normalizeNewlines(decoded.text)
+        return {
+          text,
+          hash: textFingerprint(text),
+          encoding: decoded.encoding,
+          eol: detectEol(decoded.text),
+          bytes: typeof page.bytes === 'number' ? page.bytes : undefined,
+        }
+      }, [remote, sessionId, signal, t])
+      const readRef = useRef(readContent)
+      readRef.current = readContent
+
+      // Read the whole file as bytes. A rename keeps this component mounted, so
+      // the load never depends on the path.
+      useEffect(() => {
+        alive.current = true
+        loadedRef.current = false
+        setStatus('loading')
+        void (async () => {
+          const data = await readRef.current()
+          if (!alive.current) return
+          if (data.tooLarge === true) {
+            setStatus('readonly')
+            return
+          }
+          if (data.error !== undefined) {
+            setError(data.error)
+            setStatus('error')
+            return
+          }
+          textRef.current = data.text
+          hashRef.current = data.hash
+          setEncoding(data.encoding)
+          setEol(data.eol)
+          setBytes(data.bytes)
+          loadedRef.current = true
+          setStatus('ready')
+        })()
+        return () => { alive.current = false }
+        // The session is the only input that replaces the buffer; a path change
+        // is a rename and must keep the edited text and undo history.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [sessionId])
+
+      // One editor per ready document. The keymap holds Ctrl/Cmd+S.
+      useEffect(() => {
+        if (status !== 'ready' || container.current === null) return undefined
+        const themeCompartment = new Compartment()
+        const themeExtensions = () => [
+          editorTheme(isDarkTheme()),
+          syntaxHighlighting(isDarkTheme() ? DARK_SYNTAX : LIGHT_SYNTAX),
+        ]
+        const updateListener = EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            if (suppressDirty.current) suppressDirty.current = false
+            else if (!dirtyRef.current) {
+              dirtyRef.current = true
+              setDirty(true)
+              dirtyListener.current?.(pathRef.current, true)
+            }
+          }
+          if (update.selectionSet || update.docChanged) {
+            const head = update.state.selection.main.head
+            const line = update.state.doc.lineAt(head)
+            setCursor({ line: line.number, column: head - line.from + 1 })
+          }
+        })
+        const view = new EditorView({
+          state: EditorState.create({
+            doc: textRef.current,
+            extensions: [
+              lineNumbers(),
+              highlightActiveLineGutter(),
+              highlightSpecialChars(),
+              history(),
+              drawSelection(),
+              dropCursor(),
+              indentOnInput(),
+              bracketMatching(),
+              closeBrackets(),
+              rectangularSelection(),
+              highlightActiveLine(),
+              highlightSelectionMatches(),
+              EditorState.allowMultipleSelections.of(true),
+              keymap.of([
+                { key: 'Mod-s', preventDefault: true, run: () => { void saveRef.current?.(); return true } },
+                indentWithTab,
+                ...closeBracketsKeymap,
+                ...defaultKeymap,
+                ...searchKeymap,
+                ...historyKeymap,
+              ]),
+              languageExtension(pathRef.current),
+              themeCompartment.of(themeExtensions()),
+              updateListener,
+            ],
+          }),
+          parent: container.current,
+        })
+        viewRef.current = view
+        const observer = new MutationObserver(() => {
+          view.dispatch({ effects: themeCompartment.reconfigure(themeExtensions()) })
+        })
+        observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
+        return () => {
+          observer.disconnect()
+          view.destroy()
+          viewRef.current = null
+        }
+      }, [status])
+
+      // A hidden editor cannot measure itself; ask for a fresh measurement when
+      // its tab becomes visible again.
+      useEffect(() => {
+        if (!active) return undefined
+        const view = viewRef.current
+        if (view === null) return undefined
+        const frame = requestAnimationFrame(() => view.requestMeasure())
+        return () => cancelAnimationFrame(frame)
+      }, [active, status])
+
+      const save = useCallback(async (force) => {
+        const view = viewRef.current
+        if (view === null || savingRef.current) return false
+        savingRef.current = true
+        setSaving(true)
+        setSaveError('')
+        try {
+          const response = await runFileAction(remote, sessionId, {
+            action: 'write',
+            path,
+            content: view.state.doc.toString(),
+            expectedHash: hashRef.current,
+            force: force === true,
+          })
+          if (!alive.current) return false
+          if (!response.ok) {
+            if (response.code === 'conflict') setConflict(true)
+            else setSaveError(saveErrorText(response.code, t))
+            return false
+          }
+          let data
+          try {
+            data = JSON.parse(response.text)
+          } catch {
+            data = undefined
+          }
+          if (data !== undefined) {
+            if (typeof data.hash === 'string') hashRef.current = data.hash
+            if (typeof data.bytes === 'number') setBytes(data.bytes)
+            if (typeof data.encoding === 'string') setEncoding(data.encoding)
+            if (typeof data.eol === 'string') setEol(data.eol)
+          }
+          dirtyRef.current = false
+          setDirty(false)
+          dirtyListener.current?.(path, false)
+          setConflict(false)
+          setJustSaved(true)
+          return true
+        } finally {
+          savingRef.current = false
+          if (alive.current) setSaving(false)
+        }
+      }, [path, remote, sessionId, t])
+      saveRef.current = save
+
+      // Replacement for a dirty buffer on disk: hash and line endings reset.
+      const reload = useCallback(async () => {
+        const data = await readContent()
+        if (data.error !== undefined) {
+          setConflict(false)
+          setSaveError(data.error)
+          return
+        }
+        if (data.tooLarge === true) {
+          setConflict(false)
+          setSaveError(t('editorTooLarge'))
+          return
+        }
+        hashRef.current = data.hash
+        setEncoding(data.encoding)
+        setEol(data.eol)
+        setBytes(data.bytes)
+        const view = viewRef.current
+        if (view !== null && view.state.doc.toString() !== data.text) {
+          suppressDirty.current = true
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: data.text } })
+        }
+        dirtyRef.current = false
+        setDirty(false)
+        dirtyListener.current?.(path, false)
+        setConflict(false)
+        setSaveError('')
+      }, [path, readContent])
+
+      // The panel saves this buffer before closing the tab.
+      useEffect(() => {
+        registerSaver(path, save)
+        return () => registerSaver(path, null)
+      }, [path, save, registerSaver])
+
+      useEffect(() => {
+        if (!justSaved) return undefined
+        const timer = setTimeout(() => setJustSaved(false), 1600)
+        return () => clearTimeout(timer)
+      }, [justSaved])
+
+      if (status === 'error') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, error === '' ? t('readFailed') : error),
+          h('div', { className: 'bpnd-notice-sub' }, path))
+      }
+      if (status === 'loading') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('loading')))
+      }
+      if (status === 'readonly') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-readonly-note' }, t('editorTooLarge')),
+          h(PagedView, { sessionId, path, remote, t, signal }))
+      }
+
+      const meta = []
+      if (cursor !== null) meta.push(`Ln ${cursor.line}, Col ${cursor.column}`)
+      meta.push(ENCODING_LABELS[encoding] ?? encoding, EOL_LABELS[eol] ?? eol)
+      if (dirty) meta.push(t('unsaved'))
+      else if (justSaved) meta.push(t('saved'))
+      if (saving) meta.push(t('saving'))
+      if (bytes !== undefined) meta.push(formatBytes(bytes))
+
+      const conflictDialog = conflict
+        ? h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setConflict(false)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('saveConflictTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, path),
+            h('div', { className: 'bpnd-dialog-warning' }, t('saveConflictBody')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => setConflict(false),
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => { void reload() },
+              }, t('reloadFromDisk')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-danger',
+                onClick: () => { setConflict(false); void save(true) },
+              }, t('overwrite')),
+            ),
+          ),
+        )
+        : null
+
+      return h('div', { className: 'bpnd-editor-body' },
+        h('div', { className: 'bpnd-cm', ref: container }),
+        saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
+        h('div', { className: 'bpnd-status' },
+          h('span', { className: 'bpnd-status-path', title: path }, path),
+          h('span', { className: 'bpnd-status-meta' }, meta.join(' · ')),
+        ),
+        conflictDialog,
+      )
+    }
+
+    /**
+     * One open document, read page by page through the core `workspaceFiles`
+     * Remote: line-numbered text and a footer with the loaded size. Reading more
+     * is on scroll near the end or on the button. Used for files too large to
+     * edit.
+     */
+    function PagedView({ sessionId, path, remote, t, signal }) {
+      const [pages, setPages] = useState([])
+      const pagesRef = useRef(pages)
+      const [status, setStatus] = useState('loading')
+      const [error, setError] = useState(undefined)
+      const [eof, setEof] = useState(false)
+      const eofRef = useRef(false)
+      const [bytes, setBytes] = useState(undefined)
+      const [busy, setBusy] = useState(false)
+      const busyRef = useRef(false)
+      const alive = useRef(true)
+      const scroller = useRef(null)
+
+      const load = useCallback(async (offset) => {
+        if (busyRef.current) return false
+        busyRef.current = true
+        setBusy(true)
+        try {
+          const result = await remote.workspaceFiles.read(sessionId, path, { offset }, signal)
+          if (!alive.current) return false
+          if (!result || result.ok !== true) {
+            setError(result?.error ?? { message: t('error') })
+            setStatus('error')
+            return false
+          }
+          const page = result.value
+          const next = [...pagesRef.current, { offset: page.offset, text: page.text, lines: page.lines }]
+          pagesRef.current = next
+          setPages(next)
+          setBytes(page.bytes)
+          eofRef.current = page.eof === true
+          setEof(page.eof === true)
+          setStatus('ready')
+          return true
+        } catch (cause) {
+          if (alive.current) {
+            setError({ message: String(cause?.message ?? cause) })
+            setStatus('error')
+          }
+          return false
+        } finally {
+          busyRef.current = false
+          if (alive.current) setBusy(false)
+        }
+      }, [path, remote, sessionId, signal, t])
+      const loadRef = useRef(load)
+      useEffect(() => { loadRef.current = load }, [load])
+
+      // A document's path never changes, so this reads the file once.
+      useEffect(() => {
+        alive.current = true
+        pagesRef.current = []
+        eofRef.current = false
+        setPages([])
+        setEof(false)
+        setError(undefined)
+        setStatus('loading')
+        setBytes(undefined)
+        void loadRef.current(1)
+        return () => { alive.current = false }
+      }, [sessionId, path])
+
+      const tail = pages.at(-1)
+      const loadedThrough = tail === undefined ? 0 : tail.offset + tail.lines - 1
+
+      const loadNext = useCallback(() => {
+        if (eofRef.current || busyRef.current) return
+        const last = pagesRef.current.at(-1)
+        void loadRef.current(last === undefined ? 1 : last.offset + last.lines)
+      }, [])
+
+      // A page's text joins its lines with `\\n` and carries no final one, so
+      // concatenating the split pages keeps the source line numbers intact.
+      const lines = useMemo(() => {
+        const out = []
+        for (const page of pages) {
+          if (page.lines === 0) continue
+          for (const line of page.text.split('\n')) out.push(line)
+        }
+        return out
+      }, [pages])
+
+      if (status === 'error' && pages.length === 0) {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, readError(t, error)),
+          h('div', { className: 'bpnd-notice-sub' }, path))
+      }
+      if (status === 'loading' && pages.length === 0) {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('loading')))
+      }
+
+      return h('div', { className: 'bpnd-editor-body' },
+        h('div', {
+          className: 'bpnd-code',
+          ref: scroller,
+          style: { '--bpnd-ln-width': `${Math.max(3, String(Math.max(loadedThrough, 1)).length)}ch` },
+          onScroll: (event) => {
+            const box = event.currentTarget
+            if (!eofRef.current && box.scrollTop + box.clientHeight >= box.scrollHeight - 240) loadNext()
+          },
+        },
+          lines.length === 0
+            ? h('div', { className: 'bpnd-notice' }, t('emptyFile'))
+            : lines.map((text, index) => h('div', {
+              key: index + 1,
+              className: 'bpnd-line',
+              'data-line': index + 1,
+            },
+              h('span', { className: 'bpnd-ln' }, String(index + 1)),
+              h('span', { className: 'bpnd-src' }, text === '' ? '\u200b' : text),
+            )),
+          eof ? null : h('button', {
+            type: 'button', className: 'bpnd-more', disabled: busy, onClick: loadNext,
+          }, busy ? t('loading') : t('loadMore')),
+        ),
+        status === 'error'
+          ? h('div', { className: 'bpnd-inline-error' }, readError(t, error))
+          : null,
+        h('div', { className: 'bpnd-status' },
+          h('span', { className: 'bpnd-status-path', title: path }, path),
+          h('span', { className: 'bpnd-status-meta' },
+            `${loadedThrough}${eof ? '' : '+'} ${t('lines')}`,
+            bytes === undefined ? null : ` · ${formatBytes(bytes)}`,
+            ` · ${t('readOnly')}`,
+          ),
+        ),
+      )
+    }
+
+    /** One tab of this type is the IDE page. */
+    function Panel(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackT
+      // The seat always binds useTabInfo; it supplies the occurrence signal the
+      // reads are cancelled with.
+      const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
+      return h(IdePanel, {
+        sessionId: props.sessionId,
+        remote: props.remote,
+        t,
+        signal: info?.tab?.signal,
+      })
+    }
+
+    /** The tab chip: the brand. */
+    function TabTitle() {
+      return h('span', { className: 'bpnd-tab-title' }, TITLE)
+    }
+
+    const CSS = `
+      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: 13px; }
+      .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-title { font-weight: 600; font-size: .95em; }
+      .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+      .bpnd-zbtn, .bpnd-zval { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; font: inherit; font-size: .88em; line-height: 1.4; cursor: pointer; padding: 0 .4em; }
+      .bpnd-zbtn { min-width: 1.6em; text-align: center; }
+      .bpnd-zval { min-width: 3.2em; }
+      .bpnd-zbtn:hover, .bpnd-zval:hover { background: rgba(127,127,127,.14); }
+      .bpnd-menu-wrap { position: relative; display: flex; align-items: center; margin-left: .15em; }
+      .bpnd-menu-btn { background: transparent; border: 1px solid transparent; color: inherit; border-radius: 5px; font: inherit; font-size: 1.05em; line-height: 1; cursor: pointer; padding: 0 .3em .12em; min-width: 1.7em; text-align: center; }
+      .bpnd-menu-btn:hover, .bpnd-menu-btn.is-open { background: rgba(127,127,127,.14); border-color: rgba(127,127,127,.3); }
+      .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+      body[data-ds-dark-theme] .bpnd-menu { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 10px 28px rgba(0,0,0,.55); }
+      .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+      .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
+      .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
+      .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; }
+      .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
+      .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); }
+      body[data-ds-dark-theme] .bpnd-dialog { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 12px 32px rgba(0,0,0,.55); }
+      .bpnd-dialog-title { font-size: 1em; font-weight: 600; margin-bottom: .6em; }
+      .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; opacity: .6; word-break: break-all; }
+      .bpnd-dialog-warning { margin: .2em 0 .4em; font-size: .9em; opacity: .8; }
+      .bpnd-dialog-list { max-height: 9em; overflow-y: auto; margin: .2em 0 .4em; font-size: .85em; opacity: .8; }
+      .bpnd-dialog-list > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-dialog-check { display: flex; align-items: center; gap: .4em; margin-top: .5em; font-size: .9em; opacity: .85; cursor: pointer; }
+      .bpnd-dialog-input { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; color: inherit; font: inherit; padding: .4em .6em; outline: none; }
+      .bpnd-dialog-input:focus { border-color: rgba(112,168,255,.95); }
+      .bpnd-dialog-error { margin-top: .45em; color: #e5534b; font-size: .9em; }
+      .bpnd-dialog-actions { display: flex; justify-content: flex-end; gap: .5em; margin-top: .8em; }
+      .bpnd-dialog-btn { background: transparent; border: 1px solid rgba(127,127,127,.35); color: inherit; border-radius: 5px; font: inherit; font-size: .95em; padding: .25em .9em; cursor: pointer; }
+      .bpnd-dialog-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); }
+      .bpnd-dialog-btn.is-primary { background: rgba(112,168,255,.92); border-color: transparent; color: #fff; }
+      .bpnd-dialog-btn.is-primary:hover:not(:disabled) { background: rgba(112,168,255,1); }
+      .bpnd-dialog-btn.is-danger { background: rgba(229,83,75,.95); border-color: transparent; color: #fff; }
+      .bpnd-dialog-btn.is-danger:hover:not(:disabled) { background: rgb(229,83,75); }
+      .bpnd-dialog-btn:disabled { opacity: .5; cursor: default; }
+      .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2.2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; }
+      .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+      .bpnd-status-selection { flex: 0 0 auto; margin-left: auto; padding-left: .9em; opacity: .65; white-space: nowrap; }
+      .bpnd-status-msg.is-error { color: #e5534b; }
+      .bpnd-status-msg.is-ok { color: #7ccf8a; }
+      .bpnd-status-msg.is-warn { opacity: .7; }
+      .bpnd-tree-pane { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 200px; max-width: 60%; min-height: 0; }
+      .bpnd-tree { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      .bpnd-tree.is-drop-root { background: rgba(112,168,255,.06); box-shadow: inset 0 0 0 1px rgba(112,168,255,.25); }
+      .bpnd-tree.is-drop-root-copy { background: rgba(124,207,138,.06); box-shadow: inset 0 0 0 1px rgba(124,207,138,.25); }
+      .bpnd-marquee { position: fixed; z-index: 40; pointer-events: none; border: 1px solid rgba(112,168,255,.8); background: rgba(112,168,255,.12); border-radius: 2px; }
+      .bpnd-splitter { flex: 0 0 5px; cursor: col-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
+      .bpnd-splitter:hover, .bpnd-panel.is-resizing .bpnd-splitter { background: rgba(127,127,127,.35); }
+      .bpnd-panel.is-resizing { user-select: none; cursor: col-resize; }
+      .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.18); scrollbar-width: thin; }
+      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
+      .bpnd-doc-tab:hover { background: rgba(127,127,127,.08); opacity: 1; }
+      .bpnd-doc-tab.is-active { background: rgba(127,127,127,.14); opacity: 1; box-shadow: inset 0 -2px 0 rgba(112,168,255,.8); }
+      .bpnd-doc-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-doc-dirty { flex: 0 0 auto; color: #e5534b; font-size: .9em; line-height: 1; }
+      .bpnd-doc-save { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: inherit; opacity: .62; cursor: pointer; font: inherit; line-height: 1; padding: .15em .22em; border-radius: 3px; }
+      .bpnd-doc-save:hover { opacity: 1; background: rgba(127,127,127,.22); }
+      .bpnd-doc-close { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: .15em .25em; border-radius: 3px; }
+      .bpnd-doc-close:hover { opacity: 1; background: rgba(127,127,127,.22); }
+      .bpnd-doc-bodies { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .bpnd-doc-body { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .bpnd-empty { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: .45em; padding: 2em; text-align: center; opacity: .55; }
+      .bpnd-empty-title { font-size: 1em; font-weight: 600; }
+      .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
+      .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
+      .bpnd-root { opacity: .5; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
+      .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
+      .bpnd-row { display: flex; align-items: center; gap: .55em; height: 2.15em; padding-right: .6em; cursor: default; user-select: none; outline: none; }
+      .bpnd-row-drag { display: flex; align-items: center; gap: .55em; min-width: 0; flex: 0 1 auto; cursor: pointer; }
+      .bpnd-row:hover { background: rgba(127,127,127,.12); }
+      .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
+      .bpnd-row.is-drag { opacity: .5; }
+      .bpnd-row.is-cut { opacity: .55; }
+      .bpnd-row.is-selected { background: rgba(112,168,255,.12); }
+      .bpnd-row.is-selected:hover { background: rgba(112,168,255,.18); }
+      .bpnd-row.is-drop { background: rgba(112,168,255,.16); box-shadow: inset 0 0 0 1px rgba(112,168,255,.55); }
+      .bpnd-row.is-drop-copy { background: rgba(124,207,138,.16); box-shadow: inset 0 0 0 1px rgba(124,207,138,.55); }
+      .bpnd-row.is-editing { cursor: default; }
+      .bpnd-rename { flex: 1 1 auto; min-width: 0; height: 1.8em; background: rgba(127,127,127,.08); border: 1px solid rgba(112,168,255,.85); border-radius: 4px; color: inherit; font: inherit; padding: 0 .35em; outline: none; }
+      .bpnd-rename:disabled { opacity: .6; }
+      .bpnd-chev { width: .85em; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; cursor: pointer; }
+      body[data-ds-dark-theme] .bpnd-chev { color: rgba(255,255,255,.5); }
+      .bpnd-chev.is-empty { visibility: hidden; }
+      .bpnd-icon { flex: 0 0 auto; display: block; overflow: visible; }
+      .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-note { height: 1.85em; display: flex; align-items: center; opacity: .55; font-size: .92em; }
+      .bpnd-note.is-error { color: #e5534b; opacity: .9; }
+
+      /* File area: the editor fills the pane; the paged preview stays for big files. */
+      .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+      .bpnd-cm { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+      .bpnd-cm .cm-editor { flex: 1 1 auto; min-width: 0; }
+      .bpnd-readonly-note { flex: 0 0 auto; padding: .45em .9em; font-size: .82em; opacity: .7; background: rgba(246,190,96,.1); border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-code { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em 0 .9em; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 1em; line-height: 1.6; tab-size: 4; }
+      .bpnd-line { display: flex; width: max-content; min-width: 100%; min-height: 1.6em; }
+      .bpnd-line:hover { background: rgba(127,127,127,.08); }
+      .bpnd-ln { flex: 0 0 auto; width: var(--bpnd-ln-width, 3.2ch); padding-right: .9em; text-align: right; color: rgba(127,127,127,.55); user-select: none; font-variant-numeric: tabular-nums; }
+      .bpnd-src { flex: 1 1 auto; white-space: pre; padding-right: 1.4em; }
+      .bpnd-more { display: block; margin: .6em auto .2em; background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: .1em .8em; font: inherit; font-size: .82em; cursor: pointer; opacity: .8; }
+      .bpnd-more:hover:not(:disabled) { background: rgba(127,127,127,.14); }
+      .bpnd-more:disabled { cursor: default; opacity: .45; }
+      .bpnd-inline-error { padding: .1em .9em .3em; color: #e5534b; font-size: .85em; }
+      .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; opacity: .7; }
+      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
+      .bpnd-notice.is-error { color: #e5534b; opacity: .95; }
+      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; opacity: .45; font-size: .85em; word-break: break-all; }
+      .bpnd-tab-title { display: inline-flex; align-items: center; gap: .35em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    `
+
+    return {
+      name: ID,
+
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles', 'remote.commands'],
+
+      apply(ctx) {
+        // Host-backed user settings (zoom, hidden files), with a local mirror.
+        // Optional: a composition without the settings service still works.
+        ctx.inject(['configForms'], (child) => { initSettings(child) })
+        ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
+
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID,
+          kind: KIND,
+          // Visited bodies stay mounted: the tree keeps its expansion, scroll and
+          // open documents while the user switches away and back.
+          keepMounted: true,
+          // A page type: the type claims no resource address, so clicking a file
+          // opens it inside this panel instead of handing it to another viewer.
+          title,
+          guide: [{
+            id: 'bpnd-ide.open',
+            order: 700,
+            title: () => ctx.locale.bind(NS)('title'),
+            description: () => ctx.locale.bind(NS)('guideDescription'),
+          }],
+        }), 'bpnd-ide: tab type')
+
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: ID,
+          locale: NS,
+        }, (props) => h(Panel, {
+          ...props,
+          remote: ctx.remote,
+        }))), 'bpnd-ide: tab body')
+
+        // The live chip title: a file's own name even for a tab whose title was
+        // captured before the type existed, and the brand on the tree page.
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title',
+          key: ID,
+        }, TabTitle)), 'bpnd-ide: tab title')
+      },
+    }
+  },
+})
