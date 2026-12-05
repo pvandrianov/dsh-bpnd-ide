@@ -257,7 +257,7 @@ window.__ModuleLoader__.load({
     return {
       name: ID,
 
-      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote'],
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.workspaceFiles'],
 
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
