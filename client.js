@@ -56,6 +56,7 @@ window.__ModuleLoader__.load({
 
     /** Placeholder body for one opened tab. */
     function Panel({ navigation, t }) {
+      const tr = typeof t === 'function' ? t : (key) => dicts.en[key] ?? key
       const path = relativePath(navigation?.address)
       const style = {
         display: 'flex', flexDirection: 'column', gap: 8, height: '100%',
@@ -64,11 +65,11 @@ window.__ModuleLoader__.load({
         color: 'var(--dsh-text-primary, #222)',
       }
       return h('div', { style, 'data-bpnd-ide': 'panel' },
-        h('div', { style: { fontWeight: 600 } }, t('title')),
+        h('div', { style: { fontWeight: 600 } }, tr('title')),
         path
-          ? h('div', { style: { opacity: 0.75 } }, `${t('opened')}: ${path}`)
-          : h('div', { style: { opacity: 0.75 } }, t('empty')),
-        h('div', { style: { opacity: 0.55, fontSize: 12 } }, t('hint')),
+          ? h('div', { style: { opacity: 0.75 } }, `${tr('opened')}: ${path}`)
+          : h('div', { style: { opacity: 0.75 } }, tr('empty')),
+        h('div', { style: { opacity: 0.55, fontSize: 12 } }, tr('hint')),
       )
     }
 
