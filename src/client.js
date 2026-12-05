@@ -323,6 +323,13 @@ window.__ModuleLoader__.load({
         chatUnavailable: 'Chat is unavailable right now',
         dropToChat: 'Drop to add to chat',
         removeReference: 'Remove reference',
+        addToChat: 'Add to Chat',
+        externalChanged: 'The file changed on disk. Reloading discards unsaved changes.',
+        externalDeleted: 'The file was deleted on disk. The buffer is kept.',
+        unsavedReferenceTitle: 'Unsaved changes',
+        unsavedReferenceBody: 'The reference points to the saved file on disk. Save it before adding the link?',
+        saveAndAdd: 'Save and add',
+        addWithoutSaving: 'Add without saving',
         guideDescription: 'Workspace tree and file editor',
       },
       ru: {
@@ -413,6 +420,13 @@ window.__ModuleLoader__.load({
         chatUnavailable: 'Чат сейчас недоступен',
         dropToChat: 'Отпустите, чтобы добавить в чат',
         removeReference: 'Убрать ссылку',
+        addToChat: 'Добавить в чат',
+        externalChanged: 'Файл изменён на диске. Перезагрузка отменит несохранённые изменения.',
+        externalDeleted: 'Файл удалён на диске. Буфер сохранён.',
+        unsavedReferenceTitle: 'Файл изменён',
+        unsavedReferenceBody: 'Ссылка указывает на сохранённую на диске версию. Сохранить файл перед добавлением?',
+        saveAndAdd: 'Сохранить и добавить',
+        addWithoutSaving: 'Добавить без сохранения',
         guideDescription: 'Дерево workspace и редактор файлов',
       },
     }
@@ -630,6 +644,56 @@ window.__ModuleLoader__.load({
       return {
         text: token,
         summary: { label: folder ? `${name}/` : name, title: item.path },
+      }
+    }
+
+    /** 1-based column of one document position, counted in Unicode code points. */
+    function codePointColumn(state, lineFrom, position) {
+      let column = 1
+      for (const _ of state.sliceDoc(lineFrom, position)) column += 1
+      return column
+    }
+
+    /**
+     * Reference token and readable label for the main editor selection.
+     * Returns undefined for an empty or unusable selection.
+     */
+    function selectionReference(state, path) {
+      const main = state.selection.main
+      let from = main.from
+      let to = main.to
+      if (from > to) {
+        const swap = from
+        from = to
+        to = swap
+      }
+      if (from === to) return undefined
+      // A selection ending at the first character of the next line names the
+      // end of the previous line, as the range grammar requires.
+      if (to > 0) {
+        const lineAtEnd = state.doc.lineAt(to)
+        if (lineAtEnd.from === to) to = state.doc.lineAt(to - 1).to
+      }
+      if (to <= from) return undefined
+      const startLine = state.doc.lineAt(from)
+      const endLine = state.doc.lineAt(to)
+      const fullStart = from === startLine.from
+      const fullEnd = to === endLine.to
+      const l1 = startLine.number
+      const l2 = endLine.number
+      const c1 = codePointColumn(state, startLine.from, from)
+      const c2 = codePointColumn(state, endLine.from, to)
+      const startPart = fullStart ? `L${l1}` : `L${l1}:${c1}`
+      const endPart = fullEnd ? `L${l2}` : `L${l2}:${c2}`
+      const rangeToken = l1 === l2 && fullStart && fullEnd ? `L${l1}` : `${startPart}-${endPart}`
+      const rangeLabel = fullStart && fullEnd
+        ? (l1 === l2 ? `${l1}` : `${l1}–${l2}`)
+        : `${l1}${fullStart ? '' : `:${c1}`}–${l2}${fullEnd ? '' : `:${c2}`}`
+      const target = /[\s"]/u.test(path) ? `@"${path}"` : `@${path}`
+      return {
+        token: `${target}#${rangeToken}`,
+        label: `${nameOf(path)} · ${rangeLabel}`,
+        path,
       }
     }
 
@@ -2290,6 +2354,7 @@ window.__ModuleLoader__.load({
               signal,
               onDirtyChange: setDocDirty,
               registerSaver,
+              insertQuotes,
             }))),
           ),
         )
@@ -2920,7 +2985,7 @@ window.__ModuleLoader__.load({
      * metadata; CodeMirror owns the buffer. Ctrl/Cmd+S saves through the Host,
      * which refuses the write when the file changed after it was read.
      */
-    function FileDoc({ sessionId, path, active, remote, t, signal, onDirtyChange, registerSaver }) {
+    function FileDoc({ sessionId, path, active, remote, t, signal, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -2932,7 +2997,11 @@ window.__ModuleLoader__.load({
       const [saveError, setSaveError] = useState('')
       const [conflict, setConflict] = useState(false)
       const [justSaved, setJustSaved] = useState(false)
+      const [selectionAction, setSelectionAction] = useState(null)
+      const [addDialog, setAddDialog] = useState(null)
+      const [externalNotice, setExternalNotice] = useState(null)
       const container = useRef(null)
+      const cmWrap = useRef(null)
       const viewRef = useRef(null)
       const saveRef = useRef(null)
       const hashRef = useRef('')
@@ -2949,7 +3018,7 @@ window.__ModuleLoader__.load({
 
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
-        if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed') }
+        if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed'), code: 'unavailable' }
         let result
         try {
           result = await remote.workspaceFiles.readBytes(
@@ -2959,18 +3028,19 @@ window.__ModuleLoader__.load({
             signal,
           )
         } catch (cause) {
-          return { error: String(cause?.message ?? cause) || t('readFailed') }
+          return { error: String(cause?.message ?? cause) || t('readFailed'), code: 'request-failed' }
         }
         if (!result || result.ok !== true) {
-          return { error: readError(t, result?.error ?? { message: t('error') }) }
+          const error = result?.error ?? { message: t('error') }
+          return { error: readError(t, error), code: error.code }
         }
         const page = result.value
-        if (page === undefined || page === null) return { error: t('readFailed') }
+        if (page === undefined || page === null) return { error: t('readFailed'), code: 'read-failed' }
         if ((typeof page.bytes === 'number' && page.bytes > EDIT_LIMIT) || page.eof !== true) {
-          return { tooLarge: true }
+          return { tooLarge: true, code: 'workspace-file/too-large' }
         }
         const decoded = decodeBytes(page.data)
-        if (decoded === undefined) return { error: t('notText') }
+        if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
         const text = normalizeNewlines(decoded.text)
         return {
           text,
@@ -3015,6 +3085,39 @@ window.__ModuleLoader__.load({
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [sessionId])
 
+      /** Position the floating "Add to Chat" button at the live selection. */
+      const refreshSelection = useCallback((view) => {
+        if (view === null || !view.hasFocus) {
+          setSelectionAction(null)
+          return
+        }
+        const range = view.state.selection.main
+        if (range.empty) {
+          setSelectionAction(null)
+          return
+        }
+        const wrap = cmWrap.current
+        if (wrap === null) {
+          setSelectionAction(null)
+          return
+        }
+        let start
+        try {
+          start = view.coordsAtPos(range.from)
+        } catch {
+          start = null
+        }
+        if (start === null) {
+          setSelectionAction(null)
+          return
+        }
+        const rect = wrap.getBoundingClientRect()
+        const left = Math.max(4, Math.min(start.left - rect.left, rect.width - 150))
+        const preferred = start.top - rect.top > 38 ? start.top - rect.top - 32 : start.bottom - rect.top + 6
+        const top = Math.max(4, Math.min(preferred, rect.height - 30))
+        setSelectionAction({ left, top })
+      }, [])
+
       // One editor per ready document. The keymap holds Ctrl/Cmd+S.
       useEffect(() => {
         if (status !== 'ready' || container.current === null) return undefined
@@ -3036,6 +3139,7 @@ window.__ModuleLoader__.load({
             const head = update.state.selection.main.head
             const line = update.state.doc.lineAt(head)
             setCursor({ line: line.number, column: head - line.from + 1 })
+            refreshSelection(update.view)
           }
         })
         const view = new EditorView({
@@ -3055,6 +3159,12 @@ window.__ModuleLoader__.load({
               highlightActiveLine(),
               highlightSelectionMatches(),
               EditorState.allowMultipleSelections.of(true),
+              EditorView.domEventHandlers({
+                blur: () => {
+                  setSelectionAction(null)
+                  return false
+                },
+              }),
               keymap.of([
                 { key: 'Mod-s', preventDefault: true, run: () => { void saveRef.current?.(); return true } },
                 indentWithTab,
@@ -3071,21 +3181,27 @@ window.__ModuleLoader__.load({
           parent: container.current,
         })
         viewRef.current = view
+        const onScroll = () => setSelectionAction(null)
+        view.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
         const observer = new MutationObserver(() => {
           view.dispatch({ effects: themeCompartment.reconfigure(themeExtensions()) })
         })
         observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
         return () => {
           observer.disconnect()
+          view.scrollDOM.removeEventListener('scroll', onScroll)
           view.destroy()
           viewRef.current = null
         }
-      }, [status])
+      }, [status, refreshSelection])
 
       // A hidden editor cannot measure itself; ask for a fresh measurement when
       // its tab becomes visible again.
       useEffect(() => {
-        if (!active) return undefined
+        if (!active) {
+          setSelectionAction(null)
+          return undefined
+        }
         const view = viewRef.current
         if (view === null) return undefined
         const frame = requestAnimationFrame(() => view.requestMeasure())
@@ -3129,6 +3245,7 @@ window.__ModuleLoader__.load({
           dirtyListener.current?.(path, false)
           setConflict(false)
           setJustSaved(true)
+          setExternalNotice(null)
           return true
         } finally {
           savingRef.current = false
@@ -3136,6 +3253,47 @@ window.__ModuleLoader__.load({
         }
       }, [path, remote, sessionId, t])
       saveRef.current = save
+
+      /** Insert one selection reference as a native composer quote. */
+      const pushReference = useCallback((info) => {
+        const quote = { text: info.token, summary: { label: info.label, title: info.path } }
+        const ok = typeof insertQuotes === 'function' ? insertQuotes(sessionId, [quote]) : false
+        if (!ok) {
+          setSaveError(t('chatUnavailable'))
+          return false
+        }
+        setSelectionAction(null)
+        setAddDialog(null)
+        setSaveError('')
+        return true
+      }, [insertQuotes, sessionId, t])
+
+      const addSelectionToChat = useCallback(() => {
+        const view = viewRef.current
+        if (view === null) return
+        const info = selectionReference(view.state, pathRef.current)
+        if (info === undefined) {
+          setSelectionAction(null)
+          return
+        }
+        if (dirtyRef.current) {
+          setAddDialog({ ...info, busy: false })
+          return
+        }
+        pushReference(info)
+      }, [pushReference])
+
+      const saveAndAdd = useCallback(async () => {
+        const dialog = addDialog
+        if (dialog === null || dialog.busy) return
+        setAddDialog({ ...dialog, busy: true })
+        const saved = await save()
+        if (!saved) {
+          setAddDialog(null)
+          return
+        }
+        pushReference(dialog)
+      }, [addDialog, save, pushReference])
 
       // Replacement for a dirty buffer on disk: hash and line endings reset.
       const reload = useCallback(async () => {
@@ -3164,6 +3322,7 @@ window.__ModuleLoader__.load({
         dirtyListener.current?.(path, false)
         setConflict(false)
         setSaveError('')
+        setExternalNotice(null)
       }, [path, readContent])
 
       // The panel saves this buffer before closing the tab.
@@ -3172,11 +3331,117 @@ window.__ModuleLoader__.load({
         return () => registerSaver(path, null)
       }, [path, save, registerSaver])
 
+      /** Pull the disk version when the open file changes outside the panel. */
+      const syncFromDisk = useCallback(async () => {
+        const view = viewRef.current
+        if (view === null || savingRef.current || status !== 'ready') return
+        const data = await readContent()
+        if (!alive.current || viewRef.current !== view) return
+        if (data.tooLarge === true) {
+          setExternalNotice({ kind: 'error', text: t('editorTooLarge') })
+          return
+        }
+        if (data.error !== undefined) {
+          setExternalNotice({
+            kind: data.code === 'workspace-file/not-found' ? 'deleted' : 'error',
+            text: data.code === 'workspace-file/not-found' ? t('externalDeleted') : data.error,
+          })
+          return
+        }
+        const current = view.state.doc.toString()
+        if (current === data.text) {
+          hashRef.current = data.hash
+          setEncoding(data.encoding)
+          setEol(data.eol)
+          setBytes(data.bytes)
+          setExternalNotice(null)
+          return
+        }
+        if (dirtyRef.current) {
+          setExternalNotice({ kind: 'changed', text: t('externalChanged') })
+          return
+        }
+        // The buffer is clean: replace it in place, keeping the caret and scroll.
+        const head = Math.min(view.state.selection.main.head, data.text.length)
+        const scrollTop = view.scrollDOM.scrollTop
+        suppressDirty.current = true
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: data.text },
+          selection: { anchor: head },
+        })
+        requestAnimationFrame(() => {
+          if (viewRef.current === view) view.scrollDOM.scrollTop = scrollTop
+        })
+        hashRef.current = data.hash
+        setEncoding(data.encoding)
+        setEol(data.eol)
+        setBytes(data.bytes)
+        setExternalNotice(null)
+      }, [readContent, status, t])
+      const syncRef = useRef(syncFromDisk)
+      syncRef.current = syncFromDisk
+
+      // One watcher per open document: external edits show up without reopening
+      // the tab, and a dirty buffer keeps its content with a reload banner.
+      useEffect(() => {
+        setExternalNotice(null)
+      }, [path])
+
+      useEffect(() => {
+        if (status !== 'ready') return undefined
+        const changes = remote?.workspaceFiles?.changes
+        if (typeof changes !== 'function') return undefined
+        const controller = new AbortController()
+        let timer
+        const schedule = () => {
+          clearTimeout(timer)
+          timer = setTimeout(() => { void syncRef.current?.() }, 150)
+        }
+        void (async () => {
+          try {
+            for await (const frame of changes(sessionId, path, controller.signal)) {
+              if (controller.signal.aborted) return
+              if (frame === null || frame === undefined || frame.kind !== 'change') continue
+              if (frame.change?.absent === true) {
+                setExternalNotice({ kind: 'deleted', text: t('externalDeleted') })
+              } else {
+                schedule()
+              }
+            }
+          } catch (error) {
+            if (!controller.signal.aborted) console.warn('[bpnd-ide] file watch unavailable', path, error)
+          }
+        })()
+        return () => {
+          controller.abort()
+          clearTimeout(timer)
+        }
+      }, [status, sessionId, remote, path, t])
+
       useEffect(() => {
         if (!justSaved) return undefined
         const timer = setTimeout(() => setJustSaved(false), 1600)
         return () => clearTimeout(timer)
       }, [justSaved])
+
+      // Esc hides the floating action; the add dialog closes the same way.
+      useEffect(() => {
+        if (selectionAction === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setSelectionAction(null)
+        }
+        document.addEventListener('keydown', onKey, true)
+        return () => { document.removeEventListener('keydown', onKey, true) }
+      }, [selectionAction])
+
+      useEffect(() => {
+        if (addDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape' && !addDialog.busy) setAddDialog(null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [addDialog])
 
       if (status === 'error') {
         return h('div', { className: 'bpnd-editor-body' },
@@ -3230,14 +3495,69 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      const addDialogView = addDialog === null
+        ? null
+        : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !addDialog.busy) setAddDialog(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('unsavedReferenceTitle')),
+            h('div', { className: 'bpnd-dialog-sub', title: addDialog.path }, addDialog.label),
+            h('div', { className: 'bpnd-dialog-warning' }, t('unsavedReferenceBody')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: addDialog.busy,
+                onClick: () => setAddDialog(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: addDialog.busy,
+                onClick: () => pushReference(addDialog),
+              }, t('addWithoutSaving')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: addDialog.busy,
+                onClick: () => { void saveAndAdd() },
+              }, addDialog.busy ? t('saving') : t('saveAndAdd')),
+            ),
+          ),
+        )
+
       return h('div', { className: 'bpnd-editor-body' },
-        h('div', { className: 'bpnd-cm', ref: container }),
+        externalNotice === null ? null : h('div', {
+          className: 'bpnd-external-note' + (externalNotice.kind === 'error' ? ' is-error' : ''),
+        },
+          h('span', { className: 'bpnd-external-text' }, externalNotice.text),
+          externalNotice.kind === 'changed'
+            ? h('button', {
+              type: 'button', className: 'bpnd-external-action',
+              onClick: () => { void reload() },
+            }, t('reloadFromDisk'))
+            : null,
+          h('button', {
+            type: 'button', className: 'bpnd-external-dismiss',
+            title: t('cancel'), 'aria-label': t('cancel'),
+            onClick: () => setExternalNotice(null),
+          }, '×'),
+        ),
+        h('div', { className: 'bpnd-cm-wrap', ref: cmWrap },
+          h('div', { className: 'bpnd-cm', ref: container }),
+          selectionAction === null ? null : h('button', {
+            type: 'button',
+            className: 'bpnd-add-to-chat',
+            style: { left: `${selectionAction.left}px`, top: `${selectionAction.top}px` },
+            onMouseDown: (event) => event.preventDefault(),
+            onClick: addSelectionToChat,
+          }, t('addToChat')),
+        ),
         saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
         h('div', { className: 'bpnd-status' },
           h('span', { className: 'bpnd-status-path', title: path }, path),
           h('span', { className: 'bpnd-status-meta' }, meta.join(' · ')),
         ),
         conflictDialog,
+        addDialogView,
       )
     }
 
@@ -3493,7 +3813,18 @@ window.__ModuleLoader__.load({
 
       /* File area: the editor fills the pane; the paged preview stays for big files. */
       .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+      .bpnd-cm-wrap { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
+      .bpnd-external-note { flex: 0 0 auto; display: flex; align-items: center; gap: .5em; padding: .3em .8em; font-size: .78em; background: rgba(246,190,96,.12); border-bottom: 1px solid rgba(246,190,96,.35); }
+      .bpnd-external-note.is-error { background: rgba(229,83,75,.1); border-bottom-color: rgba(229,83,75,.35); }
+      .bpnd-external-text { flex: 1 1 auto; min-width: 0; }
+      .bpnd-external-action { flex: 0 0 auto; background: transparent; border: 1px solid rgba(127,127,127,.4); color: inherit; border-radius: 4px; font: inherit; font-size: .95em; padding: .1em .6em; cursor: pointer; }
+      .bpnd-external-action:hover { background: rgba(127,127,127,.16); }
+      .bpnd-external-dismiss { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; padding: 0 .2em; }
+      .bpnd-external-dismiss:hover { opacity: 1; }
       .bpnd-cm { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(112,168,255,.7); background: rgba(112,168,255,.96); color: #fff; font: inherit; font-size: .82em; line-height: 1.5; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.28); white-space: nowrap; }
+      .bpnd-add-to-chat:hover { background: rgb(112,168,255); }
+      .bpnd-add-to-chat:focus-visible { outline: 2px solid rgba(112,168,255,.85); outline-offset: 1px; }
       .bpnd-cm .cm-editor { flex: 1 1 auto; min-width: 0; }
       .bpnd-readonly-note { flex: 0 0 auto; padding: .45em .9em; font-size: .82em; opacity: .7; background: rgba(246,190,96,.1); border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-code { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em 0 .9em; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 1em; line-height: 1.6; tab-size: 4; }
