@@ -1,8 +1,8 @@
 /**
- * Client half of dsh-bpnd-ide: the sidebar tab type and its body.
+ * Client half of dsh-bpnd-ide: the sidebar tab type and its workspace tree.
  *
- * M3: workspace tree backed by the core `workspaceFiles` Remote. The editor
- * arrives later; selecting a file opens (or focuses) a tab of this kind.
+ * Icons are inline SVG: a gradient page with a folded corner and the file type
+ * on it, and a folder drawn as the same page turned 90 degrees with a tab.
  */
 
 window.__ModuleLoader__.load({
@@ -20,33 +20,73 @@ window.__ModuleLoader__.load({
     /** Extensions the editor claims; anything else falls through to other viewers. */
     const CLAIMED = /\.(c|h|cpp|hpp|cc|hh|jsonc?|xml|md|markdown|ya?ml|js|mjs|cjs|jsx|ts|tsx|css|scss|html?|sqf|txt|log|ini|cfg)$/i
 
-    /** Names hidden from the tree by default. */
-    const HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
+    /** Names never listed, whatever the hidden toggle says. */
+    const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
+
+    /** Icon palette: [top, bottom] of the page gradient, per file type. */
+    const PALETTE = {
+      js: ['#7CC0F0', '#2E6FB0'],
+      mjs: ['#7CC0F0', '#2E6FB0'],
+      cjs: ['#7CC0F0', '#2E6FB0'],
+      ts: ['#7AA8FF', '#245CBE'],
+      tsx: ['#7AA8FF', '#245CBE'],
+      jsx: ['#7CC0F0', '#2E6FB0'],
+      json: ['#F6BE60', '#CB841E'],
+      jsonc: ['#F6BE60', '#CB841E'],
+      md: ['#56CCD6', '#188496'],
+      markdown: ['#56CCD6', '#188496'],
+      yml: ['#AC96FA', '#6C4AC8'],
+      yaml: ['#AC96FA', '#6C4AC8'],
+      css: ['#BB8CFF', '#7844C8'],
+      scss: ['#BB8CFF', '#7844C8'],
+      html: ['#FF9B6A', '#C8592A'],
+      htm: ['#FF9B6A', '#C8592A'],
+      xml: ['#FFB070', '#C86A2A'],
+      py: ['#6ADB9B', '#1E8F5A'],
+      c: ['#7AA8FF', '#2C62C8'],
+      h: ['#7AA8FF', '#2C62C8'],
+      cpp: ['#7AA8FF', '#2C62C8'],
+      hpp: ['#7AA8FF', '#2C62C8'],
+      sqf: ['#A8C96A', '#6E8F2A'],
+      png: ['#FF8FB1', '#C84A78'],
+      jpg: ['#FF8FB1', '#C84A78'],
+      jpeg: ['#FF8FB1', '#C84A78'],
+      gif: ['#FF8FB1', '#C84A78'],
+      webp: ['#FF8FB1', '#C84A78'],
+      ico: ['#FF8FB1', '#C84A78'],
+      txt: ['#C8CCD4', '#7A808C'],
+      log: ['#C8CCD4', '#7A808C'],
+      ini: ['#C8CCD4', '#7A808C'],
+      cfg: ['#C8CCD4', '#7A808C'],
+    }
+    const FALLBACK = ['#C0C4CC', '#767C88']
 
     const dicts = {
       en: {
         title: 'BPND IDE',
         empty: 'No file open',
-        hint: 'Tree is read-only for now; the editor comes next.',
-        opened: 'File',
         loading: 'Loading…',
         error: 'Cannot read folder',
         refresh: 'Refresh',
+        hidden: 'Hidden',
         truncated: 'Listing truncated',
         emptyFolder: 'Empty folder',
+        icon: 'Show hidden entries',
       },
       ru: {
         title: 'BPND IDE',
         empty: 'Файл не открыт',
-        hint: 'Пока только дерево; редактор — следующий шаг.',
-        opened: 'Файл',
         loading: 'Загрузка…',
         error: 'Не удалось прочитать папку',
         refresh: 'Обновить',
+        hidden: 'Скрытые',
         truncated: 'Список обрезан',
         emptyFolder: 'Папка пуста',
+        icon: 'Показывать скрытые',
       },
     }
+
+    const fallbackT = (key) => dicts.en[key] ?? key
 
     /** Trim a dsh-resource address down to its workspace-relative path. */
     function relativePath(address) {
@@ -78,40 +118,85 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** Base name of the opened address, used as the tab chip. */
+    /** Extension of a name, lowercase, without dots. */
+    function extensionOf(name) {
+      const index = name.lastIndexOf('.')
+      return index <= 0 ? '' : name.slice(index + 1).toLowerCase()
+    }
+
+    /** Tab chip text for an address. */
     function title(address) {
       const path = relativePath(address)
       return path.split('/').filter(Boolean).at(-1) ?? 'BPND IDE'
     }
 
-    function Chevron({ open }) {
-      return h('svg', {
-        width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true,
-        style: { flex: '0 0 auto', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .1s' },
-      }, h('path', { d: 'M4 2 L8 6 L4 10', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
+    /** A page icon with the folder's own gradient and its type written on it. */
+    function PageIcon({ ext, label }) {
+      const [top, bottom] = PALETTE[ext] ?? FALLBACK
+      const gid = `bpnd-g-${ext || 'bin'}`
+      const text = (label ?? ext ?? '').slice(0, 3)
+      const size = text.length <= 2 ? 10.6 : 8.4
+      return h('svg', { width: 24, height: 26, viewBox: '0 0 24 26', 'aria-hidden': true, className: 'bpnd-icon' },
+        h('defs', null,
+          h('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: top }),
+            h('stop', { offset: 1, stopColor: bottom }),
+          ),
+        ),
+        h('path', { d: 'M2 1 H17.5 L22 5.5 V25 H2 Z', fill: `url(#${gid})` }),
+        h('path', { d: 'M17.5 1 L22 5.5 H17.5 Z', fill: '#000', opacity: 0.22 }),
+        h('path', { d: 'M17.5 1 L22 5.5', stroke: '#fff', strokeOpacity: 0.55, strokeWidth: 1.1 }),
+        text === ''
+          ? null
+          : h('text', {
+            x: 12, y: 17.4, textAnchor: 'middle', fontSize: size, fontWeight: 700,
+            fill: '#fff', style: { paintOrder: 'stroke' }, stroke: 'rgba(0,0,0,0.35)', strokeWidth: 1.4,
+            strokeLinejoin: 'round', fontFamily: 'inherit',
+          }, text),
+      )
     }
 
+    /** The folder: a page turned 90 degrees with a tab on top. */
     function FolderIcon() {
-      return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, style: { flex: '0 0 auto', opacity: 0.85 } },
-        h('path', { d: 'M1.5 4.2h4.2l1.4 1.9h7.4v7.2h-13z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.2, 'stroke-linejoin': 'round' }))
+      return h('svg', { width: 26, height: 24, viewBox: '0 0 26 24', 'aria-hidden': true, className: 'bpnd-icon' },
+        h('defs', null,
+          h('linearGradient', { id: 'bpnd-g-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: '#DFA43C' }),
+            h('stop', { offset: 1, stopColor: '#BA7E1C' }),
+          ),
+          h('linearGradient', { id: 'bpnd-g-folder-front', x1: 0, y1: 0, x2: 0, y2: 1 },
+            h('stop', { offset: 0, stopColor: '#FACE70' }),
+            h('stop', { offset: 1, stopColor: '#E4A42E' }),
+          ),
+        ),
+        h('rect', { x: 0.8, y: 4.6, width: 24.4, height: 17.6, rx: 2.4, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.8, y: 1.2, width: 11, height: 6.4, rx: 1.6, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.8, y: 7.6, width: 24.4, height: 15.6, rx: 2.4, fill: 'url(#bpnd-g-folder-front)' }),
+        h('rect', { x: 0.8, y: 7.6, width: 24.4, height: 15.6, rx: 2.4, fill: 'none', stroke: 'rgba(150,96,12,0.35)', strokeWidth: 1 }),
+        h('path', { d: 'M2.2 7.9 H23.8', stroke: 'rgba(150,96,12,0.45)', strokeWidth: 1 }),
+      )
     }
 
-    function FileIcon() {
-      return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, style: { flex: '0 0 auto', opacity: 0.7 } },
-        h('path', { d: 'M3.5 1.8h5.6l3.4 3.4v9h-9z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.2, 'stroke-linejoin': 'round' }),
-        h('path', { d: 'M9 1.8v3.6h3.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.2 }))
+    /** Disclosure chevron, 13x10, rounded caps. */
+    function Chevron({ open }) {
+      return h('svg', { width: 13, height: 11, viewBox: '0 0 13 11', 'aria-hidden': true, className: 'bpnd-chev' },
+        h('path', {
+          d: open ? 'M1 3 L6.5 8.5 L12 3' : 'M3.5 1 L9 5.5 L3.5 10',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
     }
 
     /** One tree row. */
-    function Row({ node, path, depth, expanded, selected, onToggle, onOpen }) {
+    function Row({ node, path, depth, expanded, onToggle, onOpen }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
+      const ext = isDir ? '' : extensionOf(node.name)
       return h('div', {
-        className: 'bpnd-row' + (selected === path ? ' is-selected' : ''),
-        style: { paddingLeft: 6 + depth * 12 },
+        className: 'bpnd-row',
+        style: { paddingLeft: 10 + depth * 14 },
         role: 'treeitem',
         'aria-expanded': isDir ? isOpen : undefined,
-        'aria-selected': selected === path,
         tabIndex: 0,
         onClick: () => (isDir ? onToggle(path) : onOpen(path)),
         onKeyDown: (event) => {
@@ -121,8 +206,8 @@ window.__ModuleLoader__.load({
           }
         },
       },
-        h('span', { className: 'bpnd-chevron' }, isDir ? h(Chevron, { open: isOpen }) : null),
-        isDir ? h(FolderIcon) : h(FileIcon),
+        isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
+        isDir ? h(FolderIcon) : h(PageIcon, { ext }),
         h('span', { className: 'bpnd-name' }, node.name),
       )
     }
@@ -131,6 +216,7 @@ window.__ModuleLoader__.load({
     function Tree({ sessionId, remote, onOpen, t }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
+      const [showHidden, setShowHidden] = useState(false)
       const alive = useRef(true)
 
       useEffect(() => () => { alive.current = false }, [])
@@ -144,7 +230,7 @@ window.__ModuleLoader__.load({
           if (result && result.ok === true) {
             next = {
               status: 'ready',
-              entries: sorted(result.value.entries ?? []).filter((entry) => !HIDDEN.has(entry.name)),
+              entries: sorted(result.value.entries ?? []),
               truncated: result.value.truncated === true,
             }
           } else {
@@ -172,14 +258,16 @@ window.__ModuleLoader__.load({
       }, [load, nodes])
 
       const refresh = useCallback(() => {
-        const targets = ['', ...expanded]
-        for (const path of targets) void load(path)
+        for (const path of ['', ...expanded]) void load(path)
       }, [expanded, load])
+
+      const visible = (entry) => showHidden || !entry.name.startsWith('.')
+      const keep = (entry) => !ALWAYS_HIDDEN.has(entry.name)
 
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
         key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
-        style: { paddingLeft: 6 + depth * 12 },
+        style: { paddingLeft: 10 + depth * 14 },
       }, text))
 
       const walk = (path, depth) => {
@@ -188,30 +276,31 @@ window.__ModuleLoader__.load({
         if (node.status === 'loading') { note('loading', path, depth, t('loading')); return }
         if (node.status === 'error') { note('error', path, depth, node.error, true); return }
         if (node.status !== 'ready') return
-        if (node.entries.length === 0 && path !== '') { note('empty', path, depth, t('emptyFolder')); return }
-        for (const entry of node.entries) {
+        const items = node.entries.filter((entry) => keep(entry) && visible(entry))
+        if (items.length === 0 && path !== '') { note('empty', path, depth, t('emptyFolder')); return }
+        for (const entry of items) {
           const childPath = path === '' ? entry.name : `${path}/${entry.name}`
-          rows.push(h(Row, {
-            key: childPath, node: entry, path: childPath, depth,
-            expanded, selected: undefined, onToggle: toggle, onOpen,
-          }))
+          rows.push(h(Row, { key: childPath, node: entry, path: childPath, depth, expanded, onToggle: toggle, onOpen }))
           if (entry.type === 'directory' && expanded.has(childPath)) walk(childPath, depth + 1)
         }
         if (node.truncated) note('cut', path, depth, t('truncated'))
       }
       walk('', 0)
 
-      return h('div', { className: 'bpnd-tree' },
+      return h(React.Fragment, null,
         h('div', { className: 'bpnd-toolbar' },
           h('span', { className: 'bpnd-root' }, 'workspace'),
-          h('button', { type: 'button', className: 'bpnd-btn', onClick: refresh, title: t('refresh') }, t('refresh')),
+          h('div', { className: 'bpnd-actions' },
+            h('button', {
+              type: 'button', className: 'bpnd-btn' + (showHidden ? ' is-on' : ''),
+              onClick: () => setShowHidden((value) => !value), title: t('icon'),
+            }, t('hidden')),
+            h('button', { type: 'button', className: 'bpnd-btn', onClick: refresh, title: t('refresh') }, t('refresh')),
+          ),
         ),
         h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
       )
     }
-
-    /** Stable fallback translator so callbacks keep their identity. */
-    const fallbackT = (key) => dicts.en[key] ?? key
 
     /** Panel body for one opened tab. */
     function Panel(props) {
@@ -235,22 +324,25 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-      .bpnd-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: 13px; }
+      .bpnd-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; }
       .bpnd-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px 6px; border-bottom: 1px solid rgba(127,127,127,.18); }
-      .bpnd-title { font-weight: 600; }
+      .bpnd-title { font-weight: 600; font-size: 13px; }
       .bpnd-path { opacity: .6; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-tree { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
-      .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; }
-      .bpnd-root { opacity: .55; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
-      .bpnd-btn { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+      .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 4px; }
+      .bpnd-root { opacity: .5; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
+      .bpnd-actions { display: flex; gap: 6px; }
+      .bpnd-btn { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: 2px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
       .bpnd-btn:hover { background: rgba(127,127,127,.14); }
-      .bpnd-rows { overflow: auto; min-height: 0; padding: 2px 0 12px; }
-      .bpnd-row { display: flex; align-items: center; gap: 6px; height: 26px; padding-right: 8px; cursor: pointer; user-select: none; outline: none; }
+      .bpnd-btn.is-on { background: rgba(127,127,127,.22); border-color: rgba(127,127,127,.5); }
+      .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: 2px 0 12px; }
+      .bpnd-row { display: flex; align-items: center; gap: 8px; height: 28px; padding-right: 8px; cursor: pointer; user-select: none; outline: none; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
-      .bpnd-row.is-selected { background: rgba(127,127,127,.2); }
-      .bpnd-chevron { width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; opacity: .7; }
-      .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-chev { width: 13px; height: 11px; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; }
+      body[data-ds-dark-theme] .bpnd-chev { color: rgba(255,255,255,.5); }
+      .bpnd-chev.is-empty { visibility: hidden; }
+      .bpnd-icon { flex: 0 0 auto; display: block; }
+      .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
       .bpnd-note { height: 24px; display: flex; align-items: center; opacity: .55; font-size: 12px; }
       .bpnd-note.is-error { color: #e5534b; opacity: .9; }
     `
@@ -280,7 +372,7 @@ window.__ModuleLoader__.load({
             id: 'bpnd-ide.open',
             order: 700,
             title: () => ctx.locale.bind(NS)('title'),
-            description: () => ctx.locale.bind(NS)('hint'),
+            description: () => ctx.locale.bind(NS)('icon'),
           }],
         }), 'bpnd-ide: tab type')
 
