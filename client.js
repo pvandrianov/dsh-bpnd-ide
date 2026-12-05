@@ -1,8 +1,10 @@
 /**
  * Client half of dsh-bpnd-ide: the sidebar tab type and its workspace tree.
  *
- * Icons are inline SVG: a gradient page with a folded corner and the file type
- * on it, and a folder drawn as the same page turned 90 degrees with a tab.
+ * Icons are inline SVG (vector, so they stay sharp at any zoom): a gradient
+ * page with a folded corner and its type on it, and a folder drawn as the same
+ * page turned 90 degrees with a tab. Every size inside the tree is expressed in
+ * `em`, so the zoom buttons only change one root font size.
  */
 
 window.__ModuleLoader__.load({
@@ -16,6 +18,9 @@ window.__ModuleLoader__.load({
     const NS = 'bpnd-ide'
     const KIND = 'bpnd-ide.editor'
     const ID = 'dsh-bpnd-ide'
+
+    /** Base font size at 100% zoom; every size below is relative to it. */
+    const BASE_PX = 13
 
     /** Extensions the editor claims; anything else falls through to other viewers. */
     const CLAIMED = /\.(c|h|cpp|hpp|cc|hh|jsonc?|xml|md|markdown|ya?ml|js|mjs|cjs|jsx|ts|tsx|css|scss|html?|sqf|txt|log|ini|cfg)$/i
@@ -59,12 +64,11 @@ window.__ModuleLoader__.load({
       ini: ['#C8CCD4', '#7A808C'],
       cfg: ['#C8CCD4', '#7A808C'],
     }
-    const FALLBACK = ['#C0C4CC', '#767C88']
+    const GENERIC = ['#E6EAF0', '#B0B5BE']
 
     const dicts = {
       en: {
         title: 'BPND IDE',
-        empty: 'No file open',
         loading: 'Loading…',
         error: 'Cannot read folder',
         refresh: 'Refresh',
@@ -72,10 +76,12 @@ window.__ModuleLoader__.load({
         truncated: 'Listing truncated',
         emptyFolder: 'Empty folder',
         icon: 'Show hidden entries',
+        zoomIn: 'Zoom in',
+        zoomOut: 'Zoom out',
+        zoomReset: 'Reset to 100%',
       },
       ru: {
         title: 'BPND IDE',
-        empty: 'Файл не открыт',
         loading: 'Загрузка…',
         error: 'Не удалось прочитать папку',
         refresh: 'Обновить',
@@ -83,10 +89,32 @@ window.__ModuleLoader__.load({
         truncated: 'Список обрезан',
         emptyFolder: 'Папка пуста',
         icon: 'Показывать скрытые',
+        zoomIn: 'Крупнее',
+        zoomOut: 'Мельче',
+        zoomReset: 'Сбросить на 100%',
       },
     }
 
     const fallbackT = (key) => dicts.en[key] ?? key
+
+    /** Tree zoom: persisted per browser profile, one step at a time. */
+    const ZOOM_KEY = 'bpnd-ide.zoom.v1'
+    const ZOOM_MIN = 0.7
+    const ZOOM_MAX = 2
+    const ZOOM_STEP = 0.1
+
+    function readZoom() {
+      try {
+        const value = Number(localStorage.getItem(ZOOM_KEY))
+        return Number.isFinite(value) && value >= ZOOM_MIN && value <= ZOOM_MAX ? value : 1
+      } catch {
+        return 1
+      }
+    }
+
+    function stepZoom(value, delta) {
+      return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((value + delta) * 10) / 10))
+    }
 
     /** Trim a dsh-resource address down to its workspace-relative path. */
     function relativePath(address) {
@@ -130,35 +158,46 @@ window.__ModuleLoader__.load({
       return path.split('/').filter(Boolean).at(-1) ?? 'BPND IDE'
     }
 
-    /** A page icon with the folder's own gradient and its type written on it. */
-    function PageIcon({ ext, label }) {
-      const [top, bottom] = PALETTE[ext] ?? FALLBACK
-      const gid = `bpnd-g-${ext || 'bin'}`
-      const text = (label ?? ext ?? '').slice(0, 3)
-      const size = text.length <= 2 ? 10.6 : 8.4
-      return h('svg', { width: 24, height: 26, viewBox: '0 0 24 26', 'aria-hidden': true, className: 'bpnd-icon' },
+    /**
+     * A page icon: A-series proportions (1 : 1.414), padded so the type label
+     * may run past the sheet, gradient by file type.
+     */
+    function PageIcon({ ext }) {
+      const known = ext in PALETTE
+      const [top, bottom] = known ? PALETTE[ext] : GENERIC
+      const gid = `bpnd-g-${known ? ext : 'generic'}`
+      const label = known ? ext.toUpperCase() : ''
+      return h('svg', {
+        viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.77em', height: '1.62em' },
+      },
         h('defs', null,
           h('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
             h('stop', { offset: 0, stopColor: top }),
             h('stop', { offset: 1, stopColor: bottom }),
           ),
         ),
-        h('path', { d: 'M2 1 H17.5 L22 5.5 V25 H2 Z', fill: `url(#${gid})` }),
-        h('path', { d: 'M17.5 1 L22 5.5 H17.5 Z', fill: '#000', opacity: 0.22 }),
-        h('path', { d: 'M17.5 1 L22 5.5', stroke: '#fff', strokeOpacity: 0.55, strokeWidth: 1.1 }),
-        text === ''
+        // sheet: x 4..19, y 1..20.2, folded corner 3 units
+        h('path', { d: 'M4.6 1 H16 L19 4 V20.2 H4.6 Z', fill: `url(#${gid})` }),
+        h('path', { d: 'M16 1 L19 4 H16 Z', fill: '#000', opacity: 0.22 }),
+        h('path', { d: 'M16 1 L19 4', stroke: '#fff', strokeOpacity: 0.55, strokeWidth: 0.9 }),
+        label === ''
           ? null
           : h('text', {
-            x: 12, y: 17.4, textAnchor: 'middle', fontSize: size, fontWeight: 700,
-            fill: '#fff', style: { paintOrder: 'stroke' }, stroke: 'rgba(0,0,0,0.35)', strokeWidth: 1.4,
-            strokeLinejoin: 'round', fontFamily: 'inherit',
-          }, text),
+            x: 11.8, y: 11, textAnchor: 'middle', dominantBaseline: 'central',
+            fontSize: 7.2, fontWeight: 700, fill: '#fff', fontFamily: 'inherit',
+            style: { paintOrder: 'stroke' }, stroke: 'rgba(0,0,0,0.42)', strokeWidth: 2.2,
+            strokeLinejoin: 'round',
+          }, label),
       )
     }
 
     /** The folder: a page turned 90 degrees with a tab on top. */
     function FolderIcon() {
-      return h('svg', { width: 26, height: 24, viewBox: '0 0 26 24', 'aria-hidden': true, className: 'bpnd-icon' },
+      return h('svg', {
+        viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.62em', height: '1.31em' },
+      },
         h('defs', null,
           h('linearGradient', { id: 'bpnd-g-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
             h('stop', { offset: 0, stopColor: '#DFA43C' }),
@@ -169,20 +208,23 @@ window.__ModuleLoader__.load({
             h('stop', { offset: 1, stopColor: '#E4A42E' }),
           ),
         ),
-        h('rect', { x: 0.8, y: 4.6, width: 24.4, height: 17.6, rx: 2.4, fill: 'url(#bpnd-g-folder-back)' }),
-        h('rect', { x: 0.8, y: 1.2, width: 11, height: 6.4, rx: 1.6, fill: 'url(#bpnd-g-folder-back)' }),
-        h('rect', { x: 0.8, y: 7.6, width: 24.4, height: 15.6, rx: 2.4, fill: 'url(#bpnd-g-folder-front)' }),
-        h('rect', { x: 0.8, y: 7.6, width: 24.4, height: 15.6, rx: 2.4, fill: 'none', stroke: 'rgba(150,96,12,0.35)', strokeWidth: 1 }),
-        h('path', { d: 'M2.2 7.9 H23.8', stroke: 'rgba(150,96,12,0.45)', strokeWidth: 1 }),
+        h('rect', { x: 0.6, y: 3.4, width: 19.8, height: 12.4, rx: 1.8, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.6, y: 0.9, width: 8.8, height: 4.5, rx: 1.2, fill: 'url(#bpnd-g-folder-back)' }),
+        h('rect', { x: 0.6, y: 5.6, width: 19.8, height: 11, rx: 1.8, fill: 'url(#bpnd-g-folder-front)' }),
+        h('path', { d: 'M1.2 5.7 H19.8', stroke: 'rgba(150,96,12,0.5)', strokeWidth: 1 }),
       )
     }
 
-    /** Disclosure chevron, 13x10, rounded caps. */
+    /** Disclosure chevron. */
     function Chevron({ open }) {
-      return h('svg', { width: 13, height: 11, viewBox: '0 0 13 11', 'aria-hidden': true, className: 'bpnd-chev' },
+      return h('svg', {
+        viewBox: '0 0 10 8', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '0.77em', height: '0.62em' },
+      },
         h('path', {
-          d: open ? 'M1 3 L6.5 8.5 L12 3' : 'M3.5 1 L9 5.5 L3.5 10',
-          fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+          d: open ? 'M1 2 L5 6 L9 2' : 'M2.5 1 L6.5 4 L2.5 7',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
     }
@@ -191,10 +233,9 @@ window.__ModuleLoader__.load({
     function Row({ node, path, depth, expanded, onToggle, onOpen }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
-      const ext = isDir ? '' : extensionOf(node.name)
       return h('div', {
         className: 'bpnd-row',
-        style: { paddingLeft: 10 + depth * 14 },
+        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
         role: 'treeitem',
         'aria-expanded': isDir ? isOpen : undefined,
         tabIndex: 0,
@@ -207,7 +248,7 @@ window.__ModuleLoader__.load({
         },
       },
         isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
-        isDir ? h(FolderIcon) : h(PageIcon, { ext }),
+        isDir ? h(FolderIcon) : h(PageIcon, { ext: extensionOf(node.name) }),
         h('span', { className: 'bpnd-name' }, node.name),
       )
     }
@@ -228,11 +269,7 @@ window.__ModuleLoader__.load({
           // The remote rejects an empty path; `.` resolves to the workspace root.
           const result = await remote.workspaceFiles.list(sessionId, path === '' ? '.' : path)
           if (result && result.ok === true) {
-            next = {
-              status: 'ready',
-              entries: sorted(result.value.entries ?? []),
-              truncated: result.value.truncated === true,
-            }
+            next = { status: 'ready', entries: sorted(result.value.entries ?? []), truncated: result.value.truncated === true }
           } else {
             next = { status: 'error', error: result?.error?.message ?? t('error') }
           }
@@ -261,13 +298,10 @@ window.__ModuleLoader__.load({
         for (const path of ['', ...expanded]) void load(path)
       }, [expanded, load])
 
-      const visible = (entry) => showHidden || !entry.name.startsWith('.')
-      const keep = (entry) => !ALWAYS_HIDDEN.has(entry.name)
-
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
         key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
-        style: { paddingLeft: 10 + depth * 14 },
+        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
       }, text))
 
       const walk = (path, depth) => {
@@ -276,7 +310,7 @@ window.__ModuleLoader__.load({
         if (node.status === 'loading') { note('loading', path, depth, t('loading')); return }
         if (node.status === 'error') { note('error', path, depth, node.error, true); return }
         if (node.status !== 'ready') return
-        const items = node.entries.filter((entry) => keep(entry) && visible(entry))
+        const items = node.entries.filter((entry) => !ALWAYS_HIDDEN.has(entry.name) && (showHidden || !entry.name.startsWith('.')))
         if (items.length === 0 && path !== '') { note('empty', path, depth, t('emptyFolder')); return }
         for (const entry of items) {
           const childPath = path === '' ? entry.name : `${path}/${entry.name}`
@@ -307,6 +341,11 @@ window.__ModuleLoader__.load({
       const { navigation, t, sessionId, remote, sidebarRight } = props
       const tr = typeof t === 'function' ? t : fallbackT
       const path = relativePath(navigation?.address)
+      const [zoom, setZoom] = useState(readZoom)
+
+      useEffect(() => {
+        try { localStorage.setItem(ZOOM_KEY, String(zoom)) } catch { /* ignore quota */ }
+      }, [zoom])
 
       const open = useCallback((rel) => {
         if (typeof sidebarRight?.openResourceIn !== 'function') return
@@ -318,32 +357,55 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bpnd-head' },
           h('span', { className: 'bpnd-title' }, tr('title')),
           path ? h('span', { className: 'bpnd-path' }, path) : null,
+          h('div', { className: 'bpnd-zoom' },
+            h('button', {
+              type: 'button', className: 'bpnd-zbtn', title: tr('zoomOut'),
+              onClick: () => setZoom((value) => stepZoom(value, -ZOOM_STEP)),
+            }, '−'),
+            h('button', {
+              type: 'button', className: 'bpnd-zval', title: tr('zoomReset'),
+              onClick: () => setZoom(1),
+            }, `${Math.round(zoom * 100)}%`),
+            h('button', {
+              type: 'button', className: 'bpnd-zbtn', title: tr('zoomIn'),
+              onClick: () => setZoom((value) => stepZoom(value, ZOOM_STEP)),
+            }, '+'),
+          ),
         ),
-        h(Tree, { sessionId, remote, onOpen: open, t: tr }),
+        // Zoom is one font size: every size inside is em, SVG scales as vector.
+        h('div', { className: 'bpnd-body', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h(Tree, { sessionId, remote, onOpen: open, t: tr }),
+        ),
       )
     }
 
     const CSS = `
-      .bpnd-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; }
-      .bpnd-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px 6px; border-bottom: 1px solid rgba(127,127,127,.18); }
-      .bpnd-title { font-weight: 600; font-size: 13px; }
-      .bpnd-path { opacity: .6; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 4px; }
-      .bpnd-root { opacity: .5; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
-      .bpnd-actions { display: flex; gap: 6px; }
-      .bpnd-btn { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: 2px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
+      .bpnd-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: 13px; }
+      .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-title { font-weight: 600; font-size: .95em; }
+      .bpnd-path { opacity: .6; font-size: .88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+      .bpnd-zbtn, .bpnd-zval { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; font: inherit; font-size: .88em; line-height: 1.4; cursor: pointer; padding: 0 .4em; }
+      .bpnd-zbtn { min-width: 1.6em; text-align: center; }
+      .bpnd-zval { min-width: 3.2em; }
+      .bpnd-zbtn:hover, .bpnd-zval:hover { background: rgba(127,127,127,.14); }
+      .bpnd-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+      .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
+      .bpnd-root { opacity: .5; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
+      .bpnd-actions { display: flex; gap: .4em; }
+      .bpnd-btn { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: .1em .6em; font: inherit; font-size: .88em; cursor: pointer; }
       .bpnd-btn:hover { background: rgba(127,127,127,.14); }
       .bpnd-btn.is-on { background: rgba(127,127,127,.22); border-color: rgba(127,127,127,.5); }
-      .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: 2px 0 12px; }
-      .bpnd-row { display: flex; align-items: center; gap: 8px; height: 28px; padding-right: 8px; cursor: pointer; user-select: none; outline: none; }
+      .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
+      .bpnd-row { display: flex; align-items: center; gap: .55em; height: 2.15em; padding-right: .6em; cursor: pointer; user-select: none; outline: none; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
-      .bpnd-chev { width: 13px; height: 11px; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; }
+      .bpnd-chev { width: .85em; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; }
       body[data-ds-dark-theme] .bpnd-chev { color: rgba(255,255,255,.5); }
       .bpnd-chev.is-empty { visibility: hidden; }
-      .bpnd-icon { flex: 0 0 auto; display: block; }
-      .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-      .bpnd-note { height: 24px; display: flex; align-items: center; opacity: .55; font-size: 12px; }
+      .bpnd-icon { flex: 0 0 auto; display: block; overflow: visible; }
+      .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-note { height: 1.85em; display: flex; align-items: center; opacity: .55; font-size: .92em; }
       .bpnd-note.is-error { color: #e5534b; opacity: .9; }
     `
 
