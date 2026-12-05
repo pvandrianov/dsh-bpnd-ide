@@ -23,48 +23,154 @@ window.__ModuleLoader__.load({
     const BASE_PX = 13
 
     /** Extensions the editor claims; anything else falls through to other viewers. */
-    const CLAIMED = /\.(c|h|cpp|hpp|cc|hh|jsonc?|xml|md|markdown|ya?ml|js|mjs|cjs|jsx|ts|tsx|css|scss|html?|sqf|txt|log|ini|cfg)$/i
+    const CLAIMED = /\.(c|h|cpp|hpp|cc|hh|cs|jsonc?|xml|md|markdown|ya?ml|toml|conf|properties|env|lock|csv|tsv|sql|graphql|gql|js|mjs|cjs|jsx|ts|tsx|css|scss|sass|less|html?|sqf|txt|log|ini|cfg|sh|bash|zsh|ps1|psm1|bat|cmd|go|rs|java|kt|php|rb|lua|pl|r|swift|dart|vue|svelte|astro|rst|tex|adoc)$/i
 
     /** Names never listed, whatever the hidden toggle says. */
     const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
 
-    /** Icon palette: [top, bottom] of the page gradient, per file type. */
-    const PALETTE = {
-      js: ['#7CC0F0', '#2E6FB0'],
-      mjs: ['#7CC0F0', '#2E6FB0'],
-      cjs: ['#7CC0F0', '#2E6FB0'],
-      ts: ['#7AA8FF', '#245CBE'],
-      tsx: ['#7AA8FF', '#245CBE'],
-      jsx: ['#7CC0F0', '#2E6FB0'],
-      json: ['#F6BE60', '#CB841E'],
-      jsonc: ['#F6BE60', '#CB841E'],
-      md: ['#56CCD6', '#188496'],
-      markdown: ['#56CCD6', '#188496'],
-      yml: ['#AC96FA', '#6C4AC8'],
-      yaml: ['#AC96FA', '#6C4AC8'],
-      css: ['#BB8CFF', '#7844C8'],
-      scss: ['#BB8CFF', '#7844C8'],
-      html: ['#FF9B6A', '#C8592A'],
-      htm: ['#FF9B6A', '#C8592A'],
-      xml: ['#FFB070', '#C86A2A'],
-      py: ['#6ADB9B', '#1E8F5A'],
-      c: ['#7AA8FF', '#2C62C8'],
-      h: ['#7AA8FF', '#2C62C8'],
-      cpp: ['#7AA8FF', '#2C62C8'],
-      hpp: ['#7AA8FF', '#2C62C8'],
-      sqf: ['#A8C96A', '#6E8F2A'],
-      png: ['#FF8FB1', '#C84A78'],
-      jpg: ['#FF8FB1', '#C84A78'],
-      jpeg: ['#FF8FB1', '#C84A78'],
-      gif: ['#FF8FB1', '#C84A78'],
-      webp: ['#FF8FB1', '#C84A78'],
-      ico: ['#FF8FB1', '#C84A78'],
-      txt: ['#C8CCD4', '#7A808C'],
-      log: ['#C8CCD4', '#7A808C'],
-      ini: ['#C8CCD4', '#7A808C'],
-      cfg: ['#C8CCD4', '#7A808C'],
+    /**
+     * Icon palette: "ext topColor bottomColor" per line, grouped by family.
+     * Keeping it as text keeps the table readable next to the code.
+     */
+    const PALETTE = Object.fromEntries(`
+      js 7CC0F0 2E6FB0
+      mjs 7CC0F0 2E6FB0
+      cjs 7CC0F0 2E6FB0
+      jsx 7CC0F0 2E6FB0
+      ts 7AA8FF 245CBE
+      tsx 7AA8FF 245CBE
+      c 8FA8FF 3A55C8
+      h 8FA8FF 3A55C8
+      cpp 8FA8FF 3A55C8
+      cc 8FA8FF 3A55C8
+      hpp 8FA8FF 3A55C8
+      hh 8FA8FF 3A55C8
+      cs 8FA8FF 3A55C8
+      go 79D7E8 2A8FA8
+      rs E09A6A B05A2A
+      java E8A06A B0602A
+      kt B08CFF 6C4AC8
+      swift FFA06A C85A2A
+      dart 6AC8E8 2A8AB0
+      rb F07A7A B02A2A
+      php A79BF0 6A5AC8
+      lua 7A9BF0 2A4AA8
+      pl 8CA8F0 3A5AB0
+      r 7AA8FF 2C62C8
+      py 6ADB9B 1E8F5A
+      sh 8CD98C 3A8F3A
+      bash 8CD98C 3A8F3A
+      zsh 8CD98C 3A8F3A
+      ps1 7AB8F0 2A6AB0
+      psm1 7AB8F0 2A6AB0
+      bat B8BCC6 7A808C
+      cmd B8BCC6 7A808C
+      vue 6ADB9B 2A8F5A
+      svelte FF8A6A C84A2A
+      astro C08CFF 7A4AC8
+      css BB8CFF 7844C8
+      scss BB8CFF 7844C8
+      sass BB8CFF 7844C8
+      less C89CFF 8A58C8
+      html FF9B6A C8592A
+      htm FF9B6A C8592A
+      xml FFB070 C86A2A
+      svg F0C05A B08020
+      md 56CCD6 188496
+      markdown 56CCD6 188496
+      rst 7AB8B0 2A7A70
+      tex 8CB88C 3A7A3A
+      adoc 8CB8C8 3A7A88
+      json F6BE60 CB841E
+      jsonc F6BE60 CB841E
+      yml AC96FA 6C4AC8
+      yaml AC96FA 6C4AC8
+      toml F0A868 C87020
+      ini D0B070 907020
+      cfg D0B070 907020
+      conf D0B070 907020
+      properties D0B070 907020
+      env D0B070 907020
+      lock C0B080 807030
+      csv 9CD17A 4A9030
+      tsv 9CD17A 4A9030
+      sql 6AC8D8 2A8AA0
+      graphql E88AC8 B04090
+      gql E88AC8 B04090
+      pdf F07A7A B02A2A
+      doc 7AA8E8 2A5AB0
+      docx 7AA8E8 2A5AB0
+      xls 7AC88A 2A8A4A
+      xlsx 7AC88A 2A8A4A
+      ppt F0A070 C0602A
+      pptx F0A070 C0602A
+      png FF8FB1 C84A78
+      jpg FF8FB1 C84A78
+      jpeg FF8FB1 C84A78
+      gif FF8FB1 C84A78
+      webp FF8FB1 C84A78
+      bmp FF8FB1 C84A78
+      ico FF8FB1 C84A78
+      mp3 C79CFF 8A5AC8
+      ogg C79CFF 8A5AC8
+      wav C79CFF 8A5AC8
+      flac C79CFF 8A5AC8
+      mp4 FF7A9A C03A60
+      webm FF7A9A C03A60
+      mov FF7A9A C03A60
+      avi FF7A9A C03A60
+      woff B0B4BE 7A7F8A
+      woff2 B0B4BE 7A7F8A
+      ttf B0B4BE 7A7F8A
+      otf B0B4BE 7A7F8A
+      zip C8B49A 8A7050
+      7z C8B49A 8A7050
+      rar C8B49A 8A7050
+      gz C8B49A 8A7050
+      tar C8B49A 8A7050
+      bz2 C8B49A 8A7050
+      sqf A8C96A 6E8F2A
+      pbo B8A86A 807030
+      paa B8A86A 807030
+      p3d A8C96A 6E8F2A
+      rvmat A8C96A 6E8F2A
+      bisign B0B4BE 7A7F8A
+      wss A8C96A 6E8F2A
+      txt C8CCD4 7A808C
+      log C8CCD4 7A808C
+    `.trim().split('\n').map((line) => {
+      const [ext, top, bottom] = line.trim().split(/\s+/)
+      return [ext, [`#${top}`, `#${bottom}`]]
+    }))
+
+    /** Files whose meaning comes from the name, not an extension. */
+    const NAME_STYLE = {
+      Makefile: ['MK', '#B8A86A', '#807030'],
+      Dockerfile: ['DK', '#7AB8F0', '#2A6AB0'],
+      LICENSE: ['LIC', '#D0B070', '#907020'],
+      'LICENSE.md': ['LIC', '#D0B070', '#907020'],
+      README: ['RD', '#56CCD6', '#188496'],
+      CHANGELOG: ['CHG', '#56CCD6', '#188496'],
+      '.gitignore': ['IGN', '#C8CCD4', '#7A808C'],
+      '.gitattributes': ['ATT', '#C8CCD4', '#7A808C'],
+      '.editorconfig': ['EDC', '#D0B070', '#907020'],
+      '.env': ['ENV', '#D0B070', '#907020'],
+      '.npmrc': ['NPM', '#F07A7A', '#B02A2A'],
     }
+
     const GENERIC = ['#E6EAF0', '#B0B5BE']
+
+    /** Resolve label and gradient for one entry name. */
+    function styleFor(name) {
+      const ext = extensionOf(name)
+      if (ext && PALETTE[ext]) {
+        return { colors: PALETTE[ext], label: ext.slice(0, 4).toUpperCase() }
+      }
+      const byName = NAME_STYLE[name]
+      if (byName) return { colors: [byName[1], byName[2]], label: byName[0] }
+      // Unknown extension or none: a plain light sheet, as agreed.
+      return { colors: GENERIC, label: '' }
+    }
 
     const dicts = {
       en: {
@@ -162,11 +268,10 @@ window.__ModuleLoader__.load({
      * A page icon: A-series proportions (1 : 1.414), padded so the type label
      * may run past the sheet, gradient by file type.
      */
-    function PageIcon({ ext }) {
-      const known = ext in PALETTE
-      const [top, bottom] = known ? PALETTE[ext] : GENERIC
-      const gid = `bpnd-g-${known ? ext : 'generic'}`
-      const label = known ? ext.toUpperCase() : ''
+    function PageIcon({ name }) {
+      const { colors, label } = styleFor(name)
+      const [top, bottom] = colors
+      const gid = `bpnd-g-${top.slice(1)}`
       return h('svg', {
         viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
         style: { width: '1.77em', height: '1.62em' },
@@ -248,7 +353,7 @@ window.__ModuleLoader__.load({
         },
       },
         isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
-        isDir ? h(FolderIcon) : h(PageIcon, { ext: extensionOf(node.name) }),
+        isDir ? h(FolderIcon) : h(PageIcon, { name: node.name }),
         h('span', { className: 'bpnd-name' }, node.name),
       )
     }
