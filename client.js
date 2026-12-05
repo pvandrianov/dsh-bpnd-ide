@@ -1,10 +1,11 @@
 /**
- * Client half of dsh-bpnd-ide: the sidebar tab type and its workspace tree.
+ * Client half of dsh-bpnd-ide: one right-Sidebar tab type with two faces.
  *
- * Icons are inline SVG (vector, so they stay sharp at any zoom): a gradient
- * page with a folded corner and its type on it, and a folder drawn as the same
- * page turned 90 degrees with a tab. Every size inside the tree is expressed in
- * `em`, so the zoom buttons only change one root font size.
+ * Opened by kind from the guide it is the workspace page: the file tree.
+ * Opened by a `dsh-resource://file/session/...` address it is the file area:
+ * the file is read through the core `workspaceFiles` Remote and drawn with line
+ * numbers. Both faces keep the selected zoom, which is one root font size: every
+ * size below is `em` and every glyph is inline SVG, so scaling is vector.
  */
 
 window.__ModuleLoader__.load({
@@ -13,14 +14,18 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useCallback, useRef } = React
+    const { useState, useEffect, useCallback, useMemo, useRef } = React
 
     const NS = 'bpnd-ide'
     const KIND = 'bpnd-ide.editor'
     const ID = 'dsh-bpnd-ide'
+    const TITLE = 'BPND IDE'
 
     /** Base font size at 100% zoom; every size below is relative to it. */
     const BASE_PX = 13
+
+    /** Longest file we read page by page for one navigation target. */
+    const TARGET_PAGE_LIMIT = 12
 
     /** Extensions the editor claims; anything else falls through to other viewers. */
     const CLAIMED = /\.(c|h|cpp|hpp|cc|hh|cs|jsonc?|xml|md|markdown|ya?ml|toml|conf|properties|env|lock|csv|tsv|sql|graphql|gql|js|mjs|cjs|jsx|ts|tsx|css|scss|sass|less|html?|sqf|txt|log|ini|cfg|sh|bash|zsh|ps1|psm1|bat|cmd|go|rs|java|kt|php|rb|lua|pl|r|swift|dart|vue|svelte|astro|rst|tex|adoc)$/i
@@ -223,6 +228,16 @@ window.__ModuleLoader__.load({
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
         watchOff: 'Live updates unavailable - use Refresh',
+        readOnly: 'read-only',
+        loadMore: 'Load more lines',
+        lines: 'lines',
+        emptyFile: 'Empty file',
+        notText: 'This file is not plain text',
+        tooLarge: 'This file is too large to show',
+        notFound: 'File not found',
+        notRegular: 'This is not a regular file',
+        openFile: 'Open a file from the workspace tree',
+        guideDescription: 'Workspace tree and file viewer',
       },
       ru: {
         title: 'BPND IDE',
@@ -237,12 +252,22 @@ window.__ModuleLoader__.load({
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
         watchOff: 'Автообновление недоступно — нажмите «Обновить»',
+        readOnly: 'только чтение',
+        loadMore: 'Показать ещё строки',
+        lines: 'строк',
+        emptyFile: 'Пустой файл',
+        notText: 'Файл не является текстовым',
+        tooLarge: 'Файл слишком большой для просмотра',
+        notFound: 'Файл не найден',
+        notRegular: 'Это не обычный файл',
+        openFile: 'Откройте файл в дереве workspace',
+        guideDescription: 'Дерево workspace и просмотр файлов',
       },
     }
 
     const fallbackT = (key) => dicts.en[key] ?? key
 
-    /** Tree zoom: persisted per browser profile, one step at a time. */
+    /** Panel zoom: persisted per browser profile, one step at a time. */
     const ZOOM_KEY = 'bpnd-ide.zoom.v1'
     const ZOOM_MIN = 0.7
     const ZOOM_MAX = 2
@@ -261,18 +286,28 @@ window.__ModuleLoader__.load({
       return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((value + delta) * 10) / 10))
     }
 
-    /** Trim a dsh-resource address down to its workspace-relative path. */
-    function relativePath(address) {
-      if (typeof address !== 'string') return ''
-      try {
-        const { pathname } = new URL(address)
-        const parts = pathname.split('/').filter(Boolean)
-        const session = parts.indexOf('session')
-        const rest = session >= 0 ? parts.slice(session + 2) : parts
-        return decodeURIComponent(rest.join('/'))
-      } catch {
-        return address
-      }
+    /**
+     * One zoom shared by every open panel, so the tree and the file area keep
+     * the same size while both are on screen (split panes) and after switching.
+     */
+    let zoomValue = readZoom()
+    const zoomWatchers = new Set()
+
+    function useZoom() {
+      const [zoom, setLocal] = useState(zoomValue)
+      useEffect(() => {
+        zoomWatchers.add(setLocal)
+        setLocal(zoomValue)
+        return () => { zoomWatchers.delete(setLocal) }
+      }, [])
+      const setZoom = useCallback((next) => {
+        const value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((typeof next === 'function' ? next(zoomValue) : next) * 10) / 10))
+        if (value === zoomValue) return
+        zoomValue = value
+        try { localStorage.setItem(ZOOM_KEY, String(zoomValue)) } catch { /* ignore quota */ }
+        for (const watcher of zoomWatchers) watcher(zoomValue)
+      }, [])
+      return [zoom, setZoom]
     }
 
     /** Build the workspace address of one relative path for this session. */
@@ -297,10 +332,68 @@ window.__ModuleLoader__.load({
       return index <= 0 ? '' : name.slice(index + 1).toLowerCase()
     }
 
-    /** Tab chip text for an address. */
+    /** Whether an address names a workspace file this panel can read. */
+    function isFileAddress(address) {
+      return typeof address === 'string' && address.startsWith('dsh-resource://file/session/')
+    }
+
+    /**
+     * Split a file address into the session that authorizes the read and the
+     * workspace path. `undefined` for a page address or a malformed one.
+     */
+    function fileOf(address) {
+      if (!isFileAddress(address)) return undefined
+      try {
+        const parts = new URL(address).pathname.split('/').filter(Boolean)
+        const session = parts.indexOf('session')
+        if (session < 0 || parts.length < session + 3) return undefined
+        const path = parts.slice(session + 2).map((part) => decodeURIComponent(part)).join('/')
+        if (path === '') return undefined
+        return {
+          sessionId: decodeURIComponent(parts[session + 1]),
+          path,
+          name: path.split('/').at(-1) ?? path,
+        }
+      } catch {
+        return undefined
+      }
+    }
+
+    /** The 1-based line a navigation asked for, when it named one. */
+    function wantedLine(navigation) {
+      const value = navigation?.params?.line
+      return Number.isInteger(value) && value > 0 ? value : undefined
+    }
+
+    /** Bytes as a short human-readable size. */
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 0) return ''
+      if (bytes < 1024) return `${bytes} B`
+      const units = ['KB', 'MB', 'GB']
+      let value = bytes / 1024
+      let unit = 0
+      while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024
+        unit += 1
+      }
+      return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+    }
+
+    /** Localized explanation of a failed page read. */
+    function readError(t, error) {
+      switch (error?.code) {
+        case 'workspace-file/not-text': return t('notText')
+        case 'workspace-file/too-large': return t('tooLarge')
+        case 'workspace-file/not-found': return t('notFound')
+        case 'workspace-file/not-regular-file': return t('notRegular')
+        default: return error?.message ? String(error.message) : t('error')
+      }
+    }
+
+    /** Tab chip text for an address: a file's name, or the page's brand. */
     function title(address) {
-      const path = relativePath(address)
-      return path.split('/').filter(Boolean).at(-1) ?? 'BPND IDE'
+      if (!isFileAddress(address)) return TITLE
+      return fileOf(address)?.name ?? TITLE
     }
 
     /**
@@ -538,47 +631,282 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Panel body for one opened tab. */
-    function Panel(props) {
-      const { navigation, t, sessionId, remote, sidebarRight } = props
-      const tr = typeof t === 'function' ? t : fallbackT
-      const path = relativePath(navigation?.address)
-      const [zoom, setZoom] = useState(readZoom)
+    /** Zoom buttons shared by the tree page and the file area. */
+    function ZoomControls({ zoom, setZoom, t }) {
+      return h('div', { className: 'bpnd-zoom' },
+        h('button', {
+          type: 'button', className: 'bpnd-zbtn', title: t('zoomOut'),
+          onClick: () => setZoom((value) => stepZoom(value, -ZOOM_STEP)),
+        }, '−'),
+        h('button', {
+          type: 'button', className: 'bpnd-zval', title: t('zoomReset'),
+          onClick: () => setZoom(1),
+        }, `${Math.round(zoom * 100)}%`),
+        h('button', {
+          type: 'button', className: 'bpnd-zbtn', title: t('zoomIn'),
+          onClick: () => setZoom((value) => stepZoom(value, ZOOM_STEP)),
+        }, '+'),
+      )
+    }
 
-      useEffect(() => {
-        try { localStorage.setItem(ZOOM_KEY, String(zoom)) } catch { /* ignore quota */ }
-      }, [zoom])
+    /** The workspace page: the tree, whose rows open files as resource tabs. */
+    function TreePanel({ sessionId, remote, sidebarRight, info, t }) {
+      const [zoom, setZoom] = useZoom()
+      const actions = info?.tab?.actions
+      const panel = info?.panel
 
       const open = useCallback((rel) => {
-        if (typeof sidebarRight?.openResourceIn !== 'function') return
-        sidebarRight.openResourceIn(sessionId, addressFor(sessionId, rel), { destination: 'sidebar' })
-      }, [sessionId, sidebarRight])
+        const address = addressFor(sessionId, rel)
+        // A tab's own actions place the file in this tab's pane, which is where
+        // the tree is; a floating page keeps its panel. `openResourceIn` is the
+        // fallback for a host that does not pass tab information.
+        if (typeof actions?.openResource === 'function') {
+          actions.openResource(address, panel === undefined || panel.isFloating ? undefined : { paneId: panel.id })
+          return
+        }
+        if (typeof sidebarRight?.openResourceIn === 'function') {
+          sidebarRight.openResourceIn(sessionId, address, { destination: 'sidebar' })
+        }
+      }, [actions, panel, sessionId, sidebarRight])
 
-      return h('div', { className: 'bpnd-panel', 'data-bpnd-ide': 'panel' },
+      return h('div', { className: 'bpnd-panel', 'data-bpnd-ide': 'tree' },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
-          h('span', { className: 'bpnd-title' }, tr('title')),
-          path ? h('span', { className: 'bpnd-path' }, path) : null,
-          h('div', { className: 'bpnd-zoom' },
-            h('button', {
-              type: 'button', className: 'bpnd-zbtn', title: tr('zoomOut'),
-              onClick: () => setZoom((value) => stepZoom(value, -ZOOM_STEP)),
-            }, '−'),
-            h('button', {
-              type: 'button', className: 'bpnd-zval', title: tr('zoomReset'),
-              onClick: () => setZoom(1),
-            }, `${Math.round(zoom * 100)}%`),
-            h('button', {
-              type: 'button', className: 'bpnd-zbtn', title: tr('zoomIn'),
-              onClick: () => setZoom((value) => stepZoom(value, ZOOM_STEP)),
-            }, '+'),
-          ),
+          h('span', { className: 'bpnd-title' }, t('title')),
+          h(ZoomControls, { zoom, setZoom, t }),
         ),
         // Zoom is one font size: every size inside is em, SVG scales as vector.
         h('div', { className: 'bpnd-body', style: { fontSize: `${BASE_PX * zoom}px` } },
-          h(Tree, { sessionId, remote, onOpen: open, t: tr }),
+          h(Tree, { sessionId, remote, onOpen: open, t }),
         ),
       )
+    }
+
+    /**
+     * One file, read page by page through the core `workspaceFiles` Remote:
+     * line-numbered text, a target line from navigation, and a footer with the
+     * loaded size. Reading more is on scroll near the end or on the button.
+     */
+    function FileView({ address, remote, t, signal, target, revision }) {
+      const file = useMemo(() => fileOf(address), [address])
+      const [pages, setPages] = useState([])
+      const pagesRef = useRef(pages)
+      const [status, setStatus] = useState('loading')
+      const [error, setError] = useState(undefined)
+      const [eof, setEof] = useState(false)
+      const eofRef = useRef(false)
+      const [bytes, setBytes] = useState(undefined)
+      const [busy, setBusy] = useState(false)
+      const busyRef = useRef(false)
+      const alive = useRef(true)
+      const scroller = useRef(null)
+      const revealed = useRef('')
+      const [flash, setFlash] = useState(0)
+      const flashTimer = useRef(0)
+
+      const load = useCallback(async (offset) => {
+        if (file === undefined || busyRef.current) return false
+        busyRef.current = true
+        setBusy(true)
+        try {
+          const result = await remote.workspaceFiles.read(file.sessionId, file.path, { offset }, signal)
+          if (!alive.current) return false
+          if (!result || result.ok !== true) {
+            setError(result?.error ?? { message: t('error') })
+            setStatus('error')
+            return false
+          }
+          const page = result.value
+          const next = [...pagesRef.current, { offset: page.offset, text: page.text, lines: page.lines }]
+          pagesRef.current = next
+          setPages(next)
+          setBytes(page.bytes)
+          eofRef.current = page.eof === true
+          setEof(page.eof === true)
+          setStatus('ready')
+          return true
+        } catch (cause) {
+          if (alive.current) {
+            setError({ message: String(cause?.message ?? cause) })
+            setStatus('error')
+          }
+          return false
+        } finally {
+          busyRef.current = false
+          if (alive.current) setBusy(false)
+        }
+      }, [file, remote, signal, t])
+      const loadRef = useRef(load)
+      useEffect(() => { loadRef.current = load }, [load])
+
+      // A tab's content identity never changes, so this reads the file once.
+      useEffect(() => {
+        alive.current = true
+        pagesRef.current = []
+        eofRef.current = false
+        revealed.current = ''
+        setPages([])
+        setEof(false)
+        setError(undefined)
+        setStatus('loading')
+        setBytes(undefined)
+        void loadRef.current(1)
+        return () => {
+          alive.current = false
+          if (flashTimer.current) clearTimeout(flashTimer.current)
+        }
+      }, [address])
+
+      const tail = pages.at(-1)
+      const loadedThrough = tail === undefined ? 0 : tail.offset + tail.lines - 1
+
+      const loadNext = useCallback(() => {
+        if (eofRef.current || busyRef.current) return
+        const last = pagesRef.current.at(-1)
+        void loadRef.current(last === undefined ? 1 : last.offset + last.lines)
+      }, [])
+
+      // Answer a line navigation once: read pages until it is loaded, then put
+      // it in the middle of the viewport and flash it. The guard bounds one
+      // navigation, so a link to line 500000 does not read the whole file.
+      useEffect(() => {
+        if (target === undefined) return
+        const key = `${revision}:${target}`
+        if (revealed.current === key) return
+        const last = pagesRef.current.at(-1)
+        const through = last === undefined ? 0 : last.offset + last.lines - 1
+        if (target > through) {
+          if (!eofRef.current && status === 'ready' && pagesRef.current.length < TARGET_PAGE_LIMIT && !busyRef.current) {
+            void loadRef.current(through + 1)
+          }
+          return
+        }
+        const row = scroller.current?.querySelector(`[data-line="${target}"]`)
+        if (!row) return
+        revealed.current = key
+        const box = scroller.current
+        if (box) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2)
+        setFlash(target)
+        if (flashTimer.current) clearTimeout(flashTimer.current)
+        flashTimer.current = setTimeout(() => { if (alive.current) setFlash(0) }, 1800)
+      }, [pages, eof, status, target, revision])
+
+      // A page's text joins its lines with `\\n` and carries no final one, so
+      // concatenating the split pages keeps the source line numbers intact.
+      const lines = useMemo(() => {
+        const out = []
+        for (const page of pages) {
+          if (page.lines === 0) continue
+          for (const line of page.text.split('\n')) out.push(line)
+        }
+        return out
+      }, [pages])
+
+      if (file === undefined) {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('openFile')))
+      }
+      if (status === 'error' && pages.length === 0) {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, readError(t, error)),
+          h('div', { className: 'bpnd-notice-sub' }, file.path))
+      }
+      if (status === 'loading' && pages.length === 0) {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('loading')))
+      }
+
+      return h('div', { className: 'bpnd-editor-body' },
+        h('div', {
+          className: 'bpnd-code',
+          ref: scroller,
+          style: { '--bpnd-ln-width': `${Math.max(3, String(Math.max(loadedThrough, 1)).length)}ch` },
+          onScroll: (event) => {
+            const box = event.currentTarget
+            if (!eofRef.current && box.scrollTop + box.clientHeight >= box.scrollHeight - 240) loadNext()
+          },
+        },
+          lines.length === 0
+            ? h('div', { className: 'bpnd-notice' }, t('emptyFile'))
+            : lines.map((text, index) => h('div', {
+              key: index + 1,
+              className: 'bpnd-line' + (index + 1 === flash ? ' is-target' : ''),
+              'data-line': index + 1,
+            },
+              h('span', { className: 'bpnd-ln' }, String(index + 1)),
+              h('span', { className: 'bpnd-src' }, text === '' ? '\u200b' : text),
+            )),
+          eof ? null : h('button', {
+            type: 'button', className: 'bpnd-more', disabled: busy, onClick: loadNext,
+          }, busy ? t('loading') : t('loadMore')),
+        ),
+        status === 'error'
+          ? h('div', { className: 'bpnd-inline-error' }, readError(t, error))
+          : null,
+        h('div', { className: 'bpnd-status' },
+          h('span', { className: 'bpnd-status-path', title: file.path }, file.path),
+          h('span', { className: 'bpnd-status-meta' },
+            `${loadedThrough}${eof ? '' : '+'} ${t('lines')}`,
+            bytes === undefined ? null : ` · ${formatBytes(bytes)}`,
+          ),
+        ),
+      )
+    }
+
+    /** The file area: one tab of this type is one opened file. */
+    function FilePanel({ address, info, remote, t }) {
+      const [zoom, setZoom] = useZoom()
+      const file = fileOf(address)
+      const navigation = info?.tab?.navigation
+      const name = file?.name ?? ''
+      const dir = file === undefined ? '' : file.path.slice(0, Math.max(0, file.path.length - name.length - 1))
+      return h('div', { className: 'bpnd-panel bpnd-file', 'data-bpnd-ide': 'file' },
+        h('style', null, CSS),
+        h('div', { className: 'bpnd-editor-head' },
+          h(PageIcon, { name }),
+          h('div', { className: 'bpnd-editor-path', title: file?.path ?? '' },
+            dir === '' ? null : h('span', { className: 'bpnd-editor-dir' }, `${dir}/`),
+            h('span', { className: 'bpnd-editor-name' }, name),
+          ),
+          h('span', { className: 'bpnd-chip' }, t('readOnly')),
+          h(ZoomControls, { zoom, setZoom, t }),
+        ),
+        h('div', { className: 'bpnd-body', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h(FileView, {
+            address,
+            remote,
+            t,
+            signal: info?.tab?.signal,
+            target: wantedLine(navigation),
+            revision: navigation?.revision ?? 0,
+          }),
+        ),
+      )
+    }
+
+    /** One tab of this type: the tree page, or the file it addresses. */
+    function Panel(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackT
+      // The seat always binds useTabInfo; the address fallback keeps an older
+      // host that passes navigation as a prop from losing the tree.
+      const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
+      const address = info?.tab?.contentId ?? props.navigation?.address ?? ''
+      if (isFileAddress(address)) return h(FilePanel, { address, info, remote: props.remote, t })
+      return h(TreePanel, {
+        sessionId: props.sessionId,
+        remote: props.remote,
+        sidebarRight: props.sidebarRight,
+        info,
+        t,
+      })
+    }
+
+    /** The tab chip: a file's name, or the brand on the workspace page. */
+    function TabTitle(props) {
+      const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
+      const address = info?.tab?.contentId ?? ''
+      const text = isFileAddress(address) ? fileOf(address)?.name ?? info?.tab?.title ?? '' : TITLE
+      return h('span', { className: 'bpnd-tab-title' }, text)
     }
 
     const CSS = `
@@ -609,6 +937,31 @@ window.__ModuleLoader__.load({
       .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-note { height: 1.85em; display: flex; align-items: center; opacity: .55; font-size: .92em; }
       .bpnd-note.is-error { color: #e5534b; opacity: .9; }
+
+      /* File area: one tab is one file, read-only until the editor lands. */
+      .bpnd-editor-head { display: flex; align-items: center; gap: .55em; min-width: 0; padding: .5em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-editor-path { display: flex; align-items: baseline; gap: 0; min-width: 0; flex: 1 1 auto; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: .88em; }
+      .bpnd-editor-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .55; flex: 0 1 auto; }
+      .bpnd-editor-name { flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-chip { flex: 0 0 auto; font-size: .76em; line-height: 1.5; padding: 0 .55em; border: 1px solid rgba(127,127,127,.32); border-radius: 999px; opacity: .7; white-space: nowrap; }
+      .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+      .bpnd-code { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em 0 .9em; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 1em; line-height: 1.6; tab-size: 4; }
+      .bpnd-line { display: flex; width: max-content; min-width: 100%; min-height: 1.6em; }
+      .bpnd-line:hover { background: rgba(127,127,127,.08); }
+      .bpnd-line.is-target { background: rgba(112,168,255,.18); }
+      .bpnd-ln { flex: 0 0 auto; width: var(--bpnd-ln-width, 3.2ch); padding-right: .9em; text-align: right; color: rgba(127,127,127,.55); user-select: none; font-variant-numeric: tabular-nums; }
+      .bpnd-src { flex: 1 1 auto; white-space: pre; padding-right: 1.4em; }
+      .bpnd-more { display: block; margin: .6em auto .2em; background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: .1em .8em; font: inherit; font-size: .82em; cursor: pointer; opacity: .8; }
+      .bpnd-more:hover:not(:disabled) { background: rgba(127,127,127,.14); }
+      .bpnd-more:disabled { cursor: default; opacity: .45; }
+      .bpnd-inline-error { padding: .1em .9em .3em; color: #e5534b; font-size: .85em; }
+      .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; opacity: .7; }
+      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
+      .bpnd-notice.is-error { color: #e5534b; opacity: .95; }
+      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; opacity: .45; font-size: .85em; word-break: break-all; }
+      .bpnd-tab-title { display: inline-flex; align-items: center; gap: .35em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     `
 
     return {
@@ -622,6 +975,9 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: ID,
           kind: KIND,
+          // Visited bodies stay mounted: the tree keeps its expansion and
+          // scroll while a file tab is active, and a file keeps its pages.
+          keepMounted: true,
           priority: 'extension',
           patterns: ['dsh-resource://file/session/**'],
           canOpen(address) {
@@ -636,7 +992,7 @@ window.__ModuleLoader__.load({
             id: 'bpnd-ide.open',
             order: 700,
             title: () => ctx.locale.bind(NS)('title'),
-            description: () => ctx.locale.bind(NS)('icon'),
+            description: () => ctx.locale.bind(NS)('guideDescription'),
           }],
         }), 'bpnd-ide: tab type')
 
@@ -649,6 +1005,13 @@ window.__ModuleLoader__.load({
           remote: ctx.remote,
           sidebarRight: ctx.sidebarRight,
         }))), 'bpnd-ide: tab body')
+
+        // The live chip title: a file's own name even for a tab whose title was
+        // captured before the type existed, and the brand on the tree page.
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title',
+          key: ID,
+        }, TabTitle)), 'bpnd-ide: tab title')
       },
     }
   },
