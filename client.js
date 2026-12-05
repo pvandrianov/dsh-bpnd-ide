@@ -214,14 +214,15 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         error: 'Cannot read folder',
         refresh: 'Refresh',
-        hidden: 'Hidden',
         truncated: 'Listing truncated',
         emptyFolder: 'Empty folder',
-        icon: 'Show hidden entries',
+        menu: 'Menu',
+        showHidden: 'Show hidden files and folders',
+        hideHidden: 'Hide hidden files and folders',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
-        watchOff: 'Live updates unavailable - use Refresh',
+        watchOff: 'Live updates unavailable - use Refresh in the … menu',
         readOnly: 'read-only',
         loadMore: 'Load more lines',
         lines: 'lines',
@@ -240,14 +241,15 @@ window.__ModuleLoader__.load({
         loading: 'Загрузка…',
         error: 'Не удалось прочитать папку',
         refresh: 'Обновить',
-        hidden: 'Скрытые',
         truncated: 'Список обрезан',
         emptyFolder: 'Папка пуста',
-        icon: 'Показывать скрытые',
+        menu: 'Меню',
+        showHidden: 'Показывать скрытые файлы и папки',
+        hideHidden: 'Скрывать скрытые файлы и папки',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
-        watchOff: 'Автообновление недоступно — нажмите «Обновить»',
+        watchOff: 'Автообновление недоступно — «Обновить» в меню «…»',
         readOnly: 'только чтение',
         loadMore: 'Показать ещё строки',
         lines: 'строк',
@@ -468,10 +470,9 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, t }) {
+    function Tree({ sessionId, remote, onOpen, t, showHidden, refreshSerial }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
-      const [showHidden, setShowHidden] = useState(false)
       const [watchFailed, setWatchFailed] = useState(false)
       const alive = useRef(true)
       const nodesRef = useRef(nodes)
@@ -569,6 +570,16 @@ window.__ModuleLoader__.load({
         }
       }, [expanded, load, watch])
 
+      // The header menu's Refresh is an action on this tree: the serial is a
+      // one-way trigger, and the ref keeps the latest closure without making the
+      // effect re-run when folders are expanded.
+      const refreshRef = useRef(refresh)
+      useEffect(() => { refreshRef.current = refresh }, [refresh])
+      useEffect(() => {
+        if (refreshSerial === 0) return
+        refreshRef.current()
+      }, [refreshSerial])
+
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
         key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
@@ -595,13 +606,6 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('div', { className: 'bpnd-toolbar' },
           h('span', { className: 'bpnd-root' }, 'workspace'),
-          h('div', { className: 'bpnd-actions' },
-            h('button', {
-              type: 'button', className: 'bpnd-btn' + (showHidden ? ' is-on' : ''),
-              onClick: () => setShowHidden((value) => !value), title: t('icon'),
-            }, t('hidden')),
-            h('button', { type: 'button', className: 'bpnd-btn', onClick: refresh, title: t('refresh') }, t('refresh')),
-          ),
         ),
         watchFailed ? h('div', { className: 'bpnd-note' }, t('watchOff')) : null,
         h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
@@ -640,9 +644,30 @@ window.__ModuleLoader__.load({
       const treeWidthRef = useRef(treeWidth)
       const [resizing, setResizing] = useState(false)
       const drag = useRef({ x: 0, width: treeWidth })
+      const [showHidden, setShowHidden] = useState(false)
+      const [refreshSerial, setRefreshSerial] = useState(0)
+      const [menuOpen, setMenuOpen] = useState(false)
+      const menuRef = useRef(null)
 
       useEffect(() => { docsRef.current = docs }, [docs])
       useEffect(() => { treeWidthRef.current = treeWidth }, [treeWidth])
+
+      // The header menu: close on an outside press or Escape.
+      useEffect(() => {
+        if (!menuOpen) return undefined
+        const onDown = (event) => {
+          if (menuRef.current !== null && !menuRef.current.contains(event.target)) setMenuOpen(false)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setMenuOpen(false)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [menuOpen])
 
       // One drag gesture from the splitter, clamped; persisted on release.
       useEffect(() => {
@@ -733,11 +758,39 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bpnd-head' },
           h('span', { className: 'bpnd-title' }, t('title')),
           h(ZoomControls, { zoom, setZoom, t }),
+          // Plugin settings live here, right of the zoom: the tree toolbar keeps
+          // only its label.
+          h('div', { className: 'bpnd-menu-wrap', ref: menuRef },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn' + (menuOpen ? ' is-open' : ''),
+              title: t('menu'),
+              'aria-label': t('menu'),
+              'aria-haspopup': 'menu',
+              'aria-expanded': menuOpen,
+              onClick: () => setMenuOpen((value) => !value),
+            }, '⋯'),
+            menuOpen ? h('div', { className: 'bpnd-menu', role: 'menu' },
+              h('button', {
+                type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
+                className: 'bpnd-menu-item',
+                onClick: () => setShowHidden((value) => !value),
+              }, t(showHidden ? 'hideHidden' : 'showHidden')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenuOpen(false)
+                  setRefreshSerial((value) => value + 1)
+                },
+              }, t('refresh')),
+            ) : null,
+          ),
         ),
         // Zoom is one font size for the whole split: every size inside is em.
         h('div', { className: 'bpnd-workbench', style: { fontSize: `${BASE_PX * zoom}px` } },
           h('aside', { className: 'bpnd-tree-pane', style: { width: `${treeWidth}px` } },
-            h(Tree, { sessionId, remote, onOpen: open, t }),
+            h(Tree, { sessionId, remote, onOpen: open, t, showHidden, refreshSerial }),
           ),
           h('div', {
             className: 'bpnd-splitter',
@@ -913,6 +966,14 @@ window.__ModuleLoader__.load({
       .bpnd-zbtn { min-width: 1.6em; text-align: center; }
       .bpnd-zval { min-width: 3.2em; }
       .bpnd-zbtn:hover, .bpnd-zval:hover { background: rgba(127,127,127,.14); }
+      .bpnd-menu-wrap { position: relative; display: flex; align-items: center; margin-left: .15em; }
+      .bpnd-menu-btn { background: transparent; border: 1px solid transparent; color: inherit; border-radius: 5px; font: inherit; font-size: 1.05em; line-height: 1; cursor: pointer; padding: 0 .3em .12em; min-width: 1.7em; text-align: center; }
+      .bpnd-menu-btn:hover, .bpnd-menu-btn.is-open { background: rgba(127,127,127,.14); border-color: rgba(127,127,127,.3); }
+      .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+      body[data-ds-dark-theme] .bpnd-menu { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 10px 28px rgba(0,0,0,.55); }
+      .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; font-size: .84em; line-height: 1.95em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+      .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
+      .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
       .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
       .bpnd-tree-pane { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 200px; max-width: 60%; min-height: 0; }
       .bpnd-splitter { flex: 0 0 5px; cursor: col-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
@@ -933,10 +994,6 @@ window.__ModuleLoader__.load({
       .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
       .bpnd-root { opacity: .5; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
-      .bpnd-actions { display: flex; gap: .4em; }
-      .bpnd-btn { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: .1em .6em; font: inherit; font-size: .88em; cursor: pointer; }
-      .bpnd-btn:hover { background: rgba(127,127,127,.14); }
-      .bpnd-btn.is-on { background: rgba(127,127,127,.22); border-color: rgba(127,127,127,.5); }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-row { display: flex; align-items: center; gap: .55em; height: 2.15em; padding-right: .6em; cursor: pointer; user-select: none; outline: none; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
