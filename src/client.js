@@ -1265,7 +1265,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -1280,6 +1280,8 @@ window.__ModuleLoader__.load({
       const watches = useRef(new Map())
       const timers = useRef(new Map())
       const expandHandled = useRef(0)
+      const lastActive = useRef(activePath ?? '')
+      const revealHandled = useRef(0)
 
       useEffect(() => { nodesRef.current = nodes }, [nodes])
 
@@ -1631,6 +1633,19 @@ window.__ModuleLoader__.load({
         const onUp = () => {
           cleanup()
           setMarquee(null)
+          if (moved || additive) return
+          // A plain click on the empty area restores the active document's row
+          // (or its nearest visible ancestor); with no open documents it clears.
+          const current = activePath ?? ''
+          if (current === '') {
+            if (selected.size > 0 || selectionAnchor !== '') onSelectionChange([], '')
+            return
+          }
+          const target = visibleTarget(current)
+          if (target !== undefined) {
+            onSelectionChange([target], target)
+            scrollPathIntoView(target)
+          }
         }
 
         marqueeCleanup.current = cleanup
@@ -1644,6 +1659,94 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         event.stopPropagation()
       }
+
+      /** The rendered row for one workspace path, if it is currently visible. */
+      const findRow = useCallback((path) => {
+        const root = treeRef.current
+        if (root === null) return undefined
+        for (const row of root.querySelectorAll('.bpnd-row[data-path]')) {
+          if (row.getAttribute('data-path') === path) return row
+        }
+        return undefined
+      }, [])
+
+      const scrollPathIntoView = useCallback((path) => {
+        const row = findRow(path)
+        if (row !== undefined) row.scrollIntoView({ block: 'nearest' })
+      }, [findRow])
+
+      /** The file itself when visible, otherwise its nearest visible ancestor. */
+      const visibleTarget = useCallback((path) => {
+        if (findRow(path) !== undefined) return path
+        let current = path
+        while (current.includes('/')) {
+          current = current.slice(0, current.lastIndexOf('/'))
+          if (findRow(current) !== undefined) return current
+        }
+        return undefined
+      }, [findRow])
+
+      // The tree selection follows the active tab; a file inside a collapsed
+      // folder shows its nearest visible folder instead.
+      useEffect(() => {
+        const current = activePath ?? ''
+        const previous = lastActive.current
+        lastActive.current = current
+        if (current === '') {
+          if (previous !== '') onSelectionChange([], '')
+          return
+        }
+        const target = visibleTarget(current)
+        if (target !== undefined) {
+          onSelectionChange([target], target)
+          scrollPathIntoView(target)
+        }
+      }, [activePath, onSelectionChange, scrollPathIntoView, visibleTarget])
+
+      // Double-clicking a document tab expands the whole folder chain, loads it
+      // and reveals the file row (or its nearest visible folder if it is hidden).
+      useEffect(() => {
+        if (revealRequest === null || revealRequest === undefined) return undefined
+        if (revealRequest.serial === revealHandled.current) return undefined
+        revealHandled.current = revealRequest.serial
+        const path = revealRequest.path
+        const parts = path.split('/')
+        const folders = []
+        for (let index = 1; index < parts.length; index += 1) folders.push(parts.slice(0, index).join('/'))
+        let cancelled = false
+        const selectFile = (attempt) => {
+          if (cancelled || !alive.current) return
+          if (findRow(path) !== undefined) {
+            onSelectionChange([path], path)
+            scrollPathIntoView(path)
+            return
+          }
+          if (attempt >= 24) {
+            const parent = visibleTarget(path)
+            if (parent !== undefined) {
+              onSelectionChange([parent], parent)
+              scrollPathIntoView(parent)
+            }
+            return
+          }
+          setTimeout(() => selectFile(attempt + 1), 50)
+        }
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          for (const folder of folders) next.add(folder)
+          return next
+        })
+        void (async () => {
+          for (const folder of folders) {
+            if (cancelled || !alive.current) return
+            if (!nodesRef.current.has(folder)) await loadRef.current(folder, false)
+            if (cancelled || !alive.current) return
+            watch(folder)
+          }
+          if (!cancelled) selectFile(0)
+        })()
+        return () => { cancelled = true }
+      }, [revealRequest, findRow, visibleTarget, scrollPathIntoView, onSelectionChange, watch])
 
       return h('div', {
         ref: treeRef,
@@ -1724,6 +1827,7 @@ window.__ModuleLoader__.load({
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
       const [expandRequest, setExpandRequest] = useState(null)
+      const [revealRequest, setRevealRequest] = useState(null)
       const [dropHint, setDropHint] = useState(false)
       const chatDrag = useRef(null)
       const insertChatRef = useRef(insertQuotes)
@@ -1933,6 +2037,11 @@ window.__ModuleLoader__.load({
         }
         removeDoc(path)
       }, [removeDoc])
+
+      const revealDoc = useCallback((path) => {
+        setActive(path)
+        setRevealRequest({ path, serial: Date.now() })
+      }, [])
 
       const closeDiscard = useCallback(() => {
         const dialog = closeDialog
@@ -2420,6 +2529,11 @@ window.__ModuleLoader__.load({
               'aria-selected': doc.path === active,
               title: doc.path,
               onClick: () => setActive(doc.path),
+              onDoubleClick: (event) => {
+                if (event.target instanceof Element && event.target.closest('button') !== null) return
+                event.preventDefault()
+                revealDoc(doc.path)
+              },
               onAuxClick: (event) => {
                 if (event.button !== 1) return
                 event.preventDefault()
@@ -2541,6 +2655,8 @@ window.__ModuleLoader__.load({
               showHidden,
               refreshSerial,
               expandRequest,
+              activePath: active,
+              revealRequest,
               renaming,
               onRenameCommit: commitRename,
               onRenameCancel: () => setRenaming(null),
