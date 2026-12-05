@@ -24,6 +24,9 @@ window.__ModuleLoader__.load({
     /** Base font size at 100% zoom; every size below is relative to it. */
     const BASE_PX = 13
 
+    /** Dot-files and dot-folders keep their icon slightly muted. */
+    const HIDDEN_ICON_OPACITY = 0.4
+
     /** Names never listed, whatever the hidden toggle says. */
     const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
 
@@ -495,13 +498,13 @@ window.__ModuleLoader__.load({
      * A page icon: A-series proportions (1 : 1.414), padded so the type label
      * may run past the sheet, gradient by file type.
      */
-    function PageIcon({ name }) {
+    function PageIcon({ name, dim }) {
       const { colors, label } = styleFor(name)
       const [top, bottom] = colors
       const gid = `bpnd-g-${top.slice(1)}`
       return h('svg', {
         viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.77em', height: '1.62em' },
+        style: { width: '1.77em', height: '1.62em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
       },
         h('defs', null,
           h('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
@@ -525,10 +528,10 @@ window.__ModuleLoader__.load({
     }
 
     /** The folder: a page turned 90 degrees with a tab on top. */
-    function FolderIcon() {
+    function FolderIcon({ dim }) {
       return h('svg', {
         viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.62em', height: '1.31em' },
+        style: { width: '1.62em', height: '1.31em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
       },
         h('defs', null,
           h('linearGradient', { id: 'bpnd-g-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
@@ -565,6 +568,8 @@ window.__ModuleLoader__.load({
     function Row({ node, path, depth, expanded, onToggle, onOpen }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
+      // A dot entry is a hidden entry shown only while the setting is on.
+      const muted = node.name.startsWith('.')
       return h('div', {
         className: 'bpnd-row',
         style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
@@ -580,7 +585,7 @@ window.__ModuleLoader__.load({
         },
       },
         isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
-        isDir ? h(FolderIcon) : h(PageIcon, { name: node.name }),
+        isDir ? h(FolderIcon, { dim: muted }) : h(PageIcon, { name: node.name, dim: muted }),
         h('span', { className: 'bpnd-name' }, node.name),
       )
     }
