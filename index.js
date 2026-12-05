@@ -24,12 +24,11 @@ const REFERENCE_SECTION = [
  * @param ctx - host context owning the prompt registry.
  */
 export function apply(ctx) {
-  ctx.effect(
-    () => ctx.systemPrompt.section({
+  ctx.effect(() => {
+    ctx.systemPrompt.section({
       name: 'bpnd-ide:references',
       order: 900,
       text: REFERENCE_SECTION,
-    }),
-    'bpnd-ide: reference grammar section',
-  )
+    })
+  }, 'bpnd-ide: reference grammar section')
 }
