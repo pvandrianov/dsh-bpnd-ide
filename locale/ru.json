@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "BPND IDE",
+    "description": "Дерево файлов и редактор кода для workspace сессии; выделенный фрагмент уходит в чат ссылкой @path#Lx-Ly.",
+    "detail": "docs/DETAIL.md"
+  }
+}

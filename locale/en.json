@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "BPND IDE",
+    "description": "File tree and code editor for the session workspace, with selection references sent to chat as @path#Lx-Ly tokens.",
+    "detail": "docs/DETAIL.md"
+  }
+}
