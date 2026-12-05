@@ -61,8 +61,8 @@ window.__ModuleLoader__.load({
       const style = {
         display: 'flex', flexDirection: 'column', gap: 8, height: '100%',
         padding: '16px 18px', boxSizing: 'border-box', overflow: 'auto',
-        font: '13px/1.5 var(--dsh-font-family, sans-serif)',
-        color: 'var(--dsh-text-primary, #222)',
+        font: 'inherit', fontSize: '13px', lineHeight: 1.5,
+        color: 'inherit',
       }
       return h('div', { style, 'data-bpnd-ide': 'panel' },
         h('div', { style: { fontWeight: 600 } }, tr('title')),
