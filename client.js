@@ -139,7 +139,8 @@ window.__ModuleLoader__.load({
         setNodes((prev) => new Map(prev).set(path, { status: 'loading' }))
         let next
         try {
-          const result = await remote.workspaceFiles.list(sessionId, path)
+          // The remote rejects an empty path; `.` resolves to the workspace root.
+          const result = await remote.workspaceFiles.list(sessionId, path === '' ? '.' : path)
           if (result && result.ok === true) {
             next = {
               status: 'ready',
