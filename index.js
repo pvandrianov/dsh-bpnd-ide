@@ -351,16 +351,21 @@ async function removeEntry(target, info) {
   else await rm(target, { recursive: true })
 }
 
-/** Find a free "(copy)" / "(2)" name for a collision in one folder. */
-async function uniqueName(parent, name, mode, isDir) {
+/** Trim a client-supplied localized "copy" label to a safe filename fragment. */
+function sanitizeCopySuffix(value) {
+  const cleaned = value.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, '').trim().slice(0, 60)
+  return cleaned === '' ? 'copy' : cleaned
+}
+
+/** Find a free " - <copy> N" (copy) or " (N)" (move) name for a collision. */
+async function uniqueName(parent, name, mode, isDir, copySuffix) {
   const dot = isDir ? -1 : name.lastIndexOf('.')
   const stem = dot > 0 ? name.slice(0, dot) : name
   const ext = dot > 0 ? name.slice(dot) : ''
   for (let index = 1; index <= 1000; index += 1) {
-    const suffix = mode === 'copy'
-      ? (index === 1 ? ' (copy)' : ` (copy ${index})`)
-      : ` (${index + 1})`
-    const candidate = `${stem}${suffix}${ext}`
+    const candidate = mode === 'copy'
+      ? `${stem} - ${copySuffix} ${index}${ext}`
+      : `${stem} (${index + 1})${ext}`
     try {
       await lstat(join(parent, candidate))
     } catch (error) {
@@ -384,6 +389,7 @@ async function pasteEntry(ctx, invocation, request) {
   const path = typeof request?.path === 'string' ? request.path : ''
   const dir = typeof request?.dir === 'string' ? request.dir : ''
   const onExists = request?.onExists === 'replace' ? 'replace' : request?.onExists === 'rename' ? 'rename' : undefined
+  const copySuffix = sanitizeCopySuffix(typeof request?.copySuffix === 'string' ? request.copySuffix : '')
   if (mode === undefined) return { kind: 'error', text: 'invalid-request' }
   const parts = relativePathParts(path)
   if (parts === undefined || relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
@@ -449,7 +455,7 @@ async function pasteEntry(ctx, invocation, request) {
     } else if (onExists === 'rename') {
       let candidate
       try {
-        candidate = await uniqueName(targetParent, parts.name, mode, sourceInfo.isDirectory())
+        candidate = await uniqueName(targetParent, parts.name, mode, sourceInfo.isDirectory(), copySuffix)
       } catch (error) {
         console.warn('[bpnd-ide] free name search failed:', error)
         return { kind: 'error', text: 'paste-failed' }
