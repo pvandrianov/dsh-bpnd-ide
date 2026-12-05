@@ -222,6 +222,7 @@ window.__ModuleLoader__.load({
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
+        watchOff: 'Live updates unavailable - use Refresh',
       },
       ru: {
         title: 'BPND IDE',
@@ -235,6 +236,7 @@ window.__ModuleLoader__.load({
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
+        watchOff: 'Автообновление недоступно — нажмите «Обновить»',
       },
     }
 
@@ -395,17 +397,32 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The workspace tree, loaded lazily one directory at a time. */
+    /** The workspace tree: lazy listings plus one change watch per expanded folder. */
     function Tree({ sessionId, remote, onOpen, t }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [showHidden, setShowHidden] = useState(false)
+      const [watchFailed, setWatchFailed] = useState(false)
       const alive = useRef(true)
+      const nodesRef = useRef(nodes)
+      const watches = useRef(new Map())
+      const timers = useRef(new Map())
 
-      useEffect(() => () => { alive.current = false }, [])
+      useEffect(() => { nodesRef.current = nodes }, [nodes])
 
-      const load = useCallback(async (path) => {
-        setNodes((prev) => new Map(prev).set(path, { status: 'loading' }))
+      useEffect(() => () => {
+        alive.current = false
+        for (const controller of watches.current.values()) controller.abort()
+        watches.current.clear()
+        for (const timer of timers.current.values()) clearTimeout(timer)
+        timers.current.clear()
+      }, [])
+
+      const load = useCallback(async (path, silent) => {
+        const current = nodesRef.current.get(path)
+        if (!silent || current === undefined || current.status !== 'ready') {
+          setNodes((prev) => new Map(prev).set(path, { status: 'loading' }))
+        }
         let next
         try {
           // The remote rejects an empty path; `.` resolves to the workspace root.
@@ -422,7 +439,45 @@ window.__ModuleLoader__.load({
         setNodes((prev) => new Map(prev).set(path, next))
       }, [remote, sessionId, t])
 
-      useEffect(() => { void load('') }, [load])
+      const loadRef = useRef(load)
+      useEffect(() => { loadRef.current = load }, [load])
+
+      /** Coalesce bursts of change frames into one re-read per folder. */
+      const schedule = useCallback((path) => {
+        const pending = timers.current.get(path)
+        if (pending !== undefined) clearTimeout(pending)
+        timers.current.set(path, setTimeout(() => {
+          timers.current.delete(path)
+          void loadRef.current(path, true)
+        }, 150))
+      }, [])
+
+      /** Follow one folder's direct entries; the host closes the watch with the signal. */
+      const watch = useCallback((path) => {
+        if (typeof remote.workspaceFiles?.changes !== 'function') return
+        if (watches.current.has(path)) return
+        const controller = new AbortController()
+        watches.current.set(path, controller)
+        const target = path === '' ? '.' : path
+        void (async () => {
+          try {
+            for await (const frame of remote.workspaceFiles.changes(sessionId, target, controller.signal)) {
+              if (!alive.current) return
+              if (frame && frame.kind === 'change') schedule(path)
+            }
+          } catch (error) {
+            watches.current.delete(path)
+            if (controller.signal.aborted || !alive.current) return
+            setWatchFailed(true)
+            console.warn('[bpnd-ide] change watch unavailable for', target, error)
+          }
+        })()
+      }, [remote, sessionId, schedule])
+
+      useEffect(() => {
+        watch('')
+        void load('', false)
+      }, [watch, load])
 
       const toggle = useCallback((path) => {
         setExpanded((prev) => {
@@ -430,15 +485,19 @@ window.__ModuleLoader__.load({
           if (next.has(path)) next.delete(path)
           else {
             next.add(path)
-            if (!nodes.has(path)) void load(path)
+            if (!nodesRef.current.has(path)) void load(path, false)
+            watch(path)
           }
           return next
         })
-      }, [load, nodes])
+      }, [load, watch])
 
       const refresh = useCallback(() => {
-        for (const path of ['', ...expanded]) void load(path)
-      }, [expanded, load])
+        for (const path of ['', ...expanded]) {
+          void load(path, true)
+          watch(path)
+        }
+      }, [expanded, load, watch])
 
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
@@ -474,6 +533,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'bpnd-btn', onClick: refresh, title: t('refresh') }, t('refresh')),
           ),
         ),
+        watchFailed ? h('div', { className: 'bpnd-note' }, t('watchOff')) : null,
         h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
       )
     }
