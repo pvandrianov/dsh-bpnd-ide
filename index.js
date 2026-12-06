@@ -717,6 +717,11 @@ export const Config = schema === undefined ? undefined : schema.object({
   zoom: schema.number().min(0.7).max(2).default(1).volatile(),
   /** Show dotfiles and dot-directories in the workspace tree. */
   showHidden: schema.boolean().default(false).volatile(),
+  /**
+   * Persisted panel workspace state as JSON: open documents, active tab and
+   * their scroll positions, keyed by Session. The panel owns the shape.
+   */
+  state: schema.string().default('').volatile(),
 })
 
 /** Prompt text explaining the reference token grammar. */

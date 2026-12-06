@@ -282,6 +282,10 @@ window.__ModuleLoader__.load({
         noFileOpen: 'No file open',
         noFileOpenSub: 'Pick a file in the tree to open it here.',
         closeTab: 'Close',
+        splitRight: 'Split right',
+        splitDown: 'Split down',
+        closeGroup: 'Close area',
+        closeGroupDirty: 'Save or close the dirty tabs in this area first',
         newFolder: 'New folder',
         newFile: 'New file',
         cancel: 'Cancel',
@@ -384,6 +388,10 @@ window.__ModuleLoader__.load({
         noFileOpen: 'Файл не открыт',
         noFileOpenSub: 'Выберите файл в дереве — он откроется здесь.',
         closeTab: 'Закрыть',
+        splitRight: 'Разделить вправо',
+        splitDown: 'Разделить вниз',
+        closeGroup: 'Закрыть область',
+        closeGroupDirty: 'Сначала сохраните или закройте изменённые вкладки этой области',
         newFolder: 'Новая папка',
         newFile: 'Новый файл',
         cancel: 'Отмена',
@@ -1069,6 +1077,40 @@ window.__ModuleLoader__.load({
         h('path', {
           d: 'M4.8 9.2h6.4v4.2H4.8z', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.2, strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Split-editor icon: a rounded frame with two vertical panes. */
+    function SplitIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.5em', height: '1.5em' },
+      },
+        h('rect', {
+          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 2.2,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('line', {
+          x1: 8, y1: 2.2, x2: 8, y2: 13.8, stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Horizontal split icon: a rounded frame with two stacked panes. */
+    function SplitDownIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.5em', height: '1.5em' },
+      },
+        h('rect', {
+          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 2.2,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('line', {
+          x1: 2.2, y1: 8, x2: 13.8, y2: 8, stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round',
         }),
       )
     }
@@ -1794,6 +1836,91 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Resolve a split-node path (indices from the layout root). */
+    function nodeAtPath(root, path) {
+      let node = root
+      for (const index of path) {
+        if (node === null || node === undefined || node.type !== 'split') return undefined
+        node = node.children[index]
+      }
+      return node
+    }
+
+    /** Replace the sizes of the split node at `path`, cloning along the way. */
+    function updateNodeSizes(root, path, sizes) {
+      if (path.length === 0) return { ...root, sizes }
+      const [head, ...rest] = path
+      const children = [...root.children]
+      children[head] = updateNodeSizes(children[head], rest, sizes)
+      return { ...root, children }
+    }
+
+    /**
+     * Replace a leaf with a two-child split (right/down). A split that already
+     * runs in the same direction gets the new leaf as a sibling, so repeated
+     * right splits stay a simple row rather than a chain of nested pairs.
+     */
+    function splitLayout(root, targetGroupId, newGroupId, direction) {
+      if (root.type === 'leaf') {
+        if (root.groupId !== targetGroupId) return null
+        return {
+          type: 'split',
+          direction,
+          children: [root, { type: 'leaf', groupId: newGroupId }],
+          sizes: [1, 1],
+        }
+      }
+      if (root.direction === direction) {
+        const index = root.children.findIndex((child) => child.type === 'leaf' && child.groupId === targetGroupId)
+        if (index >= 0) {
+          const children = [...root.children]
+          children.splice(index + 1, 0, { type: 'leaf', groupId: newGroupId })
+          const sizes = [...root.sizes]
+          sizes.splice(index + 1, 0, 1)
+          return { ...root, children, sizes }
+        }
+      }
+      for (let index = 0; index < root.children.length; index += 1) {
+        const next = splitLayout(root.children[index], targetGroupId, newGroupId, direction)
+        if (next !== null) {
+          const children = [...root.children]
+          children[index] = next
+          return { ...root, children }
+        }
+      }
+      return null
+    }
+
+    /** Remove a leaf; a split with one child collapses into that child. */
+    function removeGroupFromLayout(root, groupId) {
+      if (root.type === 'leaf') return root.groupId === groupId ? null : root
+      const children = []
+      const sizes = []
+      for (let index = 0; index < root.children.length; index += 1) {
+        const next = removeGroupFromLayout(root.children[index], groupId)
+        if (next !== null) {
+          children.push(next)
+          sizes.push(root.sizes[index])
+        }
+      }
+      if (children.length === 0) return null
+      if (children.length === 1) return children[0]
+      return { ...root, children, sizes }
+    }
+
+    /** Count split lines by orientation across the whole layout tree. */
+    function countSplits(node) {
+      if (node.type === 'leaf') return { vertical: 0, horizontal: 0 }
+      let vertical = node.direction === 'row' ? node.children.length - 1 : 0
+      let horizontal = node.direction === 'column' ? node.children.length - 1 : 0
+      for (const child of node.children) {
+        const nested = countSplits(child)
+        vertical += nested.vertical
+        horizontal += nested.horizontal
+      }
+      return { vertical, horizontal }
+    }
+
     /**
      * The IDE page: a resizable tree column on the left and open documents on
      * the right. Rows open files into this panel, never into another plugin's
@@ -1804,7 +1931,26 @@ window.__ModuleLoader__.load({
       const showHidden = useSettingsValue('showHidden')
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
-      const [active, setActive] = useState('')
+      // Up to three vertical editor groups; each document belongs to one group
+      // and each group remembers its own active tab.
+      const [groups, setGroups] = useState(() => [{ id: 'g0' }])
+      const groupsRef = useRef(groups)
+      const [activeGroupId, setActiveGroupId] = useState('g0')
+      const activeGroupIdRef = useRef(activeGroupId)
+      activeGroupIdRef.current = activeGroupId
+      const [groupActive, setGroupActive] = useState({})
+      const groupActiveRef = useRef(groupActive)
+      groupActiveRef.current = groupActive
+      const groupSeq = useRef(0)
+      const docSeq = useRef(0)
+      const [layout, setLayout] = useState(() => ({ type: 'leaf', groupId: 'g0' }))
+      const layoutRef = useRef(layout)
+      layoutRef.current = layout
+      const [layoutResizing, setLayoutResizing] = useState(false)
+      const [layoutDirection, setLayoutDirection] = useState('row')
+      const layoutDrag = useRef(null)
+      const activeGroup = groups.find((group) => group.id === activeGroupId) ?? groups[0]
+      const active = groupActive[activeGroup?.id] ?? ''
       const [treeWidth, setTreeWidth] = useState(readTreeWidth)
       const treeWidthRef = useRef(treeWidth)
       const [resizing, setResizing] = useState(false)
@@ -1859,6 +2005,7 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => { docsRef.current = docs }, [docs])
+      useEffect(() => { groupsRef.current = groups }, [groups])
       useEffect(() => { treeWidthRef.current = treeWidth }, [treeWidth])
 
       const startReferenceDrag = useCallback((items) => {
@@ -1989,21 +2136,31 @@ window.__ModuleLoader__.load({
 
       const open = useCallback((path) => {
         const prev = docsRef.current
-        if (!prev.some((doc) => doc.path === path)) {
-          // `id` follows the tab through renames; the path does not.
-          const next = [...prev, { id: path, path, dirty: false }]
-          docsRef.current = next
-          setDocs(next)
+        const existing = prev.find((doc) => doc.path === path && doc.group === activeGroupIdRef.current)
+          ?? prev.find((doc) => doc.path === path)
+        if (existing !== undefined) {
+          setActiveGroupId(existing.group)
+          setGroupActive((current) => current[existing.group] === path
+            ? current
+            : { ...current, [existing.group]: path })
+          return
         }
-        setActive(path)
+        const groupId = activeGroupIdRef.current
+        docSeq.current += 1
+        // `id` follows the tab through renames and makes split copies unique.
+        const next = [...prev, { id: `d${docSeq.current}`, path, dirty: false, group: groupId }]
+        docsRef.current = next
+        setDocs(next)
+        setActiveGroupId(groupId)
+        setGroupActive((current) => ({ ...current, [groupId]: path }))
       }, [])
 
       /** Dirty flag for the tab marker and the close confirmation. */
-      const setDocDirty = useCallback((path, dirty) => {
+      const setDocDirty = useCallback((docId, dirty) => {
         const prev = docsRef.current
         let changed = false
         const next = prev.map((doc) => {
-          if (doc.path !== path || doc.dirty === dirty) return doc
+          if (doc.id !== docId || doc.dirty === dirty) return doc
           changed = true
           return { ...doc, dirty }
         })
@@ -2018,28 +2175,46 @@ window.__ModuleLoader__.load({
         else savers.current.delete(path)
       }, [])
 
-      const removeDoc = useCallback((path) => {
+      const removeDoc = useCallback((docId) => {
         const prev = docsRef.current
-        const index = prev.findIndex((doc) => doc.path === path)
+        const index = prev.findIndex((doc) => doc.id === docId)
         if (index < 0) return
-        const next = prev.filter((doc) => doc.path !== path)
+        const doc = prev[index]
+        const next = prev.filter((entry) => entry.id !== docId)
         docsRef.current = next
         setDocs(next)
-        setActive((current) => current !== path ? current : (next[Math.min(index, next.length - 1)]?.path ?? ''))
+        const current = groupActiveRef.current
+        if (current[doc.group] === doc.path) {
+          const groupIndex = prev.filter((entry) => entry.group === doc.group).findIndex((entry) => entry.id === docId)
+          const remaining = next.filter((entry) => entry.group === doc.group)
+          const nextPath = remaining[Math.min(groupIndex, remaining.length - 1)]?.path ?? ''
+          const nextActive = { ...current, [doc.group]: nextPath }
+          groupActiveRef.current = nextActive
+          setGroupActive(nextActive)
+        }
       }, [])
 
-      const close = useCallback((path) => {
-        const doc = docsRef.current.find((entry) => entry.path === path)
+      const close = useCallback((docId) => {
+        const doc = docsRef.current.find((entry) => entry.id === docId)
         if (doc === undefined) return
         if (doc.dirty === true) {
-          setCloseDialog({ path, busy: false, error: '' })
+          setCloseDialog({ id: docId, path: doc.path, busy: false, error: '' })
           return
         }
-        removeDoc(path)
+        removeDoc(docId)
       }, [removeDoc])
 
-      const revealDoc = useCallback((path) => {
-        setActive(path)
+      const revealDoc = useCallback((path, groupId) => {
+        const target = groupId !== undefined
+          ? { group: groupId }
+          : (docsRef.current.find((doc) => doc.path === path && doc.group === activeGroupIdRef.current)
+            ?? docsRef.current.find((doc) => doc.path === path))
+        if (target !== undefined) {
+          setActiveGroupId(target.group)
+          setGroupActive((current) => current[target.group] === path
+            ? current
+            : { ...current, [target.group]: path })
+        }
         setRevealRequest({ path, serial: Date.now() })
       }, [])
 
@@ -2047,13 +2222,13 @@ window.__ModuleLoader__.load({
         const dialog = closeDialog
         if (dialog === null || dialog.busy) return
         setCloseDialog(null)
-        removeDoc(dialog.path)
+        removeDoc(dialog.id)
       }, [closeDialog, removeDoc])
 
       const closeSave = useCallback(async () => {
         const dialog = closeDialog
         if (dialog === null || dialog.busy) return
-        const saver = savers.current.get(dialog.path)
+        const saver = savers.current.get(dialog.id)
         if (typeof saver !== 'function') {
           setCloseDialog({ ...dialog, busy: false, error: t('fileActionsUnavailable') })
           return
@@ -2066,7 +2241,7 @@ window.__ModuleLoader__.load({
           return
         }
         setCloseDialog(null)
-        removeDoc(dialog.path)
+        removeDoc(dialog.id)
       }, [closeDialog, removeDoc, t])
 
       /** Drop document tabs for a deleted file, or for everything under a deleted folder. */
@@ -2076,10 +2251,23 @@ window.__ModuleLoader__.load({
         if (next.length === prev.length) return
         docsRef.current = next
         setDocs(next)
-        setActive((current) => next.some((doc) => doc.path === current) ? current : (next.at(-1)?.path ?? ''))
+        const nextActive = { ...groupActiveRef.current }
+        let changed = false
+        for (const group of groupsRef.current) {
+          const currentPath = nextActive[group.id]
+          if (currentPath === undefined) continue
+          if (next.some((doc) => doc.group === group.id && doc.path === currentPath)) continue
+          const remaining = next.filter((doc) => doc.group === group.id)
+          nextActive[group.id] = remaining.at(-1)?.path ?? ''
+          changed = true
+        }
+        if (changed) {
+          groupActiveRef.current = nextActive
+          setGroupActive(nextActive)
+        }
       }, [])
 
-      /** Follow a rename in every open document tab and in the active tab. */
+      /** Follow a rename in every open document tab and in the active tabs. */
       const renameDocs = useCallback((oldPath, newPath) => {
         const prev = docsRef.current
         let changed = false
@@ -2097,11 +2285,22 @@ window.__ModuleLoader__.load({
         if (!changed) return
         docsRef.current = next
         setDocs(next)
-        setActive((current) => {
-          if (current === oldPath) return newPath
-          if (current !== undefined && current.startsWith(`${oldPath}/`)) return `${newPath}${current.slice(oldPath.length)}`
-          return current
-        })
+        const previousActive = groupActiveRef.current
+        const nextActive = { ...previousActive }
+        let activeChanged = false
+        for (const [groupId, path] of Object.entries(previousActive)) {
+          if (path === oldPath) {
+            nextActive[groupId] = newPath
+            activeChanged = true
+          } else if (path.startsWith(`${oldPath}/`)) {
+            nextActive[groupId] = `${newPath}${path.slice(oldPath.length)}`
+            activeChanged = true
+          }
+        }
+        if (activeChanged) {
+          groupActiveRef.current = nextActive
+          setGroupActive(nextActive)
+        }
       }, [])
 
       const startResize = useCallback((event) => {
@@ -2109,6 +2308,117 @@ window.__ModuleLoader__.load({
         drag.current = { x: event.clientX, width: treeWidth }
         setResizing(true)
       }, [treeWidth])
+
+      /** Duplicate the active document of `groupId` into a new leaf: right or down. */
+      const splitGroup = useCallback((groupId, direction) => {
+        const counts = countSplits(layoutRef.current)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const prev = groupsRef.current
+        const path = groupActiveRef.current[groupId]
+        if (path === undefined || path === '') return
+        const index = prev.findIndex((group) => group.id === groupId)
+        if (index < 0) return
+        groupSeq.current += 1
+        const id = `g${groupSeq.current}`
+        const nextLayout = splitLayout(layoutRef.current, groupId, id, direction)
+        if (nextLayout === null) return
+        const nextGroups = [...prev]
+        nextGroups.splice(index + 1, 0, { id })
+        docSeq.current += 1
+        const copy = { id: `d${docSeq.current}`, path, dirty: false, group: id }
+        const nextDocs = [...docsRef.current, copy]
+        const nextActive = { ...groupActiveRef.current, [id]: path }
+        groupsRef.current = nextGroups
+        docsRef.current = nextDocs
+        groupActiveRef.current = nextActive
+        layoutRef.current = nextLayout
+        setGroups(nextGroups)
+        setDocs(nextDocs)
+        setGroupActive(nextActive)
+        setLayout(nextLayout)
+        setActiveGroupId(id)
+      }, [])
+
+      /** Close a group and its (clean) documents; dirty tabs block it. */
+      const closeGroup = useCallback((groupId) => {
+        const prev = groupsRef.current
+        if (prev.length <= 1) return
+        const index = prev.findIndex((group) => group.id === groupId)
+        if (index < 0) return
+        const groupDocs = docsRef.current.filter((doc) => doc.group === groupId)
+        if (groupDocs.some((doc) => doc.dirty === true)) {
+          setCopyNotice({ text: t('closeGroupDirty'), error: true })
+          return
+        }
+        const nextLayout = removeGroupFromLayout(layoutRef.current, groupId)
+        if (nextLayout === null) return
+        const nextGroups = prev.filter((group) => group.id !== groupId)
+        const nextDocs = docsRef.current.filter((doc) => doc.group !== groupId)
+        groupsRef.current = nextGroups
+        docsRef.current = nextDocs
+        layoutRef.current = nextLayout
+        setGroups(nextGroups)
+        setDocs(nextDocs)
+        setLayout(nextLayout)
+        const nextActive = { ...groupActiveRef.current }
+        delete nextActive[groupId]
+        groupActiveRef.current = nextActive
+        setGroupActive(nextActive)
+        if (activeGroupIdRef.current === groupId) {
+          const fallback = nextGroups[Math.min(index, nextGroups.length - 1)] ?? nextGroups[0]
+          setActiveGroupId(fallback.id)
+        }
+      }, [t])
+
+      const startLayoutResize = useCallback((event, path, index, direction) => {
+        event.preventDefault()
+        const container = event.currentTarget.parentElement
+        if (container === null) return
+        const node = nodeAtPath(layoutRef.current, path)
+        if (node === undefined || node.type !== 'split') return
+        const size = direction === 'row' ? container.clientWidth : container.clientHeight
+        if (size <= 1) return
+        layoutDrag.current = {
+          path: [...path],
+          index,
+          direction,
+          startSizes: [...node.sizes],
+          startPos: direction === 'row' ? event.clientX : event.clientY,
+          size,
+        }
+        setLayoutDirection(direction)
+        setLayoutResizing(true)
+      }, [])
+
+      // One splitter gesture inside the layout tree.
+      useEffect(() => {
+        if (!layoutResizing) return undefined
+        const move = (event) => {
+          const state = layoutDrag.current
+          if (state === null) return
+          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
+          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
+          const minimum = Math.min(pair / 2, Math.max(0.1, (110 / state.size) * total))
+          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
+          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
+          const next = [...state.startSizes]
+          next[state.index] = left
+          next[state.index + 1] = pair - left
+          setLayout(updateNodeSizes(layoutRef.current, state.path, next))
+        }
+        const stop = () => {
+          setLayoutResizing(false)
+          layoutDrag.current = null
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [layoutResizing])
 
       // Right-click target: a folder row creates inside it; empty space creates
       // in the workspace root.
@@ -2516,69 +2826,145 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('keydown', onKey) }
       }, [closeDialog])
 
-      const editor = docs.length === 0
-        ? h('div', { className: 'bpnd-empty' },
-          h('div', { className: 'bpnd-empty-title' }, t('noFileOpen')),
-          h('div', { className: 'bpnd-empty-sub' }, t('noFileOpenSub')))
-        : h(React.Fragment, null,
-          h('div', { className: 'bpnd-doc-tabs', role: 'tablist' },
-            docs.map((doc) => h('div', {
-              key: doc.id,
-              className: 'bpnd-doc-tab' + (doc.path === active ? ' is-active' : ''),
-              role: 'tab',
-              'aria-selected': doc.path === active,
-              title: doc.path,
-              onClick: () => setActive(doc.path),
-              onDoubleClick: (event) => {
-                if (event.target instanceof Element && event.target.closest('button') !== null) return
-                event.preventDefault()
-                revealDoc(doc.path)
-              },
-              onAuxClick: (event) => {
-                if (event.button !== 1) return
-                event.preventDefault()
-                close(doc.path)
-              },
-            },
-              doc.dirty === true ? h('button', {
-                type: 'button', className: 'bpnd-doc-save', title: t('save'),
-                onClick: (event) => {
-                  event.stopPropagation()
-                  setActive(doc.path)
-                  const saver = savers.current.get(doc.path)
-                  if (typeof saver === 'function') void saver()
+      const splitCounts = countSplits(layout)
+
+      const renderGroup = (groupId) => {
+        const group = groups.find((entry) => entry.id === groupId) ?? { id: groupId }
+        const groupDocs = docs.filter((doc) => doc.group === groupId)
+        const groupActivePath = groupActive[groupId] ?? ''
+        return h('section', {
+          key: groupId,
+          className: 'bpnd-group' + (group.id === activeGroupId ? ' is-active' : ''),
+          onMouseDownCapture: () => setActiveGroupId(groupId),
+        },
+              h('div', { className: 'bpnd-doc-tabs bpnd-group-tabs', role: 'tablist' },
+                groupDocs.map((doc) => h('div', {
+                  key: doc.id,
+                  className: 'bpnd-doc-tab' + (doc.path === groupActivePath ? ' is-active' : ''),
+                  role: 'tab',
+                  'aria-selected': doc.path === groupActivePath,
+                  title: doc.path,
+                  onClick: () => {
+                    setActiveGroupId(group.id)
+                    setGroupActive((current) => ({ ...current, [group.id]: doc.path }))
+                  },
+                  onDoubleClick: (event) => {
+                    if (event.target instanceof Element && event.target.closest('button') !== null) return
+                    event.preventDefault()
+                    revealDoc(doc.path, group.id)
+                  },
+                  onAuxClick: (event) => {
+                    if (event.button !== 1) return
+                    event.preventDefault()
+                    close(doc.id)
+                  },
                 },
-              }, h(FloppyIcon, null)) : null,
-              h('span', { className: 'bpnd-doc-name' }, nameOf(doc.path)),
-              doc.dirty === true ? h('span', { className: 'bpnd-doc-dirty', title: t('unsaved') }, '●') : null,
-              h('button', {
-                type: 'button', className: 'bpnd-doc-close', title: t('closeTab'),
-                onClick: (event) => { event.stopPropagation(); close(doc.path) },
-              }, '×'),
-            )),
-          ),
-          h('div', { className: 'bpnd-doc-bodies' },
-            // Every open document stays mounted, so switching tabs keeps its
-            // buffer, undo history and scroll position; only the active one is
-            // visible. `doc.id` is stable through renames.
-            docs.map((doc) => h('div', {
-              key: doc.id,
-              className: 'bpnd-doc-body',
-              style: { display: doc.path === active ? 'flex' : 'none' },
-            }, h(FileDoc, {
-              sessionId,
-              path: doc.path,
-              active: doc.path === active,
-              remote,
-              t,
-              signal,
-              zoom,
-              onDirtyChange: setDocDirty,
-              registerSaver,
-              insertQuotes,
-            }))),
-          ),
-        )
+                  doc.dirty === true ? h('button', {
+                    type: 'button', className: 'bpnd-doc-save', title: t('save'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setActiveGroupId(group.id)
+                      setGroupActive((current) => ({ ...current, [group.id]: doc.path }))
+                      const saver = savers.current.get(doc.id)
+                      if (typeof saver === 'function') void saver()
+                    },
+                  }, h(FloppyIcon, null)) : null,
+                  h('span', { className: 'bpnd-doc-name' }, nameOf(doc.path)),
+                  doc.dirty === true ? h('span', { className: 'bpnd-doc-dirty', title: t('unsaved') }, '●') : null,
+                  h('button', {
+                    type: 'button', className: 'bpnd-doc-close', title: t('closeTab'),
+                    onClick: (event) => { event.stopPropagation(); close(doc.id) },
+                  }, '×'),
+                )),
+                h('div', { className: 'bpnd-group-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-group-action',
+                    title: t('splitRight'),
+                    'aria-label': t('splitRight'),
+                    disabled: splitCounts.vertical >= 3 || groupActivePath === '',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setActiveGroupId(group.id)
+                      splitGroup(group.id, 'row')
+                    },
+                  }, h(SplitIcon, null)),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-group-action',
+                    title: t('splitDown'),
+                    'aria-label': t('splitDown'),
+                    disabled: splitCounts.horizontal >= 3 || groupActivePath === '',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setActiveGroupId(group.id)
+                      splitGroup(group.id, 'column')
+                    },
+                  }, h(SplitDownIcon, null)),
+                  groups.length > 1 ? h('button', {
+                    type: 'button',
+                    className: 'bpnd-group-action',
+                    title: t('closeGroup'),
+                    'aria-label': t('closeGroup'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      closeGroup(group.id)
+                    },
+                  }, '×') : null,
+                ),
+              ),
+              h('div', { className: 'bpnd-doc-bodies bpnd-group-bodies' },
+                groupDocs.length === 0
+                  ? h('div', { className: 'bpnd-empty bpnd-group-empty' },
+                    h('div', { className: 'bpnd-empty-title' }, t('noFileOpen')),
+                    h('div', { className: 'bpnd-empty-sub' }, t('noFileOpenSub')))
+                  : groupDocs.map((doc) => h('div', {
+                    key: doc.id,
+                    className: 'bpnd-doc-body',
+                    style: { display: doc.path === groupActivePath ? 'flex' : 'none' },
+                  }, h(FileDoc, {
+                    sessionId,
+                    docId: doc.id,
+                    path: doc.path,
+                    active: doc.path === groupActivePath,
+                    remote,
+                    t,
+                    signal,
+                    zoom,
+                    onDirtyChange: setDocDirty,
+                    registerSaver,
+                    insertQuotes,
+                  }))),
+              ),
+            )
+      }
+
+      const renderLayout = (node, path) => {
+        if (node.type === 'leaf') return renderGroup(node.groupId)
+        const parts = []
+        node.children.forEach((child, index) => {
+          if (index > 0) {
+            parts.push(h('div', {
+              key: `s${index}`,
+              className: 'bpnd-layout-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+              role: 'separator',
+              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
+              onMouseDown: (event) => startLayoutResize(event, path, index - 1, node.direction),
+            }))
+          }
+          parts.push(h('div', {
+            key: `c${index}`,
+            className: 'bpnd-layout-cell',
+            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
+          }, renderLayout(child, [...path, index])))
+        })
+        return h('div', {
+          key: path.length === 0 ? 'root' : path.join('-'),
+          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+        }, parts)
+      }
+
+      const editor = h('div', { className: 'bpnd-layout-root' }, renderLayout(layout, []))
 
       const menuTarget = treeMenu === null ? undefined : treeMenu.target
       const menuPasteKindOk = treeMenu !== null && (menuTarget === null || menuTarget.kind === 'folder')
@@ -2601,7 +2987,13 @@ window.__ModuleLoader__.load({
               ? 'is-warn'
               : ''
 
-      return h('div', { className: 'bpnd-panel' + (resizing ? ' is-resizing' : ''), 'data-bpnd-ide': 'panel' },
+      const resizeClass = resizing
+        ? ' is-resizing is-cols'
+        : layoutResizing
+          ? ` is-resizing ${layoutDirection === 'column' ? 'is-rows' : 'is-cols'}`
+          : ''
+
+      return h('div', { className: 'bpnd-panel' + resizeClass, 'data-bpnd-ide': 'panel' },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
           h('span', { className: 'bpnd-title' }, t('title')),
@@ -3407,7 +3799,7 @@ window.__ModuleLoader__.load({
       return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -3569,7 +3961,7 @@ window.__ModuleLoader__.load({
             else if (!dirtyRef.current) {
               dirtyRef.current = true
               setDirty(true)
-              dirtyListener.current?.(pathRef.current, true)
+              dirtyListener.current?.(docId, true)
             }
           }
           if (update.selectionSet || update.docChanged) {
@@ -3682,7 +4074,7 @@ window.__ModuleLoader__.load({
           }
           dirtyRef.current = false
           setDirty(false)
-          dirtyListener.current?.(path, false)
+          dirtyListener.current?.(docId, false)
           setConflict(false)
           setJustSaved(true)
           setExternalNotice(null)
@@ -3774,7 +4166,7 @@ window.__ModuleLoader__.load({
         }
         dirtyRef.current = false
         setDirty(false)
-        dirtyListener.current?.(path, false)
+        dirtyListener.current?.(docId, false)
         setConflict(false)
         setSaveError('')
         setExternalNotice(null)
@@ -3782,9 +4174,9 @@ window.__ModuleLoader__.load({
 
       // The panel saves this buffer before closing the tab.
       useEffect(() => {
-        registerSaver(path, save)
-        return () => registerSaver(path, null)
-      }, [path, save, registerSaver])
+        registerSaver(docId, save)
+        return () => registerSaver(docId, null)
+      }, [docId, path, save, registerSaver])
 
       /** Pull the disk version when the open file changes outside the panel. */
       const syncFromDisk = useCallback(async () => {
@@ -4189,19 +4581,49 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Catch a render failure inside the panel instead of leaving a blank area. */
+    class PanelBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error, info) {
+        console.error('[bpnd-ide] panel render failed', error, info)
+      }
+
+      render() {
+        if (this.state.error !== null) {
+          return h('div', { className: 'bpnd-panel' },
+            h('div', { className: 'bpnd-notice is-error' }, 'BPND IDE: panel render failed'),
+            h('pre', { className: 'bpnd-error-stack' }, String(this.state.error?.stack ?? this.state.error)),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-dialog-btn',
+              onClick: () => location.reload(),
+            }, 'Reload'))
+        }
+        return this.props.children
+      }
+    }
+
     /** One tab of this type is the IDE page. */
     function Panel(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackT
       // The seat always binds useTabInfo; it supplies the occurrence signal the
       // reads are cancelled with.
       const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
-      return h(IdePanel, {
+      return h(PanelBoundary, null, h(IdePanel, {
         sessionId: props.sessionId,
         remote: props.remote,
         t,
         signal: info?.tab?.signal,
         insertQuotes: props.insertQuotes,
-      })
+      }))
     }
 
     /** The tab chip: the brand. */
@@ -4262,8 +4684,32 @@ window.__ModuleLoader__.load({
       .bpnd-marquee { position: fixed; z-index: 40; pointer-events: none; border: 1px solid rgba(112,168,255,.8); background: rgba(112,168,255,.12); border-radius: 2px; }
       .bpnd-splitter { flex: 0 0 5px; cursor: col-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
       .bpnd-splitter:hover, .bpnd-panel.is-resizing .bpnd-splitter { background: rgba(127,127,127,.35); }
-      .bpnd-panel.is-resizing { user-select: none; cursor: col-resize; }
+      .bpnd-panel.is-resizing { user-select: none; }
+      .bpnd-panel.is-resizing.is-cols { cursor: col-resize; }
+      .bpnd-panel.is-resizing.is-rows { cursor: row-resize; }
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-layout-root { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-layout-root > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-layout.is-row { flex-direction: row; }
+      .bpnd-layout.is-column { flex-direction: column; }
+      .bpnd-layout-cell { display: flex; min-width: 0; min-height: 0; }
+      .bpnd-layout-cell > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-layout-splitter { flex: 0 0 5px; background: rgba(127,127,127,.12); transition: background .12s ease; }
+      .bpnd-layout-splitter.is-row { cursor: col-resize; }
+      .bpnd-layout-splitter.is-column { cursor: row-resize; }
+      .bpnd-layout-splitter:hover, .bpnd-panel.is-resizing .bpnd-layout-splitter { background: rgba(112,168,255,.45); }
+      .bpnd-group { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+      .bpnd-group.is-active { box-shadow: inset 0 0 0 1px rgba(112,168,255,.32); }
+      .bpnd-group.is-active .bpnd-doc-tabs { box-shadow: inset 0 -2px 0 rgba(112,168,255,.5); }
+      .bpnd-group-tabs { height: 2.2em; min-height: 2.2em; box-sizing: border-box; }
+      .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
+      .bpnd-group-actions { margin-left: auto; position: sticky; right: 0; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: rgba(127,127,127,.08); }
+      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 4px; box-sizing: border-box; }
+      .bpnd-group-action:hover:not(:disabled) { opacity: 1; background: rgba(127,127,127,.18); }
+      .bpnd-group-action:disabled { opacity: .25; cursor: default; }
+      .bpnd-group-bodies { min-width: 0; }
+      .bpnd-group-empty { padding: 1em .5em; }
       .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.18); scrollbar-width: thin; }
       .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
       .bpnd-doc-tab:hover { background: rgba(127,127,127,.08); opacity: 1; }
@@ -4366,6 +4812,7 @@ window.__ModuleLoader__.load({
       .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
+      .bpnd-error-stack { flex: 1 1 auto; min-height: 0; margin: 0; padding: 1em; overflow: auto; white-space: pre-wrap; font-size: .82em; user-select: text; }
       .bpnd-notice.is-error { color: #e5534b; opacity: .95; }
       .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; opacity: .45; font-size: .85em; word-break: break-all; }
       .bpnd-tab-title { display: inline-flex; align-items: center; gap: .35em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
