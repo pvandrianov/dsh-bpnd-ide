@@ -715,6 +715,8 @@ try {
 export const Config = schema === undefined ? undefined : schema.object({
   /** Panel zoom, 70%..200%, one decimal. */
   zoom: schema.number().min(0.7).max(2).default(1).volatile(),
+  /** Workspace tree zoom, 70%..200%, one decimal. */
+  treeZoom: schema.number().min(0.7).max(2).default(1).volatile(),
   /** Show dotfiles and dot-directories in the workspace tree. */
   showHidden: schema.boolean().default(false).volatile(),
   /** Icon theme of the workspace tree; the client validates the id. */

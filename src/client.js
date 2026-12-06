@@ -264,6 +264,10 @@ window.__ModuleLoader__.load({
         iconThemeContrastA: 'Contrast A',
         iconThemeContrastB: 'Contrast B',
         iconThemeContrastC: 'Contrast C',
+        treeMenu: 'Tree settings',
+        hiddenEntries: 'Hidden files and folders',
+        appZoomTitle: 'App zoom',
+        treeZoomTitle: 'Zoom',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
@@ -382,12 +386,16 @@ window.__ModuleLoader__.load({
         menu: 'Настройки',
         showHidden: 'Показывать скрытые файлы и папки',
         hideHidden: 'Скрывать скрытые файлы и папки',
-        iconTheme: 'Тема иконок',
+        iconTheme: 'Тема значков',
         iconThemeColor: 'Цветная',
         iconThemePastel: 'Пастельная',
         iconThemeContrastA: 'Контрастная A',
         iconThemeContrastB: 'Контрастная B',
         iconThemeContrastC: 'Контрастная C',
+        treeMenu: 'Настройки дерева',
+        hiddenEntries: 'Скрытые файлы и папки',
+        appZoomTitle: 'Масштаб приложения',
+        treeZoomTitle: 'Масштаб',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
@@ -552,8 +560,8 @@ window.__ModuleLoader__.load({
      */
     const PANEL_INK_LIGHT = '#333333'
     const PANEL_INK_DARK = '#cccccc'
-    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
-    const SETTINGS_KEYS = ['zoom', 'showHidden', 'iconTheme']
+    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, treeZoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'showHidden', 'iconTheme']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -573,6 +581,7 @@ window.__ModuleLoader__.load({
         const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null')
         if (raw !== null && typeof raw === 'object') {
           if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
+          if (Number.isFinite(raw.treeZoom) && raw.treeZoom >= ZOOM_MIN && raw.treeZoom <= ZOOM_MAX) local.treeZoom = raw.treeZoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
           if (ICON_THEME_IDS.includes(raw.iconTheme) || raw.iconTheme === ICON_THEME_PASTEL_LEGACY) {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
@@ -638,6 +647,9 @@ window.__ModuleLoader__.load({
         }
         if (!('showHidden' in user) && settingsValues.showHidden !== SETTINGS_DEFAULTS.showHidden) {
           ops.push({ op: 'set', path: ['showHidden'], value: settingsValues.showHidden })
+        }
+        if (!('treeZoom' in user) && settingsValues.treeZoom !== SETTINGS_DEFAULTS.treeZoom) {
+          ops.push({ op: 'set', path: ['treeZoom'], value: settingsValues.treeZoom })
         }
         if (!('iconTheme' in user) && settingsValues.iconTheme !== SETTINGS_DEFAULTS.iconTheme) {
           ops.push({ op: 'set', path: ['iconTheme'], value: settingsValues.iconTheme })
@@ -1652,7 +1664,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, dark }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -2176,13 +2188,16 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'bpnd-menu-btn' + (themeMenu ? ' is-open' : ''),
-              title: t('iconTheme'),
-              'aria-label': t('iconTheme'),
+              title: t('treeMenu'),
+              'aria-label': t('treeMenu'),
               'aria-haspopup': 'menu',
               'aria-expanded': themeMenu,
               onClick: () => setThemeMenu((value) => !value),
             }, '⋯'),
             themeMenu ? h('div', { className: 'bpnd-menu bpnd-theme-menu', role: 'menu' },
+              h('div', { className: 'bpnd-menu-title' }, t('treeZoomTitle')),
+              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: treeZoom, setZoom: onTreeZoom, t })),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
               ICON_THEME_IDS.map((id) => h('button', {
                 key: id,
@@ -2198,12 +2213,25 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'bpnd-menu-check' }, iconTheme === id ? '✓' : ''),
                 h('span', null, t(ICON_THEME_LABELS[id])),
               )),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
+                className: 'bpnd-menu-item',
+                onClick: () => settingsSet('showHidden', !showHidden),
+              },
+                h('span', { className: 'bpnd-menu-check' }, showHidden ? '✓' : ''),
+                h('span', null, t('hiddenEntries')),
+              ),
             ) : null,
           ),
         ),
         // Contrast themes tint the list — icons and file names — with their
         // single ink on the dark scheme, so the text matches the artwork.
-        h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
+        h('div', {
+          className: 'bpnd-rows',
+          role: 'tree',
+          style: { fontSize: `${BASE_PX * treeZoom}px` },
+        }, rows),
         marquee === null ? null : h('div', {
           className: 'bpnd-marquee',
           style: {
@@ -2326,6 +2354,7 @@ window.__ModuleLoader__.load({
      */
     function IdePanel({ sessionId, remote, t, signal, insertQuotes }) {
       const zoom = useSettingsValue('zoom')
+      const treeZoom = useSettingsValue('treeZoom')
       const showHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
       const dark = useDarkTheme()
@@ -2382,6 +2411,11 @@ window.__ModuleLoader__.load({
       const setZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
         settingsSet('zoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      const setTreeZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.treeZoom) : next
+        settingsSet('treeZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
       }, [])
 
       const updateSelection = useCallback((paths, anchor) => {
@@ -3396,17 +3430,18 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'bpnd-panel' + resizeClass,
         'data-bpnd-ide': 'panel',
-        // One neutral ink for every theme: tree text, document text and the
-        // interface icons match instead of a bright default foreground.
-        style: { color: dark ? PANEL_INK_DARK : PANEL_INK_LIGHT },
+        // One neutral ink for every theme, and one app-wide zoom: the tree list
+        // overrides the font size with its own `treeZoom`.
+        style: {
+          color: dark ? PANEL_INK_DARK : PANEL_INK_LIGHT,
+          fontSize: `${BASE_PX * zoom}px`,
+        },
       },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
           h('span', { className: 'bpnd-title' }, t('title')),
-          h(ZoomControls, { zoom, setZoom, t }),
-          // Plugin settings live here, right of the zoom: the tree toolbar keeps
-          // only its label.
-          h('div', { className: 'bpnd-menu-wrap', ref: menuRef },
+          // Plugin settings live here: the app zoom moved into this menu.
+          h('div', { className: 'bpnd-menu-wrap', ref: menuRef, style: { marginLeft: 'auto' } },
             h('button', {
               type: 'button',
               className: 'bpnd-menu-btn' + (menuOpen ? ' is-open' : ''),
@@ -3419,13 +3454,9 @@ window.__ModuleLoader__.load({
             menuOpen ? h('div', {
               className: 'bpnd-menu',
               role: 'menu',
-              style: { fontSize: `${BASE_PX * zoom}px` },
             },
-              h('button', {
-                type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
-                className: 'bpnd-menu-item',
-                onClick: () => settingsSet('showHidden', !showHidden),
-              }, t(showHidden ? 'hideHidden' : 'showHidden')),
+              h('div', { className: 'bpnd-menu-title' }, t('appZoomTitle')),
+              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom, setZoom, t })),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -3437,8 +3468,7 @@ window.__ModuleLoader__.load({
             ) : null,
           ),
         ),
-        // Zoom is one font size for the whole split: every size inside is em.
-        h('div', { className: 'bpnd-workbench', style: { fontSize: `${BASE_PX * zoom}px` } },
+        h('div', { className: 'bpnd-workbench' },
           h('aside', {
             className: 'bpnd-tree-pane',
             style: { width: `${treeWidth}px` },
@@ -3471,6 +3501,8 @@ window.__ModuleLoader__.load({
               onReferenceDrag: startReferenceDrag,
               iconTheme,
               onIconTheme: (id) => settingsSet('iconTheme', id),
+              treeZoom,
+              onTreeZoom: setTreeZoom,
               dark,
             }),
           ),
@@ -3486,7 +3518,6 @@ window.__ModuleLoader__.load({
           className: 'bpnd-statusbar',
           role: 'status',
           'aria-live': 'polite',
-          style: { fontSize: `${BASE_PX * zoom}px` },
         },
           statusText === '' ? null : h('span', {
             className: 'bpnd-status-msg' + (statusTone === '' ? '' : ` ${statusTone}`),
@@ -3495,13 +3526,12 @@ window.__ModuleLoader__.load({
         ),
         dropHint ? h('div', {
           className: 'bpnd-drop-hint',
-          style: { fontSize: `${BASE_PX * zoom}px` },
         }, t('dropToChat')) : null,
         treeMenu === null ? null : h('div', {
           ref: treeMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu',
           role: 'menu',
-          style: { left: `${treeMenu.x}px`, top: `${treeMenu.y}px`, fontSize: `${BASE_PX * zoom}px` },
+          style: { left: `${treeMenu.x}px`, top: `${treeMenu.y}px` },
         },
           treeMenu.target === null || treeMenu.target.kind === 'folder'
             ? h(React.Fragment, null,
@@ -3638,7 +3668,7 @@ window.__ModuleLoader__.load({
             if (event.target === event.currentTarget) closeDeleteDialog()
           },
         },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, deleteDialog.targets.length > 1
               ? `${t('deleteTitle')} (${deleteDialog.targets.length})`
               : t('deleteTitle')),
@@ -3666,7 +3696,7 @@ window.__ModuleLoader__.load({
             if (event.target === event.currentTarget) closePasteDialog()
           },
         },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('pasteConflictTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, pasteDialog.destPath),
             h('div', { className: 'bpnd-dialog-warning' }, pasteDialog.mode === 'cut'
@@ -3712,7 +3742,7 @@ window.__ModuleLoader__.load({
             if (event.target === event.currentTarget && !closeDialog.busy) setCloseDialog(null)
           },
         },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', style: { fontSize: `${BASE_PX * zoom}px` } },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('closeDirtyTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, closeDialog.path),
             h('div', { className: 'bpnd-dialog-warning' }, t('closeDirtyBody')),
@@ -5540,6 +5570,8 @@ window.__ModuleLoader__.load({
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
       .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; opacity: .55; }
+      .bpnd-menu-zoom { padding: .1em .45em .35em .7em; }
+      .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; opacity: .85; }
       .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
       .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; }
