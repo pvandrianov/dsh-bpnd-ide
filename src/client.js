@@ -15,7 +15,7 @@
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
+import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
@@ -27,6 +27,34 @@ import { html as htmlLanguage } from '@codemirror/lang-html'
 import { xml as xmlLanguage } from '@codemirror/lang-xml'
 import { markdown as markdownLanguage } from '@codemirror/lang-markdown'
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
+import { php as phpLanguage } from '@codemirror/lang-php'
+import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
+import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { python } from '@codemirror/legacy-modes/mode/python'
+import { go } from '@codemirror/legacy-modes/mode/go'
+import { rust } from '@codemirror/legacy-modes/mode/rust'
+import { csharp, java as legacyJava, kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
+import { swift } from '@codemirror/legacy-modes/mode/swift'
+import { lua } from '@codemirror/legacy-modes/mode/lua'
+import { perl } from '@codemirror/legacy-modes/mode/perl'
+import { ruby } from '@codemirror/legacy-modes/mode/ruby'
+import { clojure } from '@codemirror/legacy-modes/mode/clojure'
+import { groovy } from '@codemirror/legacy-modes/mode/groovy'
+import { standardSQL } from '@codemirror/legacy-modes/mode/sql'
+import { toml } from '@codemirror/legacy-modes/mode/toml'
+import { properties } from '@codemirror/legacy-modes/mode/properties'
+import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
+import { cmake } from '@codemirror/legacy-modes/mode/cmake'
+import { diff } from '@codemirror/legacy-modes/mode/diff'
+import { r } from '@codemirror/legacy-modes/mode/r'
+import { julia } from '@codemirror/legacy-modes/mode/julia'
+import { vb } from '@codemirror/legacy-modes/mode/vb'
+import { vbScript } from '@codemirror/legacy-modes/mode/vbscript'
+import { pascal } from '@codemirror/legacy-modes/mode/pascal'
+import { haskell } from '@codemirror/legacy-modes/mode/haskell'
+import { erlang } from '@codemirror/legacy-modes/mode/erlang'
+import { tcl } from '@codemirror/legacy-modes/mode/tcl'
+import { sass } from '@codemirror/legacy-modes/mode/sass'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
@@ -3919,8 +3947,20 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** CodeMirror language support chosen by file extension. */
+    /** Legacy stream mode as a CodeMirror language extension. */
+    function streamLanguage(mode) {
+      return StreamLanguage.define(mode)
+    }
+
+    /** CodeMirror language support chosen by file name and extension. */
     function languageExtension(path) {
+      const base = nameOf(path).toLowerCase()
+      // Files whose role is clear from the name rather than the extension.
+      if (base === 'dockerfile' || base.startsWith('dockerfile.')) return streamLanguage(dockerFile)
+      if (base === 'cmakelists.txt') return streamLanguage(cmake)
+      if (base === '.env' || base.startsWith('.env.')) return streamLanguage(properties)
+      if (base === '.editorconfig') return streamLanguage(properties)
+
       switch (extensionOf(path)) {
         case 'js':
         case 'mjs':
@@ -3935,24 +3975,81 @@ window.__ModuleLoader__.load({
         case 'cxx':
         case 'hpp':
         case 'hh':
-        case 'hxx':
-        case 'cs':
-        case 'java':
+        case 'hxx': return cppLanguage()
+        case 'cs': return streamLanguage(csharp)
+        case 'java': return streamLanguage(legacyJava)
         case 'sqf': return cppLanguage()
+        case 'kt':
+        case 'kts': return streamLanguage(kotlin)
+        case 'scala': return streamLanguage(scala)
+        case 'dart': return streamLanguage(dart)
+        case 'swift': return streamLanguage(swift)
         case 'json':
         case 'jsonc': return jsonLanguage()
         case 'xml':
-        case 'svg': return xmlLanguage()
+        case 'svg':
+        case 'csproj':
+        case 'xaml':
+        case 'props':
+        case 'targets':
+        case 'ps1xml':
+        case 'xsd': return xmlLanguage()
         case 'html':
         case 'htm': return htmlLanguage()
         case 'css':
         case 'scss':
-        case 'sass':
         case 'less': return cssLanguage()
+        case 'sass': return streamLanguage(sass)
         case 'md':
         case 'markdown': return markdownLanguage()
         case 'yml':
         case 'yaml': return yamlLanguage()
+        case 'ps1':
+        case 'psm1':
+        case 'psd1': return streamLanguage(powerShell)
+        case 'sh':
+        case 'bash':
+        case 'zsh':
+        case 'ksh': return streamLanguage(shell)
+        case 'py':
+        case 'pyw':
+        case 'pyi': return streamLanguage(python)
+        case 'go': return streamLanguage(go)
+        case 'rs': return streamLanguage(rust)
+        case 'lua': return streamLanguage(lua)
+        case 'pl':
+        case 'pm': return streamLanguage(perl)
+        case 'rb':
+        case 'rake':
+        case 'gemspec': return streamLanguage(ruby)
+        case 'php':
+        case 'phtml': return phpLanguage()
+        case 'clj':
+        case 'cljs':
+        case 'cljc':
+        case 'edn': return streamLanguage(clojure)
+        case 'groovy':
+        case 'gradle': return streamLanguage(groovy)
+        case 'sql': return streamLanguage(standardSQL)
+        case 'toml': return streamLanguage(toml)
+        case 'ini':
+        case 'cfg':
+        case 'conf':
+        case 'properties': return streamLanguage(properties)
+        case 'cmake': return streamLanguage(cmake)
+        case 'diff':
+        case 'patch': return streamLanguage(diff)
+        case 'r': return streamLanguage(r)
+        case 'jl': return streamLanguage(julia)
+        case 'vb': return streamLanguage(vb)
+        case 'vbs': return streamLanguage(vbScript)
+        case 'pas':
+        case 'pp': return streamLanguage(pascal)
+        case 'hs': return streamLanguage(haskell)
+        case 'erl':
+        case 'hrl': return streamLanguage(erlang)
+        case 'tcl': return streamLanguage(tcl)
+        case 'dockerfile': return streamLanguage(dockerFile)
         default: return []
       }
     }

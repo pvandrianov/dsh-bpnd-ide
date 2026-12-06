@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.20.0 — 2026-12-06 (подсветка новых языков)
+
+- Добавлена подсветка: PowerShell (`.ps1`, `.psm1`, `.psd1`), shell (`.sh`,
+  `.bash`, `.zsh`, `.ksh`), Python, Go, Rust, Java, C#, Kotlin, Scala, Dart,
+  Swift, Lua, Perl, Ruby, PHP, Clojure, Groovy/Gradle, SQL, TOML,
+  INI/CFG/CONF/properties, CMake, Dockerfile, diff/patch, R, Julia, VB/VBScript,
+  Pascal, Haskell, Erlang, Tcl, Sass.
+- Язык определяется и по имени файла: `Dockerfile`, `CMakeLists.txt`, `.env`
+  (включая `.env.*`), `.editorconfig`.
+- XML-семейство: `.csproj`, `.xaml`, `.props`, `.targets`, `.ps1xml`, `.xsd`.
+- Java и C# теперь используют собственные режимы вместо парсера C/C++.
+- Новые зависимости: `@codemirror/legacy-modes` и `@codemirror/lang-php`;
+  бандл вырос примерно до 1,22 МБ.
+
 ## 0.19.0 — 2026-12-06 (отдельный зум дерева)
 
 - Теперь **два независимых масштаба**:
