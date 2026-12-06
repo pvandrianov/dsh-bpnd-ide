@@ -71,6 +71,10 @@ window.__ModuleLoader__.load({
     const ID = 'dsh-bpnd-ide'
     const TITLE = 'BPND IDE'
 
+    /** The brand mark's two inks: fixed, so the panda reads on both themes. */
+    const BRAND_INK = '#12131a'
+    const BRAND_PAPER = '#ffffff'
+
     /** Host command the panel uses as its file-action channel. */
     const CREATE_COMMAND = 'bpnd-ide'
 
@@ -307,6 +311,9 @@ window.__ModuleLoader__.load({
         save: 'Save',
         discard: 'Don’t save',
         closeDirtyTitle: 'Save changes?',
+        linkLimitTitle: 'No free editor area',
+        linkLimitBody: 'Three vertical areas are already open (the maximum). Open the file in place of the active tab?',
+        linkLimitOpenInstead: 'Open instead',
         closeDirtyBody: 'This file has unsaved changes.',
         saveConflictTitle: 'The file changed on disk',
         saveConflictBody: 'Reload it from disk, or overwrite it with the editor content?',
@@ -435,6 +442,9 @@ window.__ModuleLoader__.load({
         save: 'Сохранить',
         discard: 'Не сохранять',
         closeDirtyTitle: 'Сохранить изменения?',
+        linkLimitTitle: 'Нет свободной области',
+        linkLimitBody: 'Открыто три вертикальные области — это максимум. Открыть файл вместо активной вкладки?',
+        linkLimitOpenInstead: 'Открыть вместо активной',
         closeDirtyBody: 'В файле есть несохранённые изменения.',
         saveConflictTitle: 'Файл изменён на диске',
         saveConflictBody: 'Перезагрузить его с диска или перезаписать содержимым редактора?',
@@ -1087,6 +1097,85 @@ window.__ModuleLoader__.load({
       return paths.filter((path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)))
     }
 
+    /** Address prefix DSH uses for files of a session. */
+    const FILE_ADDRESS_PREFIX = 'dsh-resource://file/'
+
+    /**
+     * Split a `dsh-resource://file/session/<sid>/<path>` address into the
+     * workspace-relative path and the line/column a reference may carry
+     * (`#L12:4`). A chat link without a fragment opens the file at the top.
+     */
+    function linkTargetOf(address, sessionId) {
+      if (typeof address !== 'string' || !address.startsWith(FILE_ADDRESS_PREFIX)) return null
+      const parts = address.slice(FILE_ADDRESS_PREFIX.length).split('/')
+      if (parts.length < 3 || parts[0] !== 'session') return null
+      let session
+      let path
+      try {
+        session = decodeURIComponent(parts[1])
+        path = parts.slice(2).map((part) => decodeURIComponent(part)).join('/')
+      } catch {
+        return null
+      }
+      if (sessionId !== undefined && session !== sessionId) return null
+      let line = 1
+      let column = 1
+      const fragment = /#L(\d+)(?::(\d+))?/.exec(path)
+      const query = /[?&](?:line|L)=(\d+)/.exec(path)
+      if (fragment !== null) {
+        line = Number(fragment[1])
+        column = Number(fragment[2] ?? 1)
+        path = path.slice(0, fragment.index)
+      } else if (query !== null) {
+        line = Number(query[1])
+        path = path.slice(0, query.index)
+      }
+      if (path === '') return null
+      return { path, line, column }
+    }
+
+    /**
+     * Chat links waiting for the IDE page of a session. A link tab is short
+     * lived: it hands its target to the page and closes, so links never turn
+     * into extra IDE instances.
+     */
+    const pendingLinkTargets = new Map()
+    const linkTargetListeners = new Map()
+
+    /** Hand a target to the mounted IDE page, or keep it until that page mounts. */
+    function deliverLinkTarget(sessionId, target) {
+      const listeners = linkTargetListeners.get(sessionId)
+      const listener = listeners === undefined ? undefined : [...listeners][0]
+      if (listener !== undefined) {
+        listener(target)
+        return
+      }
+      const queue = pendingLinkTargets.get(sessionId)
+      if (queue === undefined) pendingLinkTargets.set(sessionId, [target])
+      else queue.push(target)
+    }
+
+    /** Take the targets queued while no IDE page was mounted. */
+    function takePendingLinkTargets(sessionId) {
+      const queue = pendingLinkTargets.get(sessionId)
+      pendingLinkTargets.delete(sessionId)
+      return queue ?? []
+    }
+
+    /** Subscribe the mounted IDE page to later link targets. */
+    function subscribeLinkTargets(sessionId, listener) {
+      let listeners = linkTargetListeners.get(sessionId)
+      if (listeners === undefined) {
+        listeners = new Set()
+        linkTargetListeners.set(sessionId, listeners)
+      }
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) linkTargetListeners.delete(sessionId)
+      }
+    }
+
     /** Copy text to the OS clipboard; fall back to a hidden textarea. */
     async function copyText(text) {
       try {
@@ -1118,6 +1207,54 @@ window.__ModuleLoader__.load({
     /** Tab chip text: the IDE page is always the brand. */
     function title() {
       return TITLE
+    }
+
+    /**
+     * The BPND mark: a Black Panda head on a paper plate, the same drawing as
+     * `icon.svg`.
+     *
+     * The plate is the point: the ink ears and patches would sink into a dark
+     * card, so one fixed white plate carries the mark on both themes instead of
+     * a per-theme variant. The guide hands the glyph 22 or 26 px (whether the
+     * capsule carries a line).
+     */
+    function BrandIcon({ size = 26 }) {
+      return h('svg', {
+        viewBox: '0 0 36 36', width: size, height: size,
+        className: 'bpnd-brand-icon', 'aria-hidden': true, focusable: 'false',
+      },
+        h('rect', { x: 1, y: 1, width: 34, height: 34, rx: 8, fill: BRAND_PAPER }),
+        h('rect', {
+          x: 1, y: 1, width: 34, height: 34, rx: 8, fill: 'none',
+          stroke: BRAND_INK, strokeOpacity: 0.16, strokeWidth: 1,
+        }),
+        h('g', { transform: 'translate(18 18.5) scale(0.93) translate(-18 -18.5)' },
+          h('circle', { cx: 9.6, cy: 9.3, r: 4.8, fill: BRAND_INK }),
+          h('circle', { cx: 26.4, cy: 9.3, r: 4.8, fill: BRAND_INK }),
+          h('path', {
+            d: 'M18 7.4C23.6 7.4 28 9 29.5 12.5C30.7 15.2 30.4 19.4 29.5 22.8C28.6 26.4 25.8 29.4 21.8 30.1C19.8 30.4 16.2 30.4 14.2 30.1C10.2 29.4 7.4 26.4 6.5 22.8C5.6 19.4 5.3 15.2 6.5 12.5C8 9 12.4 7.4 18 7.4Z',
+            fill: BRAND_PAPER, stroke: BRAND_INK, strokeWidth: 1.7, strokeLinejoin: 'round',
+          }),
+          h('path', {
+            d: 'M16.4 19.1L9.4 13.7C7.8 14.5 7.6 17.2 8.4 19.2C9.2 21.3 11.6 22.1 13.8 21.6C15.6 21.2 16.5 20.3 16.4 19.1Z',
+            fill: BRAND_INK,
+          }),
+          h('path', {
+            d: 'M19.6 19.1L26.6 13.7C28.2 14.5 28.4 17.2 27.6 19.2C26.8 21.3 24.4 22.1 22.2 21.6C20.4 21.2 19.5 20.3 19.6 19.1Z',
+            fill: BRAND_INK,
+          }),
+          h('rect', {
+            x: 12.2, y: 16.9, width: 1.8, height: 1, rx: 0.5, fill: BRAND_PAPER,
+            transform: 'rotate(26 13.1 17.4)',
+          }),
+          h('rect', {
+            x: 22, y: 16.9, width: 1.8, height: 1, rx: 0.5, fill: BRAND_PAPER,
+            transform: 'rotate(-26 22.9 17.4)',
+          }),
+          h('rect', { x: 15.375, y: 24.55, width: 5.25, height: 1.5, rx: 0.75, fill: BRAND_INK }),
+          h('path', { d: 'M15.5 25.2H20.5L18 27.8Z', fill: BRAND_INK }),
+        ),
+      )
     }
 
     /**
@@ -2427,12 +2564,15 @@ window.__ModuleLoader__.load({
       const [pasteBusy, setPasteBusy] = useState(null)
       const [pasteDialog, setPasteDialog] = useState(null)
       const [closeDialog, setCloseDialog] = useState(null)
+      const [linkLimit, setLinkLimit] = useState(null)
       const [referenceDialog, setReferenceDialog] = useState(null)
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
       const [expandRequest, setExpandRequest] = useState(null)
       const [revealRequest, setRevealRequest] = useState(null)
       const [dropHint, setDropHint] = useState(false)
+      const [gotoRequest, setGotoRequest] = useState(null)
+      const gotoSeq = useRef(0)
       const chatDrag = useRef(null)
       const tabDragBlocked = useRef(false)
       const insertChatRef = useRef(insertQuotes)
@@ -2678,6 +2818,92 @@ window.__ModuleLoader__.load({
         setActiveGroupId(groupId)
         setGroupActive((current) => ({ ...current, [groupId]: path }))
       }, [])
+
+      /**
+       * Open a path in one exact group, even when the same file is already open
+       * in another column. The "open instead of active" choice must land in the
+       * active column; reusing `open()` there would jump back to the other one.
+       */
+      const openInGroup = useCallback((path, groupId) => {
+        const prev = docsRef.current
+        const existing = prev.find((doc) => doc.path === path && doc.group === groupId)
+        if (existing !== undefined) {
+          setActiveGroupId(groupId)
+          setGroupActive((current) => current[groupId] === path
+            ? current
+            : { ...current, [groupId]: path })
+          return
+        }
+        docSeq.current += 1
+        const next = [...prev, { id: `d${docSeq.current}`, path, dirty: false, group: groupId }]
+        docsRef.current = next
+        setDocs(next)
+        setActiveGroupId(groupId)
+        setGroupActive((current) => ({ ...current, [groupId]: path }))
+      }, [])
+
+      // A file link from the chat lands here: open it in a new column to the
+      // right of the active one, and only ask when the vertical limit is full.
+      /** Open a linked document in a new column right of the active group. */
+      const openInNewColumn = useCallback((target) => {
+        const prev = groupsRef.current
+        const baseId = activeGroupIdRef.current
+        const index = prev.findIndex((group) => group.id === baseId)
+        if (index < 0) return false
+        groupSeq.current += 1
+        const id = `g${groupSeq.current}`
+        const nextLayout = splitLayout(layoutRef.current, baseId, id, 'row')
+        if (nextLayout === null) return false
+        docSeq.current += 1
+        const doc = { id: `d${docSeq.current}`, path: target.path, dirty: false, group: id }
+        const nextGroups = [...prev]
+        nextGroups.splice(index + 1, 0, { id })
+        const nextDocs = [...docsRef.current, doc]
+        const nextActive = { ...groupActiveRef.current, [id]: target.path }
+        groupsRef.current = nextGroups
+        docsRef.current = nextDocs
+        groupActiveRef.current = nextActive
+        layoutRef.current = nextLayout
+        setGroups(nextGroups)
+        setDocs(nextDocs)
+        setGroupActive(nextActive)
+        setLayout(nextLayout)
+        setActiveGroupId(id)
+        gotoSeq.current += 1
+        setGotoRequest({ ...target, seq: gotoSeq.current })
+        return true
+      }, [])
+
+      /** The limit dialog's action: the linked file takes the active tab's place. */
+      const openInsteadOfActive = useCallback((target) => {
+        const groupId = activeGroupIdRef.current
+        const activePath = groupActiveRef.current[groupId] ?? ''
+        const current = docsRef.current.find((doc) => doc.group === groupId && doc.path === activePath)
+        if (current !== undefined && current.dirty !== true) {
+          const nextDocs = docsRef.current.filter((doc) => doc.id !== current.id)
+          docsRef.current = nextDocs
+          setDocs(nextDocs)
+        }
+        openInGroup(target.path, groupId)
+        gotoSeq.current += 1
+        setGotoRequest({ ...target, seq: gotoSeq.current })
+      }, [openInGroup])
+
+      /** Split for a link, or ask what to do at the vertical limit. */
+      const handleLinkedTarget = useCallback((target) => {
+        if (countSplits(layoutRef.current).vertical >= 3) {
+          setLinkLimit({ target, path: target.path })
+          return
+        }
+        openInNewColumn(target)
+      }, [openInNewColumn])
+
+      // The page subscribes once and drains links that arrived before it mounted.
+      useEffect(() => {
+        const unsubscribe = subscribeLinkTargets(sessionId, handleLinkedTarget)
+        for (const target of takePendingLinkTargets(sessionId)) handleLinkedTarget(target)
+        return unsubscribe
+      }, [sessionId, handleLinkedTarget])
 
       /** Dirty flag for the tab marker and the close confirmation. */
       const setDocDirty = useCallback((docId, dirty) => {
@@ -3473,6 +3699,7 @@ window.__ModuleLoader__.load({
                     t,
                     signal,
                     zoom,
+                    gotoRequest: gotoRequest !== null && gotoRequest.path === doc.path ? gotoRequest : undefined,
                     onDirtyChange: setDocDirty,
                     registerSaver,
                     insertQuotes,
@@ -3868,6 +4095,32 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: closeDialog.busy,
                 onClick: () => { void closeSave() },
               }, closeDialog.busy ? t('saving') : t('save')),
+            ),
+          ),
+        ),
+        linkLimit === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setLinkLimit(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('linkLimitTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, linkLimit.path),
+            h('div', { className: 'bpnd-dialog-warning' }, t('linkLimitBody')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => setLinkLimit(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary',
+                onClick: () => {
+                  const target = linkLimit.target
+                  setLinkLimit(null)
+                  openInsteadOfActive(target)
+                },
+              }, t('linkLimitOpenInstead')),
             ),
           ),
         ),
@@ -4460,7 +4713,7 @@ window.__ModuleLoader__.load({
       return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, onDirtyChange, registerSaver, insertQuotes }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -4982,6 +5235,29 @@ window.__ModuleLoader__.load({
           viewRef.current = null
         }
       }, [status, refreshSelection, scheduleReconcile, reconcileDirty])
+
+      // A `#L` target from the chat: once this document is loaded and visible,
+      // put the caret on the line and scroll it into view. A Markdown/HTML file
+      // that opened in Preview switches to Source, or the line would be hidden.
+      useEffect(() => {
+        if (!active || gotoRequest === undefined) return
+        if (canPreview && effectiveMode !== 'source') {
+          setMode('source')
+          return
+        }
+        if (status !== 'ready') return
+        const view = viewRef.current
+        if (view === null) return
+        const lineNumber = Math.min(Math.max(1, gotoRequest.line), view.state.doc.lines)
+        const line = view.state.doc.line(lineNumber)
+        const column = Math.min(Math.max(1, gotoRequest.column ?? 1), line.length + 1)
+        const pos = line.from + column - 1
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+        })
+        view.focus()
+      }, [gotoRequest, active, status, canPreview, effectiveMode])
 
       // A hidden editor cannot measure itself; zoom changes move the selection,
       // so remeasure and reposition the floating action as well.
@@ -5739,12 +6015,34 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** One tab of this type is the IDE page. */
+    /** One tab of this type is the IDE page; a file link is a one-shot trampoline. */
     function Panel(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackT
       // The seat always binds useTabInfo; it supplies the occurrence signal the
       // reads are cancelled with.
       const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
+      // A tab opened from a file address (a chat link) carries that address as
+      // its content id; it hands the target to the IDE page and disappears.
+      const address = info?.tab?.navigation?.address ?? info?.tab?.contentId
+      const linkTarget = useMemo(
+        () => linkTargetOf(address, props.sessionId),
+        [address, props.sessionId],
+      )
+      const linkSent = useRef(false)
+
+      useEffect(() => {
+        if (linkTarget === null || linkSent.current) return
+        linkSent.current = true
+        deliverLinkTarget(props.sessionId, linkTarget)
+        // Close the trampoline first, then reveal the page with this tab's own
+        // actions. Asking dockkit to open the page while the trampoline is
+        // still alive could reuse that tab and drop it with the close.
+        const actions = info?.tab?.actions
+        actions?.close()
+        if (actions !== undefined) setTimeout(() => actions.openTab(KIND), 0)
+      }, [linkTarget, info, props.sessionId])
+
+      if (linkTarget !== null) return null
       return h(PanelBoundary, null, h(IdePanel, {
         sessionId: props.sessionId,
         remote: props.remote,
@@ -5754,9 +6052,12 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    /** The tab chip: the brand. */
+    /** The tab chip: the brand mark and the name, like the shipped tabs' chips. */
     function TabTitle() {
-      return h('span', { className: 'bpnd-tab-title' }, TITLE)
+      return h('span', {
+        className: 'bpnd-tab-title',
+        style: { display: 'inline-flex', alignItems: 'center', gap: '.35em' },
+      }, h(BrandIcon, { size: 16 }), TITLE)
     }
 
     const CSS = `
@@ -6025,12 +6326,20 @@ window.__ModuleLoader__.load({
           // Visited bodies stay mounted: the tree keeps its expansion, scroll and
           // open documents while the user switches away and back.
           keepMounted: true,
-          // A page type: the type claims no resource address, so clicking a file
-          // opens it inside this panel instead of handing it to another viewer.
+          // File links from the chat are session file addresses. Claiming them
+          // makes the link open here, in the panel's own document area (with the
+          // `#L` line revealed) instead of handing the address to another viewer.
+          // The second pattern is the same set of files and is only longer, so
+          // the router prefers us to a type that claims `session/**` as well.
+          patterns: ['dsh-resource://file/session/**', 'dsh-resource://file/session/**/*'],
+          priority: 'extension',
+          // Tree clicks never go through routing: they open in this panel's own
+          // document area, so the claimed addresses only serve chat links.
           title,
           guide: [{
             id: 'bpnd-ide.open',
             order: 700,
+            icon: BrandIcon,
             title: () => ctx.locale.bind(NS)('title'),
             description: () => ctx.locale.bind(NS)('guideDescription'),
           }],

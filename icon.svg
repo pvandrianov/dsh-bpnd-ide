@@ -1,6 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="BPND IDE">
-  <rect x="4" y="4" width="56" height="56" rx="12" fill="#1f6feb"/>
-  <path d="M24 22 L16 32 L24 42" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M40 22 L48 32 L40 42" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M30 44 L34 20" fill="none" stroke="#bcd7ff" stroke-width="4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="BPND IDE">
+  <!-- Black Panda mark on a paper plate: one artwork for both color schemes.
+       Keep the geometry in sync with BrandIcon in src/client.js. -->
+  <rect x="1" y="1" width="34" height="34" rx="8" fill="#ffffff"/>
+  <rect x="1" y="1" width="34" height="34" rx="8" fill="none" stroke="#12131a" stroke-opacity="0.16" stroke-width="1"/>
+  <g transform="translate(18 18.5) scale(0.93) translate(-18 -18.5)">
+    <circle cx="9.6" cy="9.3" r="4.8" fill="#12131a"/>
+    <circle cx="26.4" cy="9.3" r="4.8" fill="#12131a"/>
+    <path d="M18 7.4C23.6 7.4 28 9 29.5 12.5C30.7 15.2 30.4 19.4 29.5 22.8C28.6 26.4 25.8 29.4 21.8 30.1C19.8 30.4 16.2 30.4 14.2 30.1C10.2 29.4 7.4 26.4 6.5 22.8C5.6 19.4 5.3 15.2 6.5 12.5C8 9 12.4 7.4 18 7.4Z" fill="#ffffff" stroke="#12131a" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M16.4 19.1L9.4 13.7C7.8 14.5 7.6 17.2 8.4 19.2C9.2 21.3 11.6 22.1 13.8 21.6C15.6 21.2 16.5 20.3 16.4 19.1Z" fill="#12131a"/>
+    <path d="M19.6 19.1L26.6 13.7C28.2 14.5 28.4 17.2 27.6 19.2C26.8 21.3 24.4 22.1 22.2 21.6C20.4 21.2 19.5 20.3 19.6 19.1Z" fill="#12131a"/>
+    <rect x="12.2" y="16.9" width="1.8" height="1" rx="0.5" fill="#ffffff" transform="rotate(26 13.1 17.4)"/>
+    <rect x="22" y="16.9" width="1.8" height="1" rx="0.5" fill="#ffffff" transform="rotate(-26 22.9 17.4)"/>
+    <rect x="15.375" y="24.55" width="5.25" height="1.5" rx="0.75" fill="#12131a"/>
+    <path d="M15.5 25.2H20.5L18 27.8Z" fill="#12131a"/>
+  </g>
 </svg>
