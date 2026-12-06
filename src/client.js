@@ -3822,6 +3822,8 @@ window.__ModuleLoader__.load({
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
+      const savedDocRef = useRef(undefined)
+      const reconcileTimer = useRef(undefined)
       const saveRef = useRef(null)
       const hashRef = useRef('')
       const textRef = useRef('')
@@ -3840,6 +3842,45 @@ window.__ModuleLoader__.load({
       const previewHtml = useMemo(() => (
         kind === 'markdown' && effectiveMode === 'preview' ? renderMarkdown(previewText) : ''
       ), [kind, effectiveMode, previewText])
+
+      /**
+       * Dirty means "differs from the last loaded/saved text", not "was edited
+       * at least once". The baseline is the CodeMirror Text at load/save/reload;
+       * a manual revert or undo back to it clears the marker.
+       */
+      const reconcileDirty = useCallback(() => {
+        const view = viewRef.current
+        const baseline = savedDocRef.current
+        if (view === null || baseline === undefined || !dirtyRef.current) return
+        const doc = view.state.doc
+        if (doc.length !== baseline.length) return
+        if (!doc.eq(baseline)) return
+        dirtyRef.current = false
+        setDirty(false)
+        dirtyListener.current?.(docId, false)
+      }, [docId])
+
+      const scheduleReconcile = useCallback(() => {
+        if (reconcileTimer.current !== undefined) clearTimeout(reconcileTimer.current)
+        reconcileTimer.current = setTimeout(() => {
+          reconcileTimer.current = undefined
+          reconcileDirty()
+        }, 160)
+      }, [reconcileDirty])
+
+      /** Adopt `doc` as the saved baseline and clear any pending check. */
+      const markClean = useCallback((doc) => {
+        savedDocRef.current = doc
+        if (reconcileTimer.current !== undefined) {
+          clearTimeout(reconcileTimer.current)
+          reconcileTimer.current = undefined
+        }
+        if (dirtyRef.current) {
+          dirtyRef.current = false
+          setDirty(false)
+          dirtyListener.current?.(docId, false)
+        }
+      }, [docId])
 
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
@@ -3905,7 +3946,13 @@ window.__ModuleLoader__.load({
           loadedRef.current = true
           setStatus('ready')
         })()
-        return () => { alive.current = false }
+        return () => {
+          alive.current = false
+          if (reconcileTimer.current !== undefined) {
+            clearTimeout(reconcileTimer.current)
+            reconcileTimer.current = undefined
+          }
+        }
         // The session is the only input that replaces the buffer; a path change
         // is a rename and must keep the edited text and undo history.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3958,10 +4005,13 @@ window.__ModuleLoader__.load({
         const updateListener = EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             if (suppressDirty.current) suppressDirty.current = false
-            else if (!dirtyRef.current) {
-              dirtyRef.current = true
-              setDirty(true)
-              dirtyListener.current?.(docId, true)
+            else {
+              if (!dirtyRef.current) {
+                dirtyRef.current = true
+                setDirty(true)
+                dirtyListener.current?.(docId, true)
+              }
+              scheduleReconcile()
             }
           }
           if (update.selectionSet || update.docChanged) {
@@ -3991,6 +4041,7 @@ window.__ModuleLoader__.load({
               EditorView.domEventHandlers({
                 blur: () => {
                   setSelectionAction(null)
+                  reconcileDirty()
                   return false
                 },
               }),
@@ -4010,6 +4061,11 @@ window.__ModuleLoader__.load({
           parent: container.current,
         })
         viewRef.current = view
+        savedDocRef.current = view.state.doc
+        if (reconcileTimer.current !== undefined) {
+          clearTimeout(reconcileTimer.current)
+          reconcileTimer.current = undefined
+        }
         const onScroll = () => setSelectionAction(null)
         view.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
         const observer = new MutationObserver(() => {
@@ -4022,7 +4078,7 @@ window.__ModuleLoader__.load({
           view.destroy()
           viewRef.current = null
         }
-      }, [status, refreshSelection])
+      }, [status, refreshSelection, scheduleReconcile, reconcileDirty])
 
       // A hidden editor cannot measure itself; zoom changes move the selection,
       // so remeasure and reposition the floating action as well.
@@ -4043,6 +4099,7 @@ window.__ModuleLoader__.load({
       const save = useCallback(async (force) => {
         const view = viewRef.current
         if (view === null || savingRef.current) return false
+        const savedDoc = view.state.doc
         savingRef.current = true
         setSaving(true)
         setSaveError('')
@@ -4050,7 +4107,7 @@ window.__ModuleLoader__.load({
           const response = await runFileAction(remote, sessionId, {
             action: 'write',
             path,
-            content: view.state.doc.toString(),
+            content: savedDoc.toString(),
             expectedHash: hashRef.current,
             force: force === true,
           })
@@ -4072,9 +4129,26 @@ window.__ModuleLoader__.load({
             if (typeof data.encoding === 'string') setEncoding(data.encoding)
             if (typeof data.eol === 'string') setEol(data.eol)
           }
-          dirtyRef.current = false
-          setDirty(false)
-          dirtyListener.current?.(docId, false)
+          savedDocRef.current = savedDoc
+          if (reconcileTimer.current !== undefined) {
+            clearTimeout(reconcileTimer.current)
+            reconcileTimer.current = undefined
+          }
+          const currentDoc = view.state.doc
+          const clean = currentDoc.length === savedDoc.length && currentDoc.eq(savedDoc)
+          if (clean) {
+            if (dirtyRef.current) {
+              dirtyRef.current = false
+              setDirty(false)
+              dirtyListener.current?.(docId, false)
+            }
+          } else if (!dirtyRef.current) {
+            // The user kept typing while the write was in flight: the saved
+            // baseline is the sent text, the newer buffer is still dirty.
+            dirtyRef.current = true
+            setDirty(true)
+            dirtyListener.current?.(docId, true)
+          }
           setConflict(false)
           setJustSaved(true)
           setExternalNotice(null)
@@ -4083,7 +4157,7 @@ window.__ModuleLoader__.load({
           savingRef.current = false
           if (alive.current) setSaving(false)
         }
-      }, [path, remote, sessionId, t])
+      }, [path, remote, sessionId, t, docId])
       saveRef.current = save
 
       /** Insert one selection reference as a native composer quote. */
@@ -4164,13 +4238,17 @@ window.__ModuleLoader__.load({
           suppressDirty.current = true
           view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: data.text } })
         }
-        dirtyRef.current = false
-        setDirty(false)
-        dirtyListener.current?.(docId, false)
+        if (view !== null) {
+          markClean(view.state.doc)
+        } else {
+          dirtyRef.current = false
+          setDirty(false)
+          dirtyListener.current?.(docId, false)
+        }
         setConflict(false)
         setSaveError('')
         setExternalNotice(null)
-      }, [path, readContent])
+      }, [path, readContent, markClean])
 
       // The panel saves this buffer before closing the tab.
       useEffect(() => {
@@ -4197,6 +4275,7 @@ window.__ModuleLoader__.load({
         }
         const current = view.state.doc.toString()
         if (current === data.text) {
+          markClean(view.state.doc)
           hashRef.current = data.hash
           setEncoding(data.encoding)
           setEol(data.eol)
@@ -4220,13 +4299,14 @@ window.__ModuleLoader__.load({
         requestAnimationFrame(() => {
           if (viewRef.current === view) view.scrollDOM.scrollTop = scrollTop
         })
+        markClean(view.state.doc)
         hashRef.current = data.hash
         setEncoding(data.encoding)
         setEol(data.eol)
         setBytes(data.bytes)
         setPreviewText(data.text)
         setExternalNotice(null)
-      }, [readContent, status, t])
+      }, [readContent, status, t, markClean])
       const syncRef = useRef(syncFromDisk)
       syncRef.current = syncFromDisk
 
