@@ -713,10 +713,14 @@ try {
 
 /** Host-backed panel settings: the entry id is `bpnd-ide` in the profile. */
 export const Config = schema === undefined ? undefined : schema.object({
-  /** Panel zoom, 70%..200%, one decimal. */
-  zoom: schema.number().min(0.7).max(2).default(1).volatile(),
-  /** Workspace tree zoom, 70%..200%, one decimal. */
-  treeZoom: schema.number().min(0.7).max(2).default(1).volatile(),
+  /** Panel zoom, 50%..200%, one decimal. */
+  zoom: schema.number().min(0.5).max(2).default(1).volatile(),
+  /** Workspace tree zoom, 50%..200%, one decimal. */
+  treeZoom: schema.number().min(0.5).max(2).default(1).volatile(),
+  /** Document content zoom, 50%..200%, one decimal. */
+  contentZoom: schema.number().min(0.5).max(2).default(1).volatile(),
+  /** Context and floating menu zoom, 50%..200%, one decimal. */
+  menuZoom: schema.number().min(0.5).max(2).default(1).volatile(),
   /** Show dotfiles and dot-directories in the workspace tree. */
   showHidden: schema.boolean().default(false).volatile(),
   /** Icon theme of the workspace tree; the client validates the id. */

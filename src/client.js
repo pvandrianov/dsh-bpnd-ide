@@ -85,6 +85,12 @@ window.__ModuleLoader__.load({
     const BASE_PX = 15
 
     /**
+     * The whole interface sits at 90% of the former base: a 100% zoom now looks
+     * like the old 90%, so the four zooms keep a familiar 100% label.
+     */
+    const BASE_SCALE = 0.9
+
+    /**
      * A size that must stay at `px` device pixels at 100% zoom, written in em
      * for the current base; it still follows the zoom with the rest of the UI.
      */
@@ -299,6 +305,9 @@ window.__ModuleLoader__.load({
         treeMenu: 'Tree settings',
         hiddenEntries: 'Hidden files and folders',
         appZoomTitle: 'App zoom',
+        contentZoomTitle: 'Content zoom',
+        menuZoomTitle: 'Menu zoom',
+        resetZooms: 'Reset all zooms to 100%',
         treeZoomTitle: 'Zoom',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
@@ -430,6 +439,9 @@ window.__ModuleLoader__.load({
         treeMenu: 'Настройки дерева',
         hiddenEntries: 'Скрытые файлы и папки',
         appZoomTitle: 'Масштаб приложения',
+        contentZoomTitle: 'Масштаб содержимого',
+        menuZoomTitle: 'Масштаб меню',
+        resetZooms: 'Сбросить все масштабы до 100%',
         treeZoomTitle: 'Масштаб',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
@@ -548,7 +560,7 @@ window.__ModuleLoader__.load({
 
     /** Panel zoom: persisted per browser profile, one step at a time. */
     const ZOOM_KEY = 'bpnd-ide.zoom.v1'
-    const ZOOM_MIN = 0.7
+    const ZOOM_MIN = 0.5
     const ZOOM_MAX = 2
     const ZOOM_STEP = 0.1
 
@@ -598,8 +610,15 @@ window.__ModuleLoader__.load({
      */
     const PANEL_INK_LIGHT = '#333333'
     const PANEL_INK_DARK = '#cccccc'
-    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, treeZoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
-    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'showHidden', 'iconTheme']
+    const SETTINGS_DEFAULTS = Object.freeze({
+      zoom: 1,
+      treeZoom: 1,
+      contentZoom: 1,
+      menuZoom: 1,
+      showHidden: false,
+      iconTheme: ICON_THEME_COLOR,
+    })
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -620,6 +639,8 @@ window.__ModuleLoader__.load({
         if (raw !== null && typeof raw === 'object') {
           if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
           if (Number.isFinite(raw.treeZoom) && raw.treeZoom >= ZOOM_MIN && raw.treeZoom <= ZOOM_MAX) local.treeZoom = raw.treeZoom
+          if (Number.isFinite(raw.contentZoom) && raw.contentZoom >= ZOOM_MIN && raw.contentZoom <= ZOOM_MAX) local.contentZoom = raw.contentZoom
+          if (Number.isFinite(raw.menuZoom) && raw.menuZoom >= ZOOM_MIN && raw.menuZoom <= ZOOM_MAX) local.menuZoom = raw.menuZoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
           if (ICON_THEME_IDS.includes(raw.iconTheme) || raw.iconTheme === ICON_THEME_PASTEL_LEGACY) {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
@@ -688,6 +709,12 @@ window.__ModuleLoader__.load({
         }
         if (!('treeZoom' in user) && settingsValues.treeZoom !== SETTINGS_DEFAULTS.treeZoom) {
           ops.push({ op: 'set', path: ['treeZoom'], value: settingsValues.treeZoom })
+        }
+        if (!('contentZoom' in user) && settingsValues.contentZoom !== SETTINGS_DEFAULTS.contentZoom) {
+          ops.push({ op: 'set', path: ['contentZoom'], value: settingsValues.contentZoom })
+        }
+        if (!('menuZoom' in user) && settingsValues.menuZoom !== SETTINGS_DEFAULTS.menuZoom) {
+          ops.push({ op: 'set', path: ['menuZoom'], value: settingsValues.menuZoom })
         }
         if (!('iconTheme' in user) && settingsValues.iconTheme !== SETTINGS_DEFAULTS.iconTheme) {
           ops.push({ op: 'set', path: ['iconTheme'], value: settingsValues.iconTheme })
@@ -2410,7 +2437,7 @@ window.__ModuleLoader__.load({
         h('div', {
           className: 'bpnd-rows',
           role: 'tree',
-          style: { fontSize: `${BASE_PX * treeZoom}px` },
+          style: { fontSize: `${BASE_PX * treeZoom * BASE_SCALE}px` },
         }, rows),
         marquee === null ? null : h('div', {
           className: 'bpnd-marquee',
@@ -2535,6 +2562,8 @@ window.__ModuleLoader__.load({
     function IdePanel({ sessionId, remote, t, signal, insertQuotes }) {
       const zoom = useSettingsValue('zoom')
       const treeZoom = useSettingsValue('treeZoom')
+      const contentZoom = useSettingsValue('contentZoom')
+      const menuZoom = useSettingsValue('menuZoom')
       const showHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
       const dark = useDarkTheme()
@@ -2602,6 +2631,22 @@ window.__ModuleLoader__.load({
       const setTreeZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.treeZoom) : next
         settingsSet('treeZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      const setContentZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.contentZoom) : next
+        settingsSet('contentZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      const setMenuZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.menuZoom) : next
+        settingsSet('menuZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      /** The one reset: every zoom back to its 100%. */
+      const resetZooms = useCallback(() => {
+        for (const key of ['zoom', 'treeZoom', 'contentZoom', 'menuZoom']) settingsSet(key, 1)
+        setMenuOpen(false)
       }, [])
 
       const updateSelection = useCallback((paths, anchor) => {
@@ -3232,7 +3277,7 @@ window.__ModuleLoader__.load({
 
       const showTreeMenu = useCallback((event, target) => {
         event.preventDefault()
-        const fontSize = BASE_PX * zoom
+        const fontSize = BASE_PX * zoom * BASE_SCALE * menuZoom
         const width = Math.ceil(17 * fontSize + 8)
         const height = Math.ceil(24 * fontSize + 16)
         setTreeMenu({
@@ -3240,7 +3285,7 @@ window.__ModuleLoader__.load({
           y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
           target,
         })
-      }, [zoom])
+      }, [zoom, menuZoom])
 
       const openTreeMenu = useCallback((event) => {
         const target = event.target
@@ -3733,6 +3778,7 @@ window.__ModuleLoader__.load({
                     t,
                     signal,
                     zoom,
+                    contentZoom,
                     gotoRequest: gotoRequest !== null && gotoRequest.path === doc.path ? gotoRequest : undefined,
                     onDirtyChange: setDocDirty,
                     registerSaver,
@@ -3799,11 +3845,14 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'bpnd-panel' + resizeClass,
         'data-bpnd-ide': 'panel',
-        // One neutral ink for every theme, and one app-wide zoom: the tree list
-        // overrides the font size with its own `treeZoom`.
+        // One neutral ink for every theme. The base is the app zoom; the tree
+        // list overrides it with its own zoom, and the two CSS variables scale
+        // the document content and the popup menus on top of this base.
         style: {
           color: dark ? PANEL_INK_DARK : PANEL_INK_LIGHT,
-          fontSize: `${BASE_PX * zoom}px`,
+          fontSize: `${BASE_PX * zoom * BASE_SCALE}px`,
+          '--bpnd-content-zoom': `${contentZoom}em`,
+          '--bpnd-menu-zoom': `${menuZoom}em`,
         },
       },
         h('style', null, CSS),
@@ -3829,6 +3878,17 @@ window.__ModuleLoader__.load({
             },
               h('div', { className: 'bpnd-menu-title' }, t('appZoomTitle')),
               h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom, setZoom, t })),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('div', { className: 'bpnd-menu-title' }, t('contentZoomTitle')),
+              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: contentZoom, setZoom: setContentZoom, t })),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('div', { className: 'bpnd-menu-title' }, t('menuZoomTitle')),
+              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: menuZoom, setZoom: setMenuZoom, t })),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: resetZooms,
+              }, t('resetZooms')),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -4751,7 +4811,7 @@ window.__ModuleLoader__.load({
       return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -4799,9 +4859,11 @@ window.__ModuleLoader__.load({
       const alive = useRef(true)
       const pathRef = useRef(path)
       const zoomRef = useRef(zoom)
+      const contentZoomRef = useRef(contentZoom)
       const dirtyListener = useRef(onDirtyChange)
       pathRef.current = path
       zoomRef.current = zoom
+      contentZoomRef.current = contentZoom
       dirtyListener.current = onDirtyChange
       findOpenRef.current = findOpen
       findStateRef.current = {
@@ -5163,7 +5225,7 @@ window.__ModuleLoader__.load({
           return
         }
         const rect = wrap.getBoundingClientRect()
-        const line = BASE_PX * (zoomRef.current ?? 1)
+        const line = view.defaultLineHeight || BASE_PX * (zoomRef.current ?? 1) * BASE_SCALE * (contentZoomRef.current ?? 1)
         const gap = Math.round(line * 2.2)
         const maxLeft = Math.max(4, rect.width - Math.round(line * 9))
         const left = Math.max(4, Math.min(start.left - rect.left, maxLeft))
@@ -5856,7 +5918,7 @@ window.__ModuleLoader__.load({
             style: {
               left: `${selectionAction.left}px`,
               top: `${selectionAction.top}px`,
-              fontSize: `${BASE_PX * zoom}px`,
+              fontSize: `${BASE_PX * zoom * BASE_SCALE * contentZoom}px`,
             },
             onMouseDown: (event) => event.preventDefault(),
             onClick: addSelectionToChat,
@@ -6140,7 +6202,7 @@ window.__ModuleLoader__.load({
       .bpnd-menu-wrap { position: relative; display: flex; align-items: center; margin-left: .15em; }
       .bpnd-menu-btn { background: transparent; border: 1px solid transparent; color: inherit; border-radius: 5px; font: inherit; font-size: 1.05em; line-height: 1; cursor: pointer; padding: 0 .3em .12em; min-width: 1.7em; text-align: center; }
       .bpnd-menu-btn:hover, .bpnd-menu-btn.is-open { background: rgba(127,127,127,.14); border-color: rgba(127,127,127,.3); }
-      .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+      .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 10px 28px rgba(0,0,0,.18); font-size: var(--bpnd-menu-zoom, 1em); }
       body[data-ds-dark-theme] .bpnd-menu { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 10px 28px rgba(0,0,0,.55); }
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
@@ -6150,9 +6212,9 @@ window.__ModuleLoader__.load({
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; opacity: .85; }
       .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
-      .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; }
+      .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; font-size: var(--bpnd-menu-zoom, 1em); }
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
-      .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); }
+      .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); font-size: var(--bpnd-menu-zoom, 1em); }
       body[data-ds-dark-theme] .bpnd-dialog { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 12px 32px rgba(0,0,0,.55); }
       .bpnd-dialog-title { font-size: 1em; font-weight: 600; margin-bottom: .6em; }
       .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; opacity: .6; word-break: break-all; }
@@ -6227,7 +6289,7 @@ window.__ModuleLoader__.load({
       .bpnd-doc-save:hover { opacity: 1; background: rgba(127,127,127,.22); }
       .bpnd-doc-close { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: .15em .25em; border-radius: 3px; }
       .bpnd-doc-close:hover { opacity: 1; background: rgba(127,127,127,.22); }
-      .bpnd-doc-bodies { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .bpnd-doc-bodies { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; font-size: var(--bpnd-content-zoom, 1em); }
       .bpnd-doc-body { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
       .bpnd-empty { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: .45em; padding: 2em; text-align: center; opacity: .55; }
       .bpnd-empty-title { font-size: 1em; font-weight: 600; }
