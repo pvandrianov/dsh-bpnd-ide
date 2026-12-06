@@ -547,11 +547,11 @@ window.__ModuleLoader__.load({
       [ICON_THEME_CONTRAST_C]: 'iconThemeContrastC',
     }
     /**
-     * Ink of the contrast themes: a neutral VS Code-like gray per scheme. The
-     * whole panel — tree text, icons and document text — uses it.
+     * Base ink of the panel: a neutral VS Code-like gray per scheme, shared by
+     * every icon theme. Tree text, document text and UI icons all use it.
      */
-    const CONTRAST_INK_LIGHT = '#333333'
-    const CONTRAST_INK_DARK = '#cccccc'
+    const PANEL_INK_LIGHT = '#333333'
+    const PANEL_INK_DARK = '#cccccc'
     const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
     const SETTINGS_KEYS = ['zoom', 'showHidden', 'iconTheme']
 
@@ -3396,11 +3396,9 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'bpnd-panel' + resizeClass,
         'data-bpnd-ide': 'panel',
-        // Contrast themes give the whole panel one neutral ink per scheme:
-        // tree text, icons and document text all match.
-        style: isContrastTheme(iconTheme)
-          ? { color: dark ? CONTRAST_INK_DARK : CONTRAST_INK_LIGHT }
-          : undefined,
+        // One neutral ink for every theme: tree text, document text and the
+        // interface icons match instead of a bright default foreground.
+        style: { color: dark ? PANEL_INK_DARK : PANEL_INK_LIGHT },
       },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
@@ -5686,11 +5684,11 @@ window.__ModuleLoader__.load({
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
       .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
       .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #1d2433; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
-      [data-ds-dark-theme] .bpnd-find { background: #141d2f; color: #e6edf7; }
+      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #333333; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
+      [data-ds-dark-theme] .bpnd-find { background: #141d2f; color: #cccccc; }
       .bpnd-find-row { display: flex; align-items: center; gap: .25em; flex-wrap: wrap; }
-      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #1d2433; font: inherit; }
-      [data-ds-dark-theme] .bpnd-find-input { background: #0f1726; color: #e6edf7; }
+      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #333333; font: inherit; }
+      [data-ds-dark-theme] .bpnd-find-input { background: #0f1726; color: #cccccc; }
       .bpnd-find-count { flex: 0 0 auto; min-width: 4em; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
       .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; font: inherit; font-size: 1em; cursor: pointer; opacity: .72; }
       .bpnd-find-gutter { flex: 0 0 auto; width: 1.9em; }
