@@ -15,9 +15,10 @@
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage } from '@codemirror/language'
+import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
+import { linter, lintGutter, diagnosticCount, nextDiagnostic, previousDiagnostic } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
@@ -363,6 +364,12 @@ window.__ModuleLoader__.load({
         replaceAll: 'Replace all',
         closeFind: 'Close find',
         noResults: 'No results',
+        syntaxError: 'Syntax error',
+        syntaxErrors: 'Errors',
+        syntaxErrorMissing: 'Syntax error — a token may be missing after this point',
+        syntaxErrorUnclosed: 'This construct is probably not closed',
+        previousError: 'Previous error',
+        nextError: 'Next error',
         newFolder: 'New folder',
         newFile: 'New file',
         cancel: 'Cancel',
@@ -497,6 +504,12 @@ window.__ModuleLoader__.load({
         replaceAll: 'Заменить все',
         closeFind: 'Закрыть поиск',
         noResults: 'Нет результатов',
+        syntaxError: 'Синтаксическая ошибка',
+        syntaxErrors: 'Ошибок',
+        syntaxErrorMissing: 'Синтаксическая ошибка — возможно, после этого места пропущен символ',
+        syntaxErrorUnclosed: 'Похоже, эта конструкция не закрыта',
+        previousError: 'Предыдущая ошибка',
+        nextError: 'Следующая ошибка',
         newFolder: 'Новая папка',
         newFile: 'Новый файл',
         cancel: 'Отмена',
@@ -1617,6 +1630,20 @@ window.__ModuleLoader__.load({
         h('path', {
           d: down ? 'M8 3v9.5M4.2 8.7 8 12.5l3.8-3.8' : 'M8 13V3.5M4.2 7.3 8 3.5l3.8 3.8',
           fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Small up/down chevron for the status-bar error widget. */
+    function LintArrowIcon({ down = false }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: down ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.9,
           strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
@@ -4515,6 +4542,160 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Extensions whose CodeMirror language is a real Lezer parser. Legacy stream
+     * modes only highlight: they build no syntax tree, so there is nothing to
+     * report. SCSS/Less share the CSS parser and would be flagged on nesting and
+     * variables; Markdown is permissive; JSONC would be flagged on comments.
+     */
+    const LINT_EXTENSIONS = new Set([
+      'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx',
+      'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+      'json',
+      'xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd',
+      'html', 'htm',
+      'css',
+      'yaml', 'yml',
+      'php', 'phtml',
+    ])
+
+    /** Extensions shared by C/C++ and Enforce Script, where the C++ grammar lies. */
+    const C_FAMILY_EXTENSIONS = new Set(['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'])
+
+    /** Strong Enforce Script markers; ordinary C++ never uses them. */
+    const ENFORCE_MARKER = /\b(?:modded\s+class|proto\s+native|autoptr\s+[A-Za-z_]|class\s+[A-Za-z_]\w*\s+extends\b|override\s+(?:void|bool|int|float|string|vector|array)\b)/
+
+    const LINT_MAX_CHARS = 400000
+    const LINT_MAX_DIAGNOSTICS = 200
+    const LINT_PARSE_BUDGET_MS = 400
+    const LINT_DELAY_MS = 500
+
+    /** Opening characters of constructs whose unclosed form confuses a parser. */
+    const OPENING_CHARS = new Set(['{', '(', '[', '"', "'", '`', '<'])
+
+    /**
+     * A missing closing token is often reported at the end of the enclosing
+     * construct (when the parser gives up), not where the opening token is.
+     * Find the innermost construct that ends exactly at the error position and
+     * starts with an opening bracket or quote; that is the likely culprit.
+     */
+    function unclosedConstruct(state, tree, pos) {
+      let node = tree.resolveInner(pos, -1)
+      for (let depth = 0; node !== null && depth < 20; depth += 1) {
+        if (node.from < pos && node.to === pos && node.to - node.from > 1) {
+          // The whole document starts with `<` or `{` too; never blame it.
+          if (node.name !== 'Document' && node.name !== 'Program') {
+            const first = state.doc.sliceString(node.from, node.from + 1)
+            if (OPENING_CHARS.has(first)) return { from: node.from, to: node.from + 1 }
+          }
+        }
+        node = node.parent
+      }
+      return null
+    }
+
+    /**
+     * A parser reports a missing token where it noticed the absence — usually
+     * the start of the next token — while the typo sits after the previous
+     * token. Point the underline at that previous token: the marker then stays
+     * on the line that needs the fix, and the tooltip says what happened.
+     */
+    function missingTokenRange(state, from) {
+      const doc = state.doc
+      let point = from
+      while (point > 0 && /\s/u.test(doc.sliceString(point - 1, point))) point -= 1
+      if (point === 0) return doc.length === 0 ? null : { from: 0, to: Math.min(1, doc.length) }
+      let start = point
+      while (start > 0 && !/\s/u.test(doc.sliceString(start - 1, start))) start -= 1
+      // A minified or very long token is not worth underlining whole.
+      if (point - start > 60) return { from: point - 1, to: point }
+      return { from: start, to: point }
+    }
+
+    /**
+     * Syntax diagnostics of the active document, read from the Lezer tree that
+     * already backs highlighting. A zero-length or whitespace-only error node is
+     * a missing token; it is shown at the end of the preceding token.
+     */
+    function syntaxDiagnostics(view, t) {
+      const state = view.state
+      const length = state.doc.length
+      if (length === 0 || length > LINT_MAX_CHARS) return []
+      let tree
+      try {
+        tree = ensureSyntaxTree(state, length, LINT_PARSE_BUDGET_MS) ?? syntaxTree(state)
+      } catch {
+        return []
+      }
+      if (tree === null || tree === undefined) return []
+      const found = []
+      const seen = new Set()
+      tree.iterate({
+        enter(node) {
+          if (!node.type.isError || found.length >= LINT_MAX_DIAGNOSTICS) return
+          let from = node.from
+          let to = node.to
+          const blank = to <= from || /^\s*$/u.test(state.doc.sliceString(from, to))
+          let missing = false
+          let unclosed = false
+          if (blank) {
+            const opening = unclosedConstruct(state, tree, from)
+            if (opening !== null) {
+              from = opening.from
+              to = opening.to
+              unclosed = true
+            } else {
+              const range = missingTokenRange(state, from)
+              if (range === null) return
+              from = range.from
+              to = range.to
+              missing = true
+            }
+          }
+          const key = `${from}:${to}`
+          if (seen.has(key)) return
+          seen.add(key)
+          found.push({
+            from,
+            to,
+            severity: 'error',
+            message: t(unclosed ? 'syntaxErrorUnclosed' : missing ? 'syntaxErrorMissing' : 'syntaxError'),
+          })
+        },
+      })
+      return found
+    }
+
+    /** Whether this path gets syntax diagnostics at all. */
+    function lintEnabledFor(path) {
+      return LINT_EXTENSIONS.has(extensionOf(path))
+    }
+
+    /**
+     * The lint extension pair for one document: the debounced source and the
+     * marker column. Enforce Script shares `.c`/`.h` with C/C++ and the C++
+     * grammar rejects its `modded class` and `override void` forms, so such a
+     * file is left without diagnostics instead of showing false errors.
+     */
+    function lintExtensions(path, t) {
+      if (!lintEnabledFor(path)) return []
+      const cFamily = C_FAMILY_EXTENSIONS.has(extensionOf(path))
+      const source = (view) => {
+        if (cFamily) {
+          const text = view.state.doc.sliceString(0, view.state.doc.length)
+          if (ENFORCE_MARKER.test(text)) return []
+        }
+        return syntaxDiagnostics(view, t)
+      }
+      return [
+        linter(source, { delay: LINT_DELAY_MS }),
+        lintGutter(),
+        // Lets the theme tighten the line-number gutter only when this editor
+        // actually has the lint column on its left.
+        EditorView.editorAttributes.of({ class: 'bpnd-lint-on' }),
+      ]
+    }
+
     /** Whether the page currently shows the dark DSH theme. */
     function isDarkTheme() {
       try {
@@ -4598,6 +4779,28 @@ window.__ModuleLoader__.load({
         '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'currentColor' },
         '.cm-selectionMatch': { backgroundColor: 'rgba(112,168,255,.18)' },
         '.cm-searchMatch': { backgroundColor: 'rgba(246,190,96,.3)' },
+        '.cm-gutter-lint': { order: '-1', width: '.85em', padding: '0 .1em 0 .35em' },
+        '.cm-gutter-lint .cm-gutterElement': {
+          padding: '0',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'flex-start',
+        },
+        '&.bpnd-lint-on .cm-lineNumbers .cm-gutterElement': { paddingLeft: '.3em' },
+        '.cm-lint-marker': { width: '.36em', height: '.36em' },
+        '.cm-lint-marker-error': {
+          content: '""',
+          backgroundImage: 'none',
+          backgroundColor: '#e5534b',
+          border: 'none',
+          borderRadius: '50%',
+        },
+        '.cm-lintRange-error': {
+          backgroundImage: 'none',
+          textDecoration: 'underline wavy #e5534b',
+          textUnderlineOffset: '2px',
+        },
+        '.cm-tooltip-lint': { color: 'inherit' },
         '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
           backgroundColor: 'rgba(112,168,255,.2)',
           outline: '1px solid rgba(112,168,255,.45)',
@@ -4840,11 +5043,13 @@ window.__ModuleLoader__.load({
       const [findRegex, setFindRegex] = useState(false)
       const [findStats, setFindStats] = useState({ total: 0, index: 0, capped: false })
       const [findRevision, setFindRevision] = useState(0)
+      const [lintCount, setLintCount] = useState(0)
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
       const savedDocRef = useRef(undefined)
       const reconcileTimer = useRef(undefined)
+      const lintCountRef = useRef(0)
       const findInputRef = useRef(null)
       const findOpenRef = useRef(false)
       const findHandlers = useRef({ open: () => {}, toggle: () => {}, step: () => {}, close: () => {} })
@@ -5054,6 +5259,14 @@ window.__ModuleLoader__.load({
         else openFind(false)
       }, [openFind, closeFind])
 
+      /** Status-bar arrows: jump to the next or previous syntax error. */
+      const jumpToDiagnostic = useCallback((direction) => {
+        const view = viewRef.current
+        if (view === null) return
+        const moved = direction < 0 ? previousDiagnostic(view) : nextDiagnostic(view)
+        if (moved) view.focus()
+      }, [])
+
       findHandlers.current = { open: openFind, toggle: toggleFind, step: stepFind, close: closeFind }
 
       useEffect(() => {
@@ -5261,6 +5474,13 @@ window.__ModuleLoader__.load({
             refreshSelection(update.view)
             if (findOpenRef.current) setFindRevision((value) => value + 1)
           }
+          // The linter publishes its diagnostics in a transaction; the count
+          // reaches the status bar without polling the source.
+          const count = diagnosticCount(update.state)
+          if (count !== lintCountRef.current) {
+            lintCountRef.current = count
+            setLintCount(count)
+          }
         })
         const view = new EditorView({
           state: EditorState.create({
@@ -5310,6 +5530,7 @@ window.__ModuleLoader__.load({
                 ...historyKeymap,
               ]),
               languageExtension(pathRef.current),
+              ...lintExtensions(pathRef.current, t),
               themeCompartment.of(themeExtensions()),
               updateListener,
             ],
@@ -5942,6 +6163,30 @@ window.__ModuleLoader__.load({
         saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
         h('div', { className: 'bpnd-status' },
           h('span', { className: 'bpnd-status-path', title: path }, path),
+          lintCount > 0
+            ? h('div', {
+              className: 'bpnd-status-lint',
+              role: 'group',
+              'aria-label': `${t('syntaxErrors')}: ${lintCount}`,
+            },
+              h('span', { className: 'bpnd-status-lint-dot', 'aria-hidden': 'true' }),
+              h('span', { className: 'bpnd-status-lint-count' }, `${t('syntaxErrors')}: ${lintCount}`),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-status-lint-nav',
+                title: t('previousError'),
+                'aria-label': t('previousError'),
+                onClick: () => jumpToDiagnostic(-1),
+              }, h(LintArrowIcon, null)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-status-lint-nav',
+                title: t('nextError'),
+                'aria-label': t('nextError'),
+                onClick: () => jumpToDiagnostic(1),
+              }, h(LintArrowIcon, { down: true })),
+            )
+            : null,
           h('span', { className: 'bpnd-status-meta' }, meta.join(' · ')),
         ),
         conflictDialog,
@@ -6399,6 +6644,12 @@ window.__ModuleLoader__.load({
       .bpnd-inline-error { padding: .1em .9em .3em; color: #e5534b; font-size: .85em; }
       .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; opacity: .7; }
       .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-status-lint { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .3em; height: 1.7em; padding: 0 .35em 0 .45em; border-radius: .35em; color: #e5534b; background: rgba(229,83,75,.1); font-variant-numeric: tabular-nums; opacity: .95; }
+      .bpnd-status-lint-dot { flex: 0 0 auto; width: .45em; height: .45em; border-radius: 50%; background: currentColor; }
+      .bpnd-status-lint-count { white-space: nowrap; }
+      .bpnd-status-lint-nav { display: inline-flex; align-items: center; justify-content: center; width: 1.35em; height: 1.35em; padding: 0; border: 0; border-radius: .2em; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+      .bpnd-status-lint-nav:hover { background: rgba(229,83,75,.18); }
+      .bpnd-status-lint-nav:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
       .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
       .bpnd-error-stack { flex: 1 1 auto; min-height: 0; margin: 0; padding: 1em; overflow: auto; white-space: pre-wrap; font-size: .82em; user-select: text; }

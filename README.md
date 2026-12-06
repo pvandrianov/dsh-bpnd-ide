@@ -12,6 +12,7 @@ An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and 
 - **Icon themes** — Color, Pastel, Contrast A, Contrast B, Contrast C. Each adapts to the light or dark DSH theme and changes only the look, never the sizes.
 - **Two zooms** — one for the whole panel and one for the file list; 70–200%, saved between sessions.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
+- **Syntax diagnostics** — syntax errors are underlined as you type, with gutter markers and an error count in the status bar, for JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++. Enforce Script, SQF, SCSS/Less, JSONC and Markdown are excluded because their grammar produces false positives.
 - **Tabs and split areas** — up to three vertical and three horizontal splits; every area has its own tabs.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
 - **Previews** — Markdown, sandboxed HTML, and images with zoom.
@@ -32,6 +33,7 @@ The built client is already included, so no build is needed. After an update, re
 ## Limitations
 
 - Files over 1 MiB and binary files open read-only.
+- Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
 - Open tabs and the split layout are not restored after a page reload.
 - Tabs cannot be dragged between areas yet.
 - Links from chat open the default viewer, not this panel.
