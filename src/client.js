@@ -17,7 +17,7 @@ import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLi
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
@@ -286,6 +286,18 @@ window.__ModuleLoader__.load({
         splitDown: 'Split down',
         closeGroup: 'Close area',
         closeGroupDirty: 'Save or close the dirty tabs in this area first',
+        findPlaceholder: 'Find',
+        replacePlaceholder: 'Replace',
+        matchCase: 'Match case',
+        wholeWord: 'Match whole word',
+        useRegex: 'Use regular expression',
+        previousMatch: 'Previous match',
+        nextMatch: 'Next match',
+        toggleReplace: 'Toggle replace',
+        replaceOne: 'Replace',
+        replaceAll: 'Replace all',
+        closeFind: 'Close find',
+        noResults: 'No results',
         newFolder: 'New folder',
         newFile: 'New file',
         cancel: 'Cancel',
@@ -392,6 +404,18 @@ window.__ModuleLoader__.load({
         splitDown: 'Разделить вниз',
         closeGroup: 'Закрыть область',
         closeGroupDirty: 'Сначала сохраните или закройте изменённые вкладки этой области',
+        findPlaceholder: 'Найти',
+        replacePlaceholder: 'Заменить',
+        matchCase: 'Учитывать регистр',
+        wholeWord: 'Слово целиком',
+        useRegex: 'Регулярное выражение',
+        previousMatch: 'Предыдущее совпадение',
+        nextMatch: 'Следующее совпадение',
+        toggleReplace: 'Показать замену',
+        replaceOne: 'Заменить',
+        replaceAll: 'Заменить все',
+        closeFind: 'Закрыть поиск',
+        noResults: 'Нет результатов',
         newFolder: 'Новая папка',
         newFile: 'Новый файл',
         cancel: 'Отмена',
@@ -1111,6 +1135,101 @@ window.__ModuleLoader__.load({
         h('line', {
           x1: 2.2, y1: 8, x2: 13.8, y2: 8, stroke: 'currentColor',
           strokeWidth: 1.3, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Magnifier for the document toolbar's find button. */
+    function SearchIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.2em', height: '1.2em' },
+      },
+        h('circle', {
+          cx: 6.6, cy: 6.6, r: 4.2, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+        }),
+        h('line', {
+          x1: 9.8, y1: 9.8, x2: 13.6, y2: 13.6, stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Disclosure chevron for the replace row. */
+    function FindChevronIcon({ open = false }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.2em', height: '1.2em' },
+      },
+        h('path', {
+          d: open ? 'M4 6.2 8 10.2l4-4' : 'M6.2 4 10.2 8l-4 4',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Large previous/next arrow for the find widget. */
+    function FindArrowIcon({ down = false }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.35em', height: '1.35em' },
+      },
+        h('path', {
+          d: down ? 'M8 3v9.5M4.2 8.7 8 12.5l3.8-3.8' : 'M8 13V3.5M4.2 7.3 8 3.5l3.8 3.8',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Large close X for the find widget. */
+    function FindCloseIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.35em', height: '1.35em' },
+      },
+        h('path', {
+          d: 'M4 4l8 8M12 4l-8 8', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.8, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Replace the current match. */
+    function ReplaceIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.3em', height: '1.3em' },
+      },
+        h('rect', {
+          x: 2, y: 3.4, width: 5.6, height: 9.2, rx: 1.2,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('path', {
+          d: 'M8.8 8h4.4M11.2 6.1 13.3 8l-2.1 1.9', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Replace every match. */
+    function ReplaceAllIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.3em', height: '1.3em' },
+      },
+        h('rect', {
+          x: 1.6, y: 2.6, width: 5.2, height: 5.2, rx: 1.1,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
+        }),
+        h('rect', {
+          x: 3.8, y: 7.4, width: 5.2, height: 5.2, rx: 1.1,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
+        }),
+        h('path', {
+          d: 'M9.4 8h3.8M11.4 6.1 13.4 8l-2 1.9', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
     }
@@ -3338,6 +3457,8 @@ window.__ModuleLoader__.load({
 
     /** Editor cap, matching the Host's 1 MiB editable-file limit. */
     const EDIT_LIMIT = 1024 * 1024
+    /** Cap the find widget's match count so a pathological query cannot stall. */
+    const FIND_MATCH_LIMIT = 10000
 
     /** Reduce CRLF and lone CR to LF, the buffer's internal form. */
     function normalizeNewlines(text) {
@@ -3819,11 +3940,24 @@ window.__ModuleLoader__.load({
       const [mode, setMode] = useState(kind === 'markdown' ? 'preview' : 'source')
       const effectiveMode = canPreview ? mode : 'source'
       const [previewText, setPreviewText] = useState('')
+      const [findOpen, setFindOpen] = useState(false)
+      const [findReplaceOpen, setFindReplaceOpen] = useState(false)
+      const [findQuery, setFindQuery] = useState('')
+      const [findReplaceText, setFindReplaceText] = useState('')
+      const [findCase, setFindCase] = useState(false)
+      const [findWhole, setFindWhole] = useState(false)
+      const [findRegex, setFindRegex] = useState(false)
+      const [findStats, setFindStats] = useState({ total: 0, index: 0, capped: false })
+      const [findRevision, setFindRevision] = useState(0)
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
       const savedDocRef = useRef(undefined)
       const reconcileTimer = useRef(undefined)
+      const findInputRef = useRef(null)
+      const findOpenRef = useRef(false)
+      const findHandlers = useRef({ open: () => {}, toggle: () => {}, step: () => {}, close: () => {} })
+      const findStateRef = useRef({ query: '', replace: '', caseSensitive: false, wholeWord: false, regexp: false })
       const saveRef = useRef(null)
       const hashRef = useRef('')
       const textRef = useRef('')
@@ -3838,6 +3972,14 @@ window.__ModuleLoader__.load({
       pathRef.current = path
       zoomRef.current = zoom
       dirtyListener.current = onDirtyChange
+      findOpenRef.current = findOpen
+      findStateRef.current = {
+        query: findQuery,
+        replace: findReplaceText,
+        caseSensitive: findCase,
+        wholeWord: findWhole,
+        regexp: findRegex,
+      }
 
       const previewHtml = useMemo(() => (
         kind === 'markdown' && effectiveMode === 'preview' ? renderMarkdown(previewText) : ''
@@ -3881,6 +4023,211 @@ window.__ModuleLoader__.load({
           dirtyListener.current?.(docId, false)
         }
       }, [docId])
+
+      const makeFindQuery = useCallback(() => {
+        const current = findStateRef.current
+        return new SearchQuery({
+          search: current.query,
+          caseSensitive: current.caseSensitive,
+          wholeWord: current.wholeWord,
+          regexp: current.regexp,
+          replace: current.replace,
+        })
+      }, [])
+
+      const selectFindMatch = useCallback((match) => {
+        const view = viewRef.current
+        if (view === null) return
+        view.dispatch({
+          selection: { anchor: match.from, head: match.to },
+          effects: EditorView.scrollIntoView(match.from, { y: 'nearest' }),
+          userEvent: 'select.search',
+        })
+      }, [])
+
+      const nextFindMatch = useCallback((query) => {
+        const view = viewRef.current
+        if (view === null) return undefined
+        const from = view.state.selection.main.to
+        const next = query.getCursor(view.state, from).next()
+        if (!next.done) return next.value
+        const first = query.getCursor(view.state).next()
+        return first.done ? undefined : first.value
+      }, [])
+
+      const prevFindMatch = useCallback((query) => {
+        const view = viewRef.current
+        if (view === null) return undefined
+        const from = view.state.selection.main.from
+        let last
+        for (let cursor = query.getCursor(view.state, 0, from);;) {
+          const next = cursor.next()
+          if (next.done) break
+          last = next.value
+        }
+        if (last !== undefined) return last
+        for (let cursor = query.getCursor(view.state);;) {
+          const next = cursor.next()
+          if (next.done) break
+          last = next.value
+        }
+        return last
+      }, [])
+
+      const applyFind = useCallback((selectFirst) => {
+        const view = viewRef.current
+        if (view === null) return
+        openSearchPanel(view)
+        const query = makeFindQuery()
+        view.dispatch({ effects: setSearchQuery.of(query) })
+        if (selectFirst && query.valid && query.search !== '') {
+          const selection = view.state.selection.main
+          let keep = false
+          if (!selection.empty) {
+            for (let cursor = query.getCursor(view.state, selection.from, selection.to);;) {
+              const next = cursor.next()
+              if (next.done) break
+              if (next.value.from === selection.from && next.value.to === selection.to) {
+                keep = true
+                break
+              }
+            }
+          }
+          if (!keep) {
+            const match = nextFindMatch(query)
+            if (match !== undefined) selectFindMatch(match)
+          }
+        }
+        setFindRevision((value) => value + 1)
+      }, [makeFindQuery, nextFindMatch, selectFindMatch])
+
+      const stepFind = useCallback((direction) => {
+        const view = viewRef.current
+        if (view === null) return
+        const query = makeFindQuery()
+        if (!query.valid || query.search === '') return
+        openSearchPanel(view)
+        view.dispatch({ effects: setSearchQuery.of(query) })
+        const match = direction > 0 ? nextFindMatch(query) : prevFindMatch(query)
+        if (match !== undefined) selectFindMatch(match)
+        setFindRevision((value) => value + 1)
+      }, [makeFindQuery, nextFindMatch, prevFindMatch, selectFindMatch])
+
+      const runReplace = useCallback((all) => {
+        const view = viewRef.current
+        if (view === null) return
+        const query = makeFindQuery()
+        if (!query.valid || query.search === '') return
+        openSearchPanel(view)
+        view.dispatch({ effects: setSearchQuery.of(query) })
+        if (all) replaceAll(view)
+        else replaceNext(view)
+        setFindRevision((value) => value + 1)
+      }, [makeFindQuery])
+
+      const openFind = useCallback((withReplace) => {
+        const view = viewRef.current
+        setFindOpen(true)
+        if (withReplace) setFindReplaceOpen(true)
+        if (view !== null) {
+          const selection = view.state.selection.main
+          if (!selection.empty) {
+            const text = view.state.sliceDoc(selection.from, selection.to)
+            if (text !== '' && text.length <= 200 && !text.includes('\n')) setFindQuery(text)
+          }
+        }
+        requestAnimationFrame(() => {
+          const input = findInputRef.current
+          if (input !== null) {
+            input.focus()
+            input.select()
+          }
+        })
+      }, [])
+
+      const closeFind = useCallback(() => {
+        setFindOpen(false)
+        setFindStats({ total: 0, index: 0, capped: false })
+        const view = viewRef.current
+        if (view !== null) {
+          closeSearchPanel(view)
+          view.focus()
+        }
+      }, [])
+
+      /** Ctrl/Cmd+F and the toolbar magnifier: open when hidden, hide when open. */
+      const toggleFind = useCallback(() => {
+        if (findOpenRef.current) closeFind()
+        else openFind(false)
+      }, [openFind, closeFind])
+
+      findHandlers.current = { open: openFind, toggle: toggleFind, step: stepFind, close: closeFind }
+
+      useEffect(() => {
+        const view = viewRef.current
+        if (!findOpen) {
+          if (view !== null) closeSearchPanel(view)
+          setFindStats({ total: 0, index: 0, capped: false })
+          return undefined
+        }
+        if (view === null) return undefined
+        applyFind(true)
+        return undefined
+      }, [findOpen, findQuery, findCase, findWhole, findRegex, applyFind])
+
+      useEffect(() => {
+        if (!findOpen) return undefined
+        const view = viewRef.current
+        if (view === null || findQuery === '') {
+          setFindStats({ total: 0, index: 0, capped: false })
+          return undefined
+        }
+        const timer = setTimeout(() => {
+          const currentView = viewRef.current
+          if (currentView === null) return
+          const query = makeFindQuery()
+          if (!query.valid) {
+            setFindStats({ total: 0, index: 0, capped: false })
+            return
+          }
+          let total = 0
+          let capped = false
+          const matches = []
+          for (let cursor = query.getCursor(currentView.state);;) {
+            const next = cursor.next()
+            if (next.done) break
+            total += 1
+            if (matches.length < FIND_MATCH_LIMIT) matches.push(next.value)
+            else {
+              capped = true
+              break
+            }
+          }
+          const selection = currentView.state.selection.main
+          let index = 0
+          for (let position = 0; position < matches.length; position += 1) {
+            if (matches[position].from === selection.from && matches[position].to === selection.to) {
+              index = position + 1
+              break
+            }
+          }
+          setFindStats({ total, index, capped })
+        }, 120)
+        return () => clearTimeout(timer)
+      }, [findOpen, findQuery, findCase, findWhole, findRegex, findRevision, makeFindQuery])
+
+      useEffect(() => {
+        if (!findOpen) return undefined
+        const frame = requestAnimationFrame(() => {
+          const input = findInputRef.current
+          if (input !== null) {
+            input.focus()
+            input.select()
+          }
+        })
+        return () => cancelAnimationFrame(frame)
+      }, [findOpen])
+
 
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
@@ -4019,6 +4366,7 @@ window.__ModuleLoader__.load({
             const line = update.state.doc.lineAt(head)
             setCursor({ line: line.number, column: head - line.from + 1 })
             refreshSelection(update.view)
+            if (findOpenRef.current) setFindRevision((value) => value + 1)
           }
         })
         const view = new EditorView({
@@ -4045,12 +4393,27 @@ window.__ModuleLoader__.load({
                   return false
                 },
               }),
+              search({
+                top: true,
+                createPanel: () => {
+                  // The visible find UI is React; this panel only makes the
+                  // search state "open" so CodeMirror paints the match marks.
+                  const dom = document.createElement('div')
+                  dom.className = 'bpnd-find-panel'
+                  dom.style.display = 'none'
+                  return { dom }
+                },
+              }),
               keymap.of([
+                { key: 'Mod-f', preventDefault: true, run: () => { findHandlers.current.toggle(); return true } },
+                { key: 'Mod-h', preventDefault: true, run: () => { findHandlers.current.open(true); return true } },
+                { key: 'F3', preventDefault: true, run: () => { findHandlers.current.step(1); return true } },
+                { key: 'Shift-F3', preventDefault: true, run: () => { findHandlers.current.step(-1); return true } },
+                { key: 'Escape', run: () => { if (!findOpenRef.current) return false; findHandlers.current.close(); return true } },
                 { key: 'Mod-s', preventDefault: true, run: () => { void saveRef.current?.(); return true } },
                 indentWithTab,
                 ...closeBracketsKeymap,
                 ...defaultKeymap,
-                ...searchKeymap,
                 ...historyKeymap,
               ]),
               languageExtension(pathRef.current),
@@ -4395,6 +4758,138 @@ window.__ModuleLoader__.load({
       if (saving) meta.push(t('saving'))
       if (bytes !== undefined) meta.push(formatBytes(bytes))
 
+      const findInvalid = findRegex && findQuery !== '' && !makeFindQuery().valid
+      const findCountText = findQuery === ''
+        ? ''
+        : findStats.total === 0
+          ? t('noResults')
+          : `${findStats.index} / ${findStats.total}${findStats.capped ? '+' : ''}`
+      const findView = findOpen
+        ? h('div', { className: 'bpnd-find', role: 'search' },
+          h('div', { className: 'bpnd-find-row' },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn bpnd-find-gutter',
+              title: t('toggleReplace'),
+              'aria-label': t('toggleReplace'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => setFindReplaceOpen((value) => !value),
+            }, h(FindChevronIcon, { open: findReplaceOpen })),
+            h('input', {
+              ref: findInputRef,
+              className: 'bpnd-find-input',
+              type: 'text',
+              value: findQuery,
+              placeholder: t('findPlaceholder'),
+              'aria-label': t('findPlaceholder'),
+              onChange: (event) => setFindQuery(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  stepFind(event.shiftKey ? -1 : 1)
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  closeFind()
+                } else if (event.key === 'F3') {
+                  event.preventDefault()
+                  stepFind(event.shiftKey ? -1 : 1)
+                } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+                  event.preventDefault()
+                  closeFind()
+                }
+              },
+            }),
+            h('span', { className: 'bpnd-find-count', 'aria-live': 'polite' }, findCountText),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn' + (findCase ? ' is-active' : ''),
+              title: t('matchCase'),
+              'aria-label': t('matchCase'),
+              'aria-pressed': findCase,
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => setFindCase((value) => !value),
+            }, 'Aa'),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn' + (findWhole ? ' is-active' : ''),
+              title: t('wholeWord'),
+              'aria-label': t('wholeWord'),
+              'aria-pressed': findWhole,
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => setFindWhole((value) => !value),
+            }, 'ab'),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn' + (findRegex ? ' is-active' : '') + (findInvalid ? ' is-invalid' : ''),
+              title: t('useRegex'),
+              'aria-label': t('useRegex'),
+              'aria-pressed': findRegex,
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => setFindRegex((value) => !value),
+            }, '.*'),
+            h('button', {
+              type: 'button', className: 'bpnd-find-btn',
+              title: t('previousMatch'), 'aria-label': t('previousMatch'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => stepFind(-1),
+            }, h(FindArrowIcon, null)),
+            h('button', {
+              type: 'button', className: 'bpnd-find-btn',
+              title: t('nextMatch'), 'aria-label': t('nextMatch'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => stepFind(1),
+            }, h(FindArrowIcon, { down: true })),
+            h('button', {
+              type: 'button', className: 'bpnd-find-btn',
+              title: t('closeFind'), 'aria-label': t('closeFind'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: closeFind,
+            }, h(FindCloseIcon, null)),
+          ),
+          findReplaceOpen ? h('div', { className: 'bpnd-find-row' },
+            h('span', { className: 'bpnd-find-gutter' }),
+            h('input', {
+              className: 'bpnd-find-input',
+              type: 'text',
+              value: findReplaceText,
+              placeholder: t('replacePlaceholder'),
+              'aria-label': t('replacePlaceholder'),
+              onChange: (event) => setFindReplaceText(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  runReplace(false)
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  closeFind()
+                } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+                  event.preventDefault()
+                  closeFind()
+                }
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn',
+              disabled: findQuery === '' || findInvalid,
+              title: t('replaceOne'),
+              'aria-label': t('replaceOne'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => runReplace(false),
+            }, h(ReplaceIcon, null)),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-find-btn',
+              disabled: findQuery === '' || findInvalid,
+              title: t('replaceAll'),
+              'aria-label': t('replaceAll'),
+              onMouseDown: (event) => event.preventDefault(),
+              onClick: () => runReplace(true),
+            }, h(ReplaceAllIcon, null)),
+          ) : null,
+        )
+        : null
+
       const conflictDialog = conflict
         ? h('div', {
           className: 'bpnd-dialog-backdrop',
@@ -4454,18 +4949,30 @@ window.__ModuleLoader__.load({
         )
 
       return h('div', { className: 'bpnd-editor-body' },
-        canPreview ? h('div', { className: 'bpnd-doc-toolbar' },
-          h('button', {
-            type: 'button',
-            className: 'bpnd-view-btn' + (effectiveMode === 'preview' ? ' is-active' : ''),
-            onClick: switchToPreview,
-          }, kind === 'html' ? t('browser') : t('preview')),
-          h('button', {
-            type: 'button',
-            className: 'bpnd-view-btn' + (effectiveMode === 'source' ? ' is-active' : ''),
-            onClick: switchToSource,
-          }, t('source')),
-        ) : null,
+        h('div', { className: 'bpnd-doc-toolbar' },
+          h('div', { className: 'bpnd-doc-toolbar-left' },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-tool-btn',
+              title: t('findPlaceholder'),
+              'aria-label': t('findPlaceholder'),
+              disabled: effectiveMode !== 'source',
+              onClick: () => toggleFind(),
+            }, h(SearchIcon, null)),
+          ),
+          canPreview ? h('div', { className: 'bpnd-doc-toolbar-actions' },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-view-btn' + (effectiveMode === 'preview' ? ' is-active' : ''),
+              onClick: switchToPreview,
+            }, kind === 'html' ? t('browser') : t('preview')),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-view-btn' + (effectiveMode === 'source' ? ' is-active' : ''),
+              onClick: switchToSource,
+            }, t('source')),
+          ) : null,
+        ),
         externalNotice === null ? null : h('div', {
           className: 'bpnd-external-note' + (externalNotice.kind === 'error' ? ' is-error' : ''),
         },
@@ -4487,6 +4994,7 @@ window.__ModuleLoader__.load({
           ref: cmWrap,
           style: effectiveMode === 'source' ? undefined : { display: 'none' },
         },
+          findView,
           h('div', { className: 'bpnd-cm', ref: container }),
           selectionAction === null ? null : h('button', {
             type: 'button',
@@ -4831,8 +5339,12 @@ window.__ModuleLoader__.load({
 
       /* File area: the editor fills the pane; the paged preview stays for big files. */
       .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
-      .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: .35em; padding: .3em .8em; border-bottom: 1px solid rgba(127,127,127,.14); }
-      .bpnd-view-btn { background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; border-radius: 4px; font: inherit; font-size: .82em; line-height: 1.7; padding: 0 .55em; cursor: pointer; opacity: .7; }
+      .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .35em; padding: .3em .8em; border-bottom: 1px solid rgba(127,127,127,.14); }
+      .bpnd-doc-toolbar-left, .bpnd-doc-toolbar-actions { display: flex; align-items: center; gap: .35em; min-width: 0; }
+      .bpnd-tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid rgba(127,127,127,.25); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 1em; line-height: 1; cursor: pointer; opacity: .75; }
+      .bpnd-tool-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); opacity: 1; }
+      .bpnd-tool-btn:disabled { opacity: .3; cursor: default; }
+      .bpnd-view-btn { background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; border-radius: 4px; font: inherit; font-size: 1em; line-height: 1.7; padding: 0 .55em; cursor: pointer; opacity: .7; }
       .bpnd-view-btn:hover { background: rgba(127,127,127,.14); opacity: 1; }
       .bpnd-view-btn.is-active { background: rgba(112,168,255,.18); border-color: rgba(112,168,255,.45); opacity: 1; }
       .bpnd-preview { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .8em 1.2em; }
@@ -4865,7 +5377,23 @@ window.__ModuleLoader__.load({
       .bpnd-image-tool { background: transparent; border: 0; color: inherit; font: inherit; font-size: .8em; line-height: 1.7; padding: 0 .4em; border-radius: 4px; cursor: pointer; }
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
       .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
-      .bpnd-cm-wrap { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
+      .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #1d2433; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
+      [data-ds-dark-theme] .bpnd-find { background: #141d2f; color: #e6edf7; }
+      .bpnd-find-row { display: flex; align-items: center; gap: .25em; flex-wrap: wrap; }
+      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #1d2433; font: inherit; }
+      [data-ds-dark-theme] .bpnd-find-input { background: #0f1726; color: #e6edf7; }
+      .bpnd-find-count { flex: 0 0 auto; min-width: 4em; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
+      .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; font: inherit; font-size: 1em; cursor: pointer; opacity: .72; }
+      .bpnd-find-gutter { flex: 0 0 auto; width: 1.9em; }
+      .bpnd-find-btn:hover { background: rgba(127,127,127,.18); opacity: 1; }
+      .bpnd-find-btn:disabled { opacity: .35; cursor: default; background: transparent; }
+      .bpnd-find-btn.is-active { background: rgba(112,168,255,.28); border-color: rgba(112,168,255,.5); opacity: 1; }
+      .bpnd-find-btn.is-invalid { color: #e5534b; opacity: 1; }
+      .bpnd-find-panel { display: none !important; }
+      .cm-panels:has(.bpnd-find-panel) { display: none !important; }
+      .cm-searchMatch { background: rgba(255,196,0,.22) !important; }
+      .cm-searchMatch-selected { background: rgba(255,140,0,.42) !important; }
       .bpnd-external-note { flex: 0 0 auto; display: flex; align-items: center; gap: .5em; padding: .3em .8em; font-size: .78em; background: rgba(246,190,96,.12); border-bottom: 1px solid rgba(246,190,96,.35); }
       .bpnd-external-note.is-error { background: rgba(229,83,75,.1); border-bottom-color: rgba(229,83,75,.35); }
       .bpnd-external-text { flex: 1 1 auto; min-width: 0; }
