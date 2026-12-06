@@ -46,8 +46,19 @@ window.__ModuleLoader__.load({
     /** Host command the panel uses as its file-action channel. */
     const CREATE_COMMAND = 'bpnd-ide'
 
-    /** Base font size at 100% zoom; every size below is relative to it. */
-    const BASE_PX = 13
+    /**
+     * Base font size at 100% zoom. Matches the DSH chat text (15 px), so the
+     * panel reads at the same scale as the conversation.
+     */
+    const BASE_PX = 15
+
+    /**
+     * A size that must stay at `px` device pixels at 100% zoom, written in em
+     * for the current base; it still follows the zoom with the rest of the UI.
+     */
+    function pxEm(px) {
+      return `${px / BASE_PX}em`
+    }
 
     /** Dot-files and dot-folders keep their icon slightly muted. */
     const HIDDEN_ICON_OPACITY = 0.4
@@ -1024,7 +1035,7 @@ window.__ModuleLoader__.load({
       const gid = `bpnd-g-${top.slice(1)}`
       return h('svg', {
         viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.77em', height: '1.62em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+        style: { width: pxEm(23), height: pxEm(21), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
       },
         h('defs', null,
           h('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 },
@@ -1051,7 +1062,7 @@ window.__ModuleLoader__.load({
     function FolderIcon({ dim }) {
       return h('svg', {
         viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.62em', height: '1.31em', opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+        style: { width: pxEm(21), height: pxEm(17), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
       },
         h('defs', null,
           h('linearGradient', { id: 'bpnd-g-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
@@ -1074,7 +1085,7 @@ window.__ModuleLoader__.load({
     function Chevron({ open }) {
       return h('svg', {
         viewBox: '0 0 10 8', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '0.77em', height: '0.62em' },
+        style: { width: pxEm(10), height: pxEm(8) },
       },
         h('path', {
           d: open ? 'M1 2 L5 6 L9 2' : 'M2.5 1 L6.5 4 L2.5 7',
@@ -5220,7 +5231,7 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: 13px; }
+      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: ${BASE_PX}px; }
       .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-title { font-weight: 600; font-size: .95em; }
       .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
@@ -5316,8 +5327,8 @@ window.__ModuleLoader__.load({
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
       .bpnd-root { opacity: .5; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
-      .bpnd-row { display: flex; align-items: center; gap: .55em; height: 2.15em; padding-right: .6em; cursor: default; user-select: none; outline: none; }
-      .bpnd-row-drag { display: flex; align-items: center; gap: .55em; min-width: 0; flex: 0 1 auto; cursor: pointer; }
+      .bpnd-row { display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .6em; cursor: default; user-select: none; outline: none; }
+      .bpnd-row-drag { display: flex; align-items: center; gap: ${pxEm(7.15)}; min-width: 0; flex: 0 1 auto; cursor: pointer; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
       .bpnd-row.is-drag { opacity: .5; }
@@ -5327,9 +5338,9 @@ window.__ModuleLoader__.load({
       .bpnd-row.is-drop { background: rgba(112,168,255,.16); box-shadow: inset 0 0 0 1px rgba(112,168,255,.55); }
       .bpnd-row.is-drop-copy { background: rgba(124,207,138,.16); box-shadow: inset 0 0 0 1px rgba(124,207,138,.55); }
       .bpnd-row.is-editing { cursor: default; }
-      .bpnd-rename { flex: 1 1 auto; min-width: 0; height: 1.8em; background: rgba(127,127,127,.08); border: 1px solid rgba(112,168,255,.85); border-radius: 4px; color: inherit; font: inherit; padding: 0 .35em; outline: none; }
+      .bpnd-rename { flex: 1 1 auto; min-width: 0; height: ${pxEm(23.4)}; background: rgba(127,127,127,.08); border: 1px solid rgba(112,168,255,.85); border-radius: 4px; color: inherit; font: inherit; padding: 0 .35em; outline: none; }
       .bpnd-rename:disabled { opacity: .6; }
-      .bpnd-chev { width: .85em; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; cursor: pointer; }
+      .bpnd-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; cursor: pointer; }
       body[data-ds-dark-theme] .bpnd-chev { color: rgba(255,255,255,.5); }
       .bpnd-chev.is-empty { visibility: hidden; }
       .bpnd-icon { flex: 0 0 auto; display: block; overflow: visible; }
