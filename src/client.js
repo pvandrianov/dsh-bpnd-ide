@@ -3266,6 +3266,14 @@ window.__ModuleLoader__.load({
         }
       }, [t])
 
+      // A split area without tabs has nothing to show: collapse it as soon as
+      // its last document goes away. The single remaining area is kept.
+      useEffect(() => {
+        if (groups.length <= 1) return
+        const empty = groups.filter((group) => docs.every((doc) => doc.group !== group.id))
+        for (const group of empty) closeGroup(group.id)
+      }, [docs, groups, closeGroup])
+
       const startLayoutResize = useCallback((event, path, index, direction) => {
         event.preventDefault()
         const container = event.currentTarget.parentElement
@@ -6825,6 +6833,21 @@ window.__ModuleLoader__.load({
         onClick: () => {
           const sidebar = pluginContext?.get?.('sidebarRight')
           if (sidebar === undefined) return
+          let active
+          let expanded = false
+          try {
+            active = typeof sidebar.active === 'function' ? sidebar.active() : undefined
+            expanded = typeof sidebar.isExpanded === 'function' && sidebar.isExpanded() === true
+          } catch {
+            active = undefined
+            expanded = false
+          }
+          // Same gesture as the Workbench button: our active tab collapses the
+          // column, any other state opens or focuses it.
+          if (active !== undefined && active.kind === KIND && expanded && typeof sidebar.hide === 'function') {
+            sidebar.hide(active.id)
+            return
+          }
           if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
           else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
         },
