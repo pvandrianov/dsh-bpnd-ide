@@ -1151,6 +1151,9 @@ window.__ModuleLoader__.load({
     /** The client sessions service, captured in `apply`: it carries the workspace cwd. */
     let sessionsService = null
 
+    /** The plugin context, captured in `apply`: the header button resolves the sidebar lazily. */
+    let pluginContext = null
+
     /** Hand a target to the mounted IDE page, or keep it until that page mounts. */
     function deliverLinkTarget(sessionId, target) {
       const listeners = linkTargetListeners.get(sessionId)
@@ -6050,6 +6053,36 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * The Session-header button that opens this page. It registers into the
+     * same utilities seat as the shipped Schedule entry, so the icon appears
+     * beside them as soon as the plugin is installed.
+     */
+    function HeaderAction({ sessionId, t }) {
+      const [hover, setHover] = useState(false)
+      return h('button', {
+        type: 'button',
+        className: 'bpnd-header-btn',
+        title: t('title'),
+        'aria-label': t('title'),
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        onClick: () => {
+          const sidebar = pluginContext?.get?.('sidebarRight')
+          if (sidebar === undefined) return
+          if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
+          else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+        },
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 24, height: 24, padding: 0, margin: 0,
+          border: '1px solid transparent', borderRadius: 6,
+          background: hover ? 'rgba(127,127,127,.16)' : 'transparent',
+          color: 'inherit', cursor: 'pointer',
+        },
+      }, h(BrandIcon, { size: 16 }))
+    }
+
     /** One tab of this type is the IDE page; a file link is a one-shot trampoline. */
     function Panel(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackT
@@ -6320,6 +6353,10 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         // The header prints the workspace path; the sessions service owns the cwd.
         sessionsService = ctx.get('sessions')
+        // The session-header button opens this page; the sidebar service is read
+        // lazily there, so this plugin still registers its tab type early (the
+        // address routing prefers the earlier registration on a tie).
+        pluginContext = ctx
         // Host-backed user settings (zoom, hidden files), with a local mirror.
         // Optional: a composition without the settings service still works.
         ctx.inject(['configForms'], (child) => { initSettings(child) })
@@ -6381,6 +6418,15 @@ window.__ModuleLoader__.load({
             description: () => ctx.locale.bind(NS)('guideDescription'),
           }],
         }), 'bpnd-ide: tab type')
+
+        // The Session-header button: the same seat the shipped Schedule entry
+        // uses, so it appears automatically and sits beside the other actions.
+        ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+          name: 'conversation.session.header.utilities',
+          id: ID,
+          order: 5,
+          locale: NS,
+        }, HeaderAction)), 'bpnd-ide: header action')
 
         ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
