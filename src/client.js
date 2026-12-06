@@ -18,7 +18,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
-import { linter, lintGutter, diagnosticCount, nextDiagnostic, previousDiagnostic } from '@codemirror/lint'
+import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
@@ -368,6 +368,10 @@ window.__ModuleLoader__.load({
         syntaxErrors: 'Errors',
         syntaxErrorMissing: 'Syntax error — a token may be missing after this point',
         syntaxErrorUnclosed: 'This construct is probably not closed',
+        problems: 'Errors',
+        showProblems: 'Show error list',
+        hideProblems: 'Hide error list',
+        resizeProblems: 'Resize the error list (double-click to reset)',
         previousError: 'Previous error',
         nextError: 'Next error',
         newFolder: 'New folder',
@@ -421,6 +425,7 @@ window.__ModuleLoader__.load({
         addToChat: 'Add to Chat',
         externalChanged: 'The file changed on disk. Reloading discards unsaved changes.',
         externalDeleted: 'The file was deleted on disk. The buffer is kept.',
+        savedElsewhere: 'The file was saved in another area. Reloading discards your changes.',
         unsavedReferenceTitle: 'Unsaved changes',
         unsavedReferenceBody: 'The reference points to the saved file on disk. Save it before adding the link?',
         saveAndAdd: 'Save and add',
@@ -508,6 +513,10 @@ window.__ModuleLoader__.load({
         syntaxErrors: 'Ошибок',
         syntaxErrorMissing: 'Синтаксическая ошибка — возможно, после этого места пропущен символ',
         syntaxErrorUnclosed: 'Похоже, эта конструкция не закрыта',
+        problems: 'Ошибки',
+        showProblems: 'Показать список ошибок',
+        hideProblems: 'Скрыть список ошибок',
+        resizeProblems: 'Изменить высоту списка ошибок (двойной клик — сброс)',
         previousError: 'Предыдущая ошибка',
         nextError: 'Следующая ошибка',
         newFolder: 'Новая папка',
@@ -561,6 +570,7 @@ window.__ModuleLoader__.load({
         addToChat: 'Добавить в чат',
         externalChanged: 'Файл изменён на диске. Перезагрузка отменит несохранённые изменения.',
         externalDeleted: 'Файл удалён на диске. Буфер сохранён.',
+        savedElsewhere: 'Файл сохранён в другой области. Перезагрузка отменит ваши изменения.',
         unsavedReferenceTitle: 'Файл изменён',
         unsavedReferenceBody: 'Ссылка указывает на сохранённую на диске версию. Сохранить файл перед добавлением?',
         saveAndAdd: 'Сохранить и добавить',
@@ -1649,6 +1659,20 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** List glyph for the status-bar button that toggles the error panel. */
+    function LintListIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M3 4.2h10M3 8h10M3 11.8h10',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+          strokeLinecap: 'round',
+        }),
+      )
+    }
+
     /** Large close X for the find widget. */
     function FindCloseIcon() {
       return h('svg', {
@@ -2608,6 +2632,22 @@ window.__ModuleLoader__.load({
       groupActiveRef.current = groupActive
       const groupSeq = useRef(0)
       const docSeq = useRef(0)
+      // Dirty buffers are cached while a document remounts because the layout
+      // tree changed (a split turns the leaf into a branch).
+      const docCacheRef = useRef(new Map())
+      useEffect(() => {
+        const ids = new Set(docs.map((doc) => doc.id))
+        for (const id of docCacheRef.current.keys()) {
+          if (!ids.has(id)) docCacheRef.current.delete(id)
+        }
+      }, [docs])
+      // A successful save refreshes the other open copies of the same path.
+      const [savePulse, setSavePulse] = useState(null)
+      const savePulseSeq = useRef(0)
+      const notifySaved = useCallback((payload) => {
+        savePulseSeq.current += 1
+        setSavePulse({ ...payload, seq: savePulseSeq.current })
+      }, [])
       const [layout, setLayout] = useState(() => ({ type: 'leaf', groupId: 'g0' }))
       const layoutRef = useRef(layout)
       layoutRef.current = layout
@@ -3810,6 +3850,9 @@ window.__ModuleLoader__.load({
                     onDirtyChange: setDocDirty,
                     registerSaver,
                     insertQuotes,
+                    docCache: docCacheRef,
+                    savePulse,
+                    onSaved: notifySaved,
                   }))),
               ),
             )
@@ -4612,12 +4655,82 @@ window.__ModuleLoader__.load({
       return { from: start, to: point }
     }
 
+    /** Extensions whose CSS braces are checked separately from the parser. */
+    const CSS_EXTENSIONS = new Set(['css'])
+    const STYLE_BLOCK_EXTENSIONS = new Set(['html', 'htm', 'svg', 'php', 'phtml'])
+
+    /** The whole `.css` document, or every `<style>` body of an HTML-like one. */
+    function cssRegionsOf(doc, extension) {
+      if (!CSS_EXTENSIONS.has(extension) && !STYLE_BLOCK_EXTENSIONS.has(extension)) return []
+      const text = doc.toString()
+      if (CSS_EXTENSIONS.has(extension)) return [{ from: 0, to: text.length }]
+      const lower = text.toLowerCase()
+      const regions = []
+      let index = 0
+      for (;;) {
+        const open = lower.indexOf('<style', index)
+        if (open < 0) break
+        const after = lower[open + 6]
+        if (after !== '>' && after !== ' ' && after !== '\n' && after !== '\r' && after !== '\t') {
+          index = open + 6
+          continue
+        }
+        const openEnd = lower.indexOf('>', open)
+        if (openEnd < 0) break
+        const start = openEnd + 1
+        const close = lower.indexOf('</style>', start)
+        const end = close < 0 ? text.length : close
+        regions.push({ from: start, to: end })
+        if (close < 0) break
+        index = close + 8
+      }
+      return regions
+    }
+
+    /**
+     * The parser reports one recovery point for several missing closing braces
+     * and may skip the outer ones. A plain balance scan over the CSS region
+     * finds every unclosed `{`, while comments and strings are skipped.
+     */
+    function unclosedCssBraces(doc, extension) {
+      const positions = []
+      for (const region of cssRegionsOf(doc, extension)) {
+        const text = doc.sliceString(region.from, region.to)
+        const stack = []
+        let index = 0
+        while (index < text.length) {
+          const char = text[index]
+          if (char === '/' && text[index + 1] === '*') {
+            const end = text.indexOf('*/', index + 2)
+            if (end < 0) break
+            index = end + 2
+            continue
+          }
+          if (char === '"' || char === "'") {
+            const quote = char
+            index += 1
+            while (index < text.length) {
+              if (text[index] === '\\') { index += 2; continue }
+              if (text[index] === quote) { index += 1; break }
+              index += 1
+            }
+            continue
+          }
+          if (char === '{') stack.push(region.from + index)
+          else if (char === '}' && stack.length > 0) stack.pop()
+          index += 1
+        }
+        positions.push(...stack)
+      }
+      return positions
+    }
+
     /**
      * Syntax diagnostics of the active document, read from the Lezer tree that
      * already backs highlighting. A zero-length or whitespace-only error node is
      * a missing token; it is shown at the end of the preceding token.
      */
-    function syntaxDiagnostics(view, t) {
+    function syntaxDiagnostics(view, t, path) {
       const state = view.state
       const length = state.doc.length
       if (length === 0 || length > LINT_MAX_CHARS) return []
@@ -4663,6 +4776,21 @@ window.__ModuleLoader__.load({
           })
         },
       })
+      // The tree reports one recovery point even when two blocks lost their
+      // closing brace; the CSS balance scan recovers the outer one as well.
+      for (const from of unclosedCssBraces(state.doc, extensionOf(path))) {
+        if (found.length >= LINT_MAX_DIAGNOSTICS) break
+        const key = `${from}:${from + 1}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        found.push({
+          from,
+          to: from + 1,
+          severity: 'error',
+          message: t('syntaxErrorUnclosed'),
+        })
+      }
+      found.sort((left, right) => left.from - right.from || left.to - right.to)
       return found
     }
 
@@ -4685,7 +4813,7 @@ window.__ModuleLoader__.load({
           const text = view.state.doc.sliceString(0, view.state.doc.length)
           if (ENFORCE_MARKER.test(text)) return []
         }
-        return syntaxDiagnostics(view, t)
+        return syntaxDiagnostics(view, t, path)
       }
       return [
         linter(source, { delay: LINT_DELAY_MS }),
@@ -4694,6 +4822,39 @@ window.__ModuleLoader__.load({
         // actually has the lint column on its left.
         EditorView.editorAttributes.of({ class: 'bpnd-lint-on' }),
       ]
+    }
+
+    /**
+     * One line of code around a diagnostic. Very long lines are capped for the
+     * list; the panel scrolls horizontally when a row is wider than it.
+     */
+    function lintSnippet(state, from) {
+      const line = state.doc.lineAt(from)
+      let snippet = line.text
+      if (snippet.length > 500) {
+        const column = from - line.from
+        const start = Math.max(0, Math.min(column - 100, snippet.length - 500))
+        snippet = `${start > 0 ? '…' : ''}${snippet.slice(start, start + 500)}${start + 500 < line.text.length ? '…' : ''}`
+      }
+      snippet = snippet.trim()
+      return snippet === '' ? '…' : snippet
+    }
+
+    /** The problem-list rows of the current lint state, in document order. */
+    function lintItemsOf(state) {
+      const items = []
+      forEachDiagnostic(state, (diagnostic, from, to) => {
+        const line = state.doc.lineAt(from)
+        items.push({
+          from,
+          to,
+          line: line.number,
+          column: from - line.from + 1,
+          message: diagnostic.message,
+          code: lintSnippet(state, from),
+        })
+      })
+      return items
     }
 
     /** Whether the page currently shows the dark DSH theme. */
@@ -4752,6 +4913,7 @@ window.__ModuleLoader__.load({
 
     /** CodeMirror theme matching the panel: transparent, inherits color and zoom. */
     function editorTheme(dark) {
+      const errorInk = dark ? '#ff7b72' : '#d1242f'
       return EditorView.theme({
         '&': { height: '100%', backgroundColor: 'transparent', color: 'inherit', fontSize: 'inherit' },
         '&.cm-focused': { outline: 'none' },
@@ -4791,13 +4953,13 @@ window.__ModuleLoader__.load({
         '.cm-lint-marker-error': {
           content: '""',
           backgroundImage: 'none',
-          backgroundColor: '#e5534b',
+          backgroundColor: errorInk,
           border: 'none',
           borderRadius: '50%',
         },
         '.cm-lintRange-error': {
           backgroundImage: 'none',
-          textDecoration: 'underline wavy #e5534b',
+          textDecoration: `underline wavy ${errorInk}`,
           textUnderlineOffset: '2px',
         },
         '.cm-tooltip-lint': { color: 'inherit' },
@@ -5014,7 +5176,7 @@ window.__ModuleLoader__.load({
       return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes, docCache, savePulse, onSaved }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -5043,13 +5205,21 @@ window.__ModuleLoader__.load({
       const [findRegex, setFindRegex] = useState(false)
       const [findStats, setFindStats] = useState({ total: 0, index: 0, capped: false })
       const [findRevision, setFindRevision] = useState(0)
-      const [lintCount, setLintCount] = useState(0)
+      const [lintItems, setLintItems] = useState([])
+      const [lintPanelOpen, setLintPanelOpen] = useState(false)
+      const [lintActive, setLintActive] = useState(-1)
+      const [problemsHeight, setProblemsHeight] = useState(null)
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
       const savedDocRef = useRef(undefined)
+      const restoreRef = useRef(undefined)
+      const pulseSeqRef = useRef(savePulse?.seq ?? 0)
       const reconcileTimer = useRef(undefined)
-      const lintCountRef = useRef(0)
+      const lintSignatureRef = useRef('')
+      const lintActiveRef = useRef(-1)
+      const problemsRef = useRef(null)
+      const problemsPanelRef = useRef(null)
       const findInputRef = useRef(null)
       const findOpenRef = useRef(false)
       const findHandlers = useRef({ open: () => {}, toggle: () => {}, step: () => {}, close: () => {} })
@@ -5065,10 +5235,18 @@ window.__ModuleLoader__.load({
       const pathRef = useRef(path)
       const zoomRef = useRef(zoom)
       const contentZoomRef = useRef(contentZoom)
+      const encodingRef = useRef(encoding)
+      const eolRef = useRef(eol)
+      const bytesRef = useRef(bytes)
+      const externalNoticeRef = useRef(externalNotice)
       const dirtyListener = useRef(onDirtyChange)
       pathRef.current = path
       zoomRef.current = zoom
       contentZoomRef.current = contentZoom
+      encodingRef.current = encoding
+      eolRef.current = eol
+      bytesRef.current = bytes
+      externalNoticeRef.current = externalNotice
       dirtyListener.current = onDirtyChange
       findOpenRef.current = findOpen
       findStateRef.current = {
@@ -5110,6 +5288,7 @@ window.__ModuleLoader__.load({
 
       /** Adopt `doc` as the saved baseline and clear any pending check. */
       const markClean = useCallback((doc) => {
+        docCache?.current?.delete(docId)
         savedDocRef.current = doc
         if (reconcileTimer.current !== undefined) {
           clearTimeout(reconcileTimer.current)
@@ -5120,7 +5299,7 @@ window.__ModuleLoader__.load({
           setDirty(false)
           dirtyListener.current?.(docId, false)
         }
-      }, [docId])
+      }, [docId, docCache])
 
       const makeFindQuery = useCallback(() => {
         const current = findStateRef.current
@@ -5259,13 +5438,108 @@ window.__ModuleLoader__.load({
         else openFind(false)
       }, [openFind, closeFind])
 
-      /** Status-bar arrows: jump to the next or previous syntax error. */
-      const jumpToDiagnostic = useCallback((direction) => {
+      /** Show one problem in the editor and keep its list row in view. */
+      const revealProblem = useCallback((index, focusEditor = true) => {
         const view = viewRef.current
-        if (view === null) return
-        const moved = direction < 0 ? previousDiagnostic(view) : nextDiagnostic(view)
-        if (moved) view.focus()
+        const item = lintItems[index]
+        if (view === null || item === undefined) return
+        lintActiveRef.current = index
+        setLintActive(index)
+        view.dispatch({
+          selection: { anchor: item.from, head: item.to },
+          effects: EditorView.scrollIntoView(item.from, { y: 'center' }),
+        })
+        if (focusEditor) view.focus()
+        requestAnimationFrame(() => {
+          const list = problemsRef.current
+          if (list === null) return
+          const row = list.children[index]
+          if (row !== undefined) row.scrollIntoView({ block: 'nearest' })
+        })
+      }, [lintItems])
+
+      /** Step through the problem list with the widget and list arrows. */
+      const jumpProblem = useCallback((direction, focusEditor = true) => {
+        if (lintItems.length === 0) return
+        const current = lintActiveRef.current
+        const next = current < 0 || current >= lintItems.length
+          ? (direction > 0 ? 0 : lintItems.length - 1)
+          : (current + direction + lintItems.length) % lintItems.length
+        revealProblem(next, focusEditor)
+      }, [lintItems, revealProblem])
+
+      const onProblemsKeyDown = useCallback((event) => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          jumpProblem(1, false)
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          jumpProblem(-1, false)
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          revealProblem(Math.max(0, lintActiveRef.current), true)
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          setLintPanelOpen(false)
+          viewRef.current?.focus()
+        }
+      }, [jumpProblem, revealProblem])
+
+      /** Drag the top edge of the problems panel to change its height. */
+      const startProblemsResize = useCallback((event) => {
+        if (event.button !== 0) return
+        const panel = problemsPanelRef.current
+        if (panel === null) return
+        event.preventDefault()
+        const handle = event.currentTarget
+        const startY = event.clientY
+        const startHeight = panel.getBoundingClientRect().height
+        const parentHeight = panel.parentElement?.clientHeight ?? startHeight
+        const maxHeight = Math.max(96, parentHeight - 48)
+        setProblemsHeight(startHeight)
+        document.body.style.userSelect = 'none'
+        try { handle.setPointerCapture(event.pointerId) } catch {}
+        const move = (moveEvent) => {
+          const next = startHeight + (startY - moveEvent.clientY)
+          setProblemsHeight(Math.min(maxHeight, Math.max(72, next)))
+        }
+        const finish = () => {
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', finish)
+          window.removeEventListener('pointercancel', finish)
+          try { handle.releasePointerCapture(event.pointerId) } catch {}
+          document.body.style.userSelect = ''
+        }
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', finish)
+        window.addEventListener('pointercancel', finish)
       }, [])
+
+      // Keep the highlighted row valid while the list changes.
+      useEffect(() => {
+        if (lintItems.length === 0) {
+          if (lintPanelOpen) setLintPanelOpen(false)
+          return
+        }
+        if (lintActiveRef.current >= lintItems.length) {
+          const index = lintItems.length - 1
+          lintActiveRef.current = index
+          setLintActive(index)
+        }
+      }, [lintItems, lintPanelOpen])
+
+      // Opening the panel hands the keyboard to the list: arrows browse errors.
+      useEffect(() => {
+        if (!lintPanelOpen) return undefined
+        const frame = requestAnimationFrame(() => {
+          const list = problemsRef.current
+          if (list === null) return
+          list.focus()
+          const row = list.children[lintActiveRef.current]
+          if (row !== undefined) row.scrollIntoView({ block: 'nearest' })
+        })
+        return () => cancelAnimationFrame(frame)
+      }, [lintPanelOpen])
 
       findHandlers.current = { open: openFind, toggle: toggleFind, step: stepFind, close: closeFind }
 
@@ -5373,10 +5647,35 @@ window.__ModuleLoader__.load({
       readRef.current = readContent
 
       // Read the whole file as bytes. A rename keeps this component mounted, so
-      // the load never depends on the path.
+      // the load never depends on the path. A dirty buffer cached by an unmount
+      // (a split remounts the left group) wins over the disk version.
       useEffect(() => {
         alive.current = true
         loadedRef.current = false
+        const cleanup = () => {
+          alive.current = false
+          if (reconcileTimer.current !== undefined) {
+            clearTimeout(reconcileTimer.current)
+            reconcileTimer.current = undefined
+          }
+        }
+        const cached = docCache?.current?.get(docId)
+        if (cached !== undefined && cached.dirty === true) {
+          textRef.current = cached.text
+          setPreviewText(cached.text)
+          hashRef.current = cached.hash
+          setEncoding(cached.encoding)
+          setEol(cached.eol)
+          setBytes(cached.bytes)
+          dirtyRef.current = true
+          setDirty(true)
+          if (cached.notice !== null && cached.notice !== undefined) setExternalNotice(cached.notice)
+          restoreRef.current = cached
+          loadedRef.current = true
+          setStatus('ready')
+          return cleanup
+        }
+        restoreRef.current = undefined
         setStatus('loading')
         void (async () => {
           const data = await readRef.current()
@@ -5399,13 +5698,7 @@ window.__ModuleLoader__.load({
           loadedRef.current = true
           setStatus('ready')
         })()
-        return () => {
-          alive.current = false
-          if (reconcileTimer.current !== undefined) {
-            clearTimeout(reconcileTimer.current)
-            reconcileTimer.current = undefined
-          }
-        }
+        return cleanup
         // The session is the only input that replaces the buffer; a path change
         // is a rename and must keep the edited text and undo history.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5474,12 +5767,20 @@ window.__ModuleLoader__.load({
             refreshSelection(update.view)
             if (findOpenRef.current) setFindRevision((value) => value + 1)
           }
-          // The linter publishes its diagnostics in a transaction; the count
-          // reaches the status bar without polling the source.
-          const count = diagnosticCount(update.state)
-          if (count !== lintCountRef.current) {
-            lintCountRef.current = count
-            setLintCount(count)
+          // The linter publishes its diagnostics in a transaction; the list
+          // reaches the status bar and the problems panel without polling.
+          const diagnosticsChanged = update.transactions.some(
+            (transaction) => transaction.effects.some((effect) => effect.is(setDiagnosticsEffect)),
+          )
+          if (update.docChanged || diagnosticsChanged) {
+            const items = lintItemsOf(update.state)
+            const signature = items
+              .map((item) => `${item.from}:${item.to}:${item.line}:${item.message}`)
+              .join('|')
+            if (signature !== lintSignatureRef.current) {
+              lintSignatureRef.current = signature
+              setLintItems(items)
+            }
           }
         })
         const view = new EditorView({
@@ -5538,7 +5839,19 @@ window.__ModuleLoader__.load({
           parent: container.current,
         })
         viewRef.current = view
-        savedDocRef.current = view.state.doc
+        const restore = restoreRef.current
+        restoreRef.current = undefined
+        savedDocRef.current = restore?.saved ?? view.state.doc
+        if (restore !== undefined) {
+          dirtyRef.current = true
+          setDirty(true)
+          if (restore.selection !== undefined) view.dispatch({ selection: restore.selection })
+          if (typeof restore.scroll === 'number') {
+            requestAnimationFrame(() => {
+              if (viewRef.current === view) view.scrollDOM.scrollTop = restore.scroll
+            })
+          }
+        }
         if (reconcileTimer.current !== undefined) {
           clearTimeout(reconcileTimer.current)
           reconcileTimer.current = undefined
@@ -5552,10 +5865,64 @@ window.__ModuleLoader__.load({
         return () => {
           observer.disconnect()
           view.scrollDOM.removeEventListener('scroll', onScroll)
+          if (docCache !== undefined) {
+            if (dirtyRef.current && savedDocRef.current !== undefined) {
+              docCache.current.set(docId, {
+                dirty: true,
+                text: view.state.doc.toString(),
+                saved: savedDocRef.current,
+                hash: hashRef.current,
+                encoding: encodingRef.current,
+                eol: eolRef.current,
+                bytes: bytesRef.current,
+                selection: view.state.selection,
+                scroll: view.scrollDOM.scrollTop,
+                notice: externalNoticeRef.current,
+              })
+            } else {
+              docCache.current.delete(docId)
+            }
+          }
           view.destroy()
           viewRef.current = null
         }
       }, [status, refreshSelection, scheduleReconcile, reconcileDirty])
+
+      // Another area saved the same file: refresh clean copies in place; a dirty
+      // copy keeps its buffer and offers an explicit reload.
+      useEffect(() => {
+        if (savePulse === null || savePulse.seq <= pulseSeqRef.current) return
+        if (savePulse.docId === docId || savePulse.path !== pathRef.current) return
+        if (status !== 'ready') return
+        const view = viewRef.current
+        if (view === null) return
+        pulseSeqRef.current = savePulse.seq
+        if (dirtyRef.current) {
+          setExternalNotice({ kind: 'changed', text: t('savedElsewhere') })
+          return
+        }
+        if (typeof savePulse.hash === 'string') hashRef.current = savePulse.hash
+        if (typeof savePulse.encoding === 'string') setEncoding(savePulse.encoding)
+        if (typeof savePulse.eol === 'string') setEol(savePulse.eol)
+        if (typeof savePulse.bytes === 'number') setBytes(savePulse.bytes)
+        if (view.state.doc.toString() !== savePulse.text) {
+          const scrollTop = view.scrollDOM.scrollTop
+          const selection = view.state.selection.main
+          const anchor = Math.min(selection.anchor, savePulse.text.length)
+          const head = Math.min(selection.head, savePulse.text.length)
+          suppressDirty.current = true
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: savePulse.text },
+            selection: { anchor, head },
+          })
+          requestAnimationFrame(() => {
+            if (viewRef.current === view) view.scrollDOM.scrollTop = scrollTop
+          })
+        }
+        setPreviewText(savePulse.text)
+        markClean(view.state.doc)
+        setExternalNotice(null)
+      }, [savePulse, status, docId, t, markClean])
 
       // A `#L` target from the chat: once this document is loaded and visible,
       // put the caret on the line and scroll it into view. A Markdown/HTML file
@@ -5600,6 +5967,7 @@ window.__ModuleLoader__.load({
         const view = viewRef.current
         if (view === null || savingRef.current) return false
         const savedDoc = view.state.doc
+        const savedText = savedDoc.toString()
         savingRef.current = true
         setSaving(true)
         setSaveError('')
@@ -5607,7 +5975,7 @@ window.__ModuleLoader__.load({
           const response = await runFileAction(remote, sessionId, {
             action: 'write',
             path,
-            content: savedDoc.toString(),
+            content: savedText,
             expectedHash: hashRef.current,
             force: force === true,
           })
@@ -5652,12 +6020,21 @@ window.__ModuleLoader__.load({
           setConflict(false)
           setJustSaved(true)
           setExternalNotice(null)
+          onSaved?.({
+            docId,
+            path,
+            text: savedText,
+            hash: typeof data?.hash === 'string' ? data.hash : textFingerprint(savedText),
+            encoding: typeof data?.encoding === 'string' ? data.encoding : encodingRef.current,
+            eol: typeof data?.eol === 'string' ? data.eol : eolRef.current,
+            bytes: typeof data?.bytes === 'number' ? data.bytes : bytesRef.current,
+          })
           return true
         } finally {
           savingRef.current = false
           if (alive.current) setSaving(false)
         }
-      }, [path, remote, sessionId, t, docId])
+      }, [path, remote, sessionId, t, docId, onSaved])
       saveRef.current = save
 
       /** Insert one selection reference as a native composer quote. */
@@ -6085,6 +6462,68 @@ window.__ModuleLoader__.load({
           ),
         )
 
+      const problemRows = lintPanelOpen
+        ? lintItems.map((item, index) => h('div', {
+          key: `${item.from}:${item.to}:${index}`,
+          className: 'bpnd-problem' + (index === lintActive ? ' is-active' : ''),
+          role: 'option',
+          'aria-selected': index === lintActive,
+          onClick: () => revealProblem(index, true),
+        },
+          h('span', { className: 'bpnd-problem-line' }, `Ln ${item.line}:${item.column}`),
+          h('span', { className: 'bpnd-problem-message', title: item.message }, item.message),
+          h('span', { className: 'bpnd-problem-code', title: item.code }, item.code),
+        ))
+        : null
+
+      const problemsStyle = problemsHeight === null
+        ? undefined
+        : { height: `${problemsHeight}px`, maxHeight: 'none' }
+      const problemsListStyle = problemsHeight === null && lintItems.length > 10
+        ? { maxHeight: '19em' }
+        : undefined
+
+      const problemsPanel = lintPanelOpen && lintItems.length > 0
+        ? h('div', {
+          className: 'bpnd-problems',
+          ref: problemsPanelRef,
+          style: problemsStyle,
+          role: 'region',
+          'aria-label': `${t('problems')}: ${lintItems.length}`,
+        },
+          h('div', {
+            className: 'bpnd-problems-resize',
+            role: 'separator',
+            'aria-orientation': 'horizontal',
+            'aria-label': t('resizeProblems'),
+            onPointerDown: startProblemsResize,
+            onDoubleClick: () => setProblemsHeight(null),
+          }),
+          h('div', { className: 'bpnd-problems-head' },
+            h('span', { className: 'bpnd-problems-title' }, `${t('problems')}: ${lintItems.length}`),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-problems-close',
+              title: t('closeTab'),
+              'aria-label': t('closeTab'),
+              onClick: () => {
+                setLintPanelOpen(false)
+                viewRef.current?.focus()
+              },
+            }, h(FindCloseIcon, null)),
+          ),
+          h('div', {
+            className: 'bpnd-problems-list',
+            ref: problemsRef,
+            style: problemsListStyle,
+            role: 'listbox',
+            'aria-label': `${t('problems')}: ${lintItems.length}`,
+            tabIndex: 0,
+            onKeyDown: onProblemsKeyDown,
+          }, problemRows),
+        )
+        : null
+
       return h('div', { className: 'bpnd-editor-body' },
         h('div', { className: 'bpnd-doc-toolbar' },
           h('div', { className: 'bpnd-doc-toolbar-left' },
@@ -6161,29 +6600,38 @@ window.__ModuleLoader__.load({
             }))
           : null,
         saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
+        problemsPanel,
         h('div', { className: 'bpnd-status' },
           h('span', { className: 'bpnd-status-path', title: path }, path),
-          lintCount > 0
+          lintItems.length > 0
             ? h('div', {
               className: 'bpnd-status-lint',
               role: 'group',
-              'aria-label': `${t('syntaxErrors')}: ${lintCount}`,
+              'aria-label': `${t('syntaxErrors')}: ${lintItems.length}`,
             },
               h('span', { className: 'bpnd-status-lint-dot', 'aria-hidden': 'true' }),
-              h('span', { className: 'bpnd-status-lint-count' }, `${t('syntaxErrors')}: ${lintCount}`),
+              h('span', { className: 'bpnd-status-lint-count' }, `${t('syntaxErrors')}: ${lintItems.length}`),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-status-lint-nav' + (lintPanelOpen ? ' is-active' : ''),
+                title: lintPanelOpen ? t('hideProblems') : t('showProblems'),
+                'aria-label': lintPanelOpen ? t('hideProblems') : t('showProblems'),
+                'aria-expanded': lintPanelOpen,
+                onClick: () => setLintPanelOpen((open) => !open),
+              }, h(LintListIcon, null)),
               h('button', {
                 type: 'button',
                 className: 'bpnd-status-lint-nav',
                 title: t('previousError'),
                 'aria-label': t('previousError'),
-                onClick: () => jumpToDiagnostic(-1),
+                onClick: () => jumpProblem(-1),
               }, h(LintArrowIcon, null)),
               h('button', {
                 type: 'button',
                 className: 'bpnd-status-lint-nav',
                 title: t('nextError'),
                 'aria-label': t('nextError'),
-                onClick: () => jumpToDiagnostic(1),
+                onClick: () => jumpProblem(1),
               }, h(LintArrowIcon, { down: true })),
             )
             : null,
@@ -6436,7 +6884,8 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: ${BASE_PX}px; }
+      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; --bpnd-error: #d1242f; color: inherit; font: inherit; font-size: ${BASE_PX}px; }
+      body[data-ds-dark-theme] .bpnd-panel { --bpnd-error: #ff7b72; }
       .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-title { flex: 1 1 auto; min-width: 0; font-weight: 400; font-size: .82em; opacity: .6; line-height: 1.25; overflow-wrap: anywhere; }
       .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
@@ -6642,15 +7091,33 @@ window.__ModuleLoader__.load({
       .bpnd-more:hover:not(:disabled) { background: rgba(127,127,127,.14); }
       .bpnd-more:disabled { cursor: default; opacity: .45; }
       .bpnd-inline-error { padding: .1em .9em .3em; color: #e5534b; font-size: .85em; }
-      .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; opacity: .7; }
-      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-status-lint { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .3em; height: 1.7em; padding: 0 .35em 0 .45em; border-radius: .35em; color: #e5534b; background: rgba(229,83,75,.1); font-variant-numeric: tabular-nums; opacity: .95; }
+      .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; }
+      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+      .bpnd-status-lint { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .3em; height: 1.7em; padding: 0 .35em 0 .45em; border-radius: .35em; color: var(--bpnd-error, #e5534b); background: rgba(229,83,75,.1); font-size: 1.05em; font-variant-numeric: tabular-nums; }
       .bpnd-status-lint-dot { flex: 0 0 auto; width: .45em; height: .45em; border-radius: 50%; background: currentColor; }
       .bpnd-status-lint-count { white-space: nowrap; }
       .bpnd-status-lint-nav { display: inline-flex; align-items: center; justify-content: center; width: 1.35em; height: 1.35em; padding: 0; border: 0; border-radius: .2em; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .bpnd-status-lint-nav:hover { background: rgba(229,83,75,.18); }
       .bpnd-status-lint-nav:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
-      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .bpnd-status-lint-nav.is-active { background: rgba(229,83,75,.24); }
+      .bpnd-problems { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); }
+      .bpnd-problems-resize { flex: 0 0 auto; height: .6em; cursor: row-resize; touch-action: none; }
+      .bpnd-problems-resize::after { content: ''; display: block; width: 2.4em; height: 2px; margin: .2em auto 0; border-radius: 1px; background: rgba(127,127,127,.35); }
+      .bpnd-problems-resize:hover { background: rgba(112,168,255,.18); }
+      .bpnd-problems-resize:hover::after { background: rgba(112,168,255,.8); }
+      .bpnd-problems-head { display: flex; align-items: center; gap: .5em; padding: .25em .9em; font-size: .9em; opacity: .9; border-bottom: 1px solid rgba(127,127,127,.15); }
+      .bpnd-problems-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-problems-close { display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; padding: 0; border: 0; border-radius: .2em; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+      .bpnd-problems-close:hover { background: rgba(127,127,127,.14); }
+      .bpnd-problems-list { flex: 1 1 auto; min-height: 0; overflow: auto; outline: none; }
+      .bpnd-problems-list:focus-visible { outline: 1px solid rgba(112,168,255,.45); outline-offset: -1px; }
+      .bpnd-problem { display: flex; align-items: baseline; gap: .6em; box-sizing: border-box; width: max-content; min-width: 100%; padding: .3em .9em; border-left: 2px solid transparent; cursor: pointer; font-size: 1em; white-space: nowrap; }
+      .bpnd-problem:hover { background: rgba(127,127,127,.08); }
+      .bpnd-problem.is-active { background: rgba(229,83,75,.16); border-left-color: var(--bpnd-error, #e5534b); }
+      .bpnd-problem-line { flex: 0 0 auto; min-width: 5.25em; color: var(--bpnd-error, #e5534b); font-variant-numeric: tabular-nums; }
+      .bpnd-problem-message { flex: 0 0 auto; }
+      .bpnd-problem-code { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: .95em; opacity: .7; }
+      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; opacity: .7; }
       .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
       .bpnd-error-stack { flex: 1 1 auto; min-height: 0; margin: 0; padding: 1em; overflow: auto; white-space: pre-wrap; font-size: .82em; user-select: text; }
       .bpnd-notice.is-error { color: #e5534b; opacity: .95; }
