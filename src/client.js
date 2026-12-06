@@ -258,6 +258,9 @@ window.__ModuleLoader__.load({
         menu: 'Settings',
         showHidden: 'Show hidden files and folders',
         hideHidden: 'Hide hidden files and folders',
+        iconTheme: 'Icon theme',
+        iconThemeColor: 'Color',
+        iconThemePastel: 'Pastel',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
@@ -376,6 +379,9 @@ window.__ModuleLoader__.load({
         menu: 'Настройки',
         showHidden: 'Показывать скрытые файлы и папки',
         hideHidden: 'Скрывать скрытые файлы и папки',
+        iconTheme: 'Тема иконок',
+        iconThemeColor: 'Цветная',
+        iconThemePastel: 'Пастельная',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
@@ -515,8 +521,27 @@ window.__ModuleLoader__.load({
      */
     const SETTINGS_ENTRY = 'bpnd-ide'
     const SETTINGS_KEY = 'bpnd-ide.settings.v1'
-    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false })
-    const SETTINGS_KEYS = ['zoom', 'showHidden']
+    /**
+     * Tree icon themes. Each theme draws its own file, folder and chevron
+     * artwork for the light and the dark DSH scheme; sizes never change.
+     */
+    const ICON_THEME_COLOR = 'color'
+    const ICON_THEME_PASTEL = 'pastel'
+    /**
+     * First name of the flat artwork; kept so a saved value still resolves.
+     * Drop this alias when the real "contrast" theme is added, or give the
+     * new theme another id.
+     */
+    const ICON_THEME_PASTEL_LEGACY = 'contrast'
+    const ICON_THEME_IDS = [ICON_THEME_COLOR, ICON_THEME_PASTEL]
+    const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
+    const SETTINGS_KEYS = ['zoom', 'showHidden', 'iconTheme']
+
+    /** Map any stored theme value onto a known id. */
+    function normalizeIconTheme(value) {
+      if (value === ICON_THEME_PASTEL_LEGACY) return ICON_THEME_PASTEL
+      return ICON_THEME_IDS.includes(value) ? value : ICON_THEME_COLOR
+    }
 
     /** Local mirror, also the migration source for the old zoom key. */
     function readLocalSettings() {
@@ -526,6 +551,9 @@ window.__ModuleLoader__.load({
         if (raw !== null && typeof raw === 'object') {
           if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
+          if (ICON_THEME_IDS.includes(raw.iconTheme) || raw.iconTheme === ICON_THEME_PASTEL_LEGACY) {
+            local.iconTheme = normalizeIconTheme(raw.iconTheme)
+          }
         }
       } catch { /* ignore broken or unavailable storage */ }
       return local
@@ -588,6 +616,9 @@ window.__ModuleLoader__.load({
         if (!('showHidden' in user) && settingsValues.showHidden !== SETTINGS_DEFAULTS.showHidden) {
           ops.push({ op: 'set', path: ['showHidden'], value: settingsValues.showHidden })
         }
+        if (!('iconTheme' in user) && settingsValues.iconTheme !== SETTINGS_DEFAULTS.iconTheme) {
+          ops.push({ op: 'set', path: ['iconTheme'], value: settingsValues.iconTheme })
+        }
         if (ops.length > 0 && snapshot.writable) {
           pendingSettingsWrites += 1
           void settingsForm.mutate(ops).catch((error) => {
@@ -602,7 +633,8 @@ window.__ModuleLoader__.load({
       let changed = false
       const next = { ...settingsValues }
       for (const key of SETTINGS_KEYS) {
-        const value = snapshot.value[key]
+        const raw = snapshot.value[key]
+        const value = key === 'iconTheme' && typeof raw === 'string' ? normalizeIconTheme(raw) : raw
         if (value !== undefined && next[key] !== value) {
           next[key] = value
           changed = true
@@ -1027,9 +1059,9 @@ window.__ModuleLoader__.load({
 
     /**
      * A page icon: A-series proportions (1 : 1.414), padded so the type label
-     * may run past the sheet, gradient by file type.
+     * may run past the sheet, gradient by file type ("Color" theme).
      */
-    function PageIcon({ name, dim }) {
+    function ColorPageIcon({ name, dim }) {
       const { colors, label } = styleFor(name)
       const [top, bottom] = colors
       const gid = `bpnd-g-${top.slice(1)}`
@@ -1058,8 +1090,8 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The folder: a page turned 90 degrees with a tab on top. */
-    function FolderIcon({ dim }) {
+    /** The folder ("Color" theme): a page turned 90 degrees with a tab on top. */
+    function ColorFolderIcon({ dim }) {
       return h('svg', {
         viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
         style: { width: pxEm(21), height: pxEm(17), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
@@ -1081,8 +1113,8 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Disclosure chevron. */
-    function Chevron({ open }) {
+    /** Disclosure chevron ("Color" theme). */
+    function ColorChevron({ open }) {
       return h('svg', {
         viewBox: '0 0 10 8', className: 'bpnd-icon', 'aria-hidden': true,
         style: { width: pxEm(10), height: pxEm(8) },
@@ -1093,6 +1125,86 @@ window.__ModuleLoader__.load({
           strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
+    }
+
+    /**
+     * Pastel page: the same sheet and type label, but a flat fill with a
+     * strong edge instead of a gradient. The edge follows the scheme: dark
+     * on the light one, light on the dark one.
+     */
+    function PastelPageIcon({ name, dim, dark }) {
+      const { colors, label } = styleFor(name)
+      const edge = dark ? 'rgba(255,255,255,.72)' : 'rgba(0,0,0,.62)'
+      return h('svg', {
+        viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: pxEm(23), height: pxEm(21), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('path', {
+          d: 'M4.6 1 H16 L19 4 V20.2 H4.6 Z', fill: colors[0],
+          stroke: edge, strokeWidth: 1.1, strokeLinejoin: 'round',
+        }),
+        h('path', { d: 'M16 1 L19 4 H16 Z', fill: 'rgba(0,0,0,.26)' }),
+        h('path', { d: 'M16 1 L19 4', stroke: edge, strokeWidth: 1.1 }),
+        label === ''
+          ? null
+          : h('text', {
+            x: 11.8, y: 11, textAnchor: 'middle', dominantBaseline: 'central',
+            fontSize: 7.2, fontWeight: 700, fill: '#fff', fontFamily: 'inherit',
+            style: { paintOrder: 'stroke' }, stroke: 'rgba(0,0,0,0.5)', strokeWidth: 2.2,
+            strokeLinejoin: 'round',
+          }, label),
+      )
+    }
+
+    /** The folder ("Pastel" theme): flat fills with a strong edge. */
+    function PastelFolderIcon({ dim, dark }) {
+      const edge = dark ? 'rgba(255,255,255,.72)' : 'rgba(0,0,0,.6)'
+      const back = dark ? '#D99E33' : '#D79A2A'
+      const front = dark ? '#F5C05A' : '#F2B440'
+      return h('svg', {
+        viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: pxEm(21), height: pxEm(17), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('rect', { x: 0.6, y: 3.4, width: 19.8, height: 12.4, rx: 1.8, fill: back, stroke: edge, strokeWidth: 1 }),
+        h('rect', { x: 0.6, y: 0.9, width: 8.8, height: 4.5, rx: 1.2, fill: back, stroke: edge, strokeWidth: 1 }),
+        h('rect', { x: 0.6, y: 5.6, width: 19.8, height: 11, rx: 1.8, fill: front, stroke: edge, strokeWidth: 1 }),
+      )
+    }
+
+    /** Disclosure chevron ("Pastel" theme): a thicker, scheme-tuned stroke. */
+    function PastelChevron({ open, dark }) {
+      return h('svg', {
+        viewBox: '0 0 10 8', className: 'bpnd-icon', 'aria-hidden': true,
+        style: {
+          width: pxEm(10), height: pxEm(8),
+          color: dark ? 'rgba(255,255,255,.8)' : 'rgba(0,0,0,.68)',
+        },
+      },
+        h('path', {
+          d: open ? 'M1 2 L5 6 L9 2' : 'M2.5 1 L6.5 4 L2.5 7',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 2.2,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Tree icons: pick the artwork of the selected theme. */
+    function PageIcon({ name, dim, theme, dark }) {
+      return theme === ICON_THEME_PASTEL
+        ? h(PastelPageIcon, { name, dim, dark })
+        : h(ColorPageIcon, { name, dim })
+    }
+
+    function FolderIcon({ dim, theme, dark }) {
+      return theme === ICON_THEME_PASTEL
+        ? h(PastelFolderIcon, { dim, dark })
+        : h(ColorFolderIcon, { dim })
+    }
+
+    function Chevron({ open, theme, dark }) {
+      return theme === ICON_THEME_PASTEL
+        ? h(PastelChevron, { open, dark })
+        : h(ColorChevron, { open })
     }
 
     /** Floppy-disk save button on a dirty document tab. */
@@ -1246,7 +1358,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One tree row, with an inline rename field while `editing`. */
-    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir }) {
+    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir, theme = ICON_THEME_COLOR, dark = false }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
       // A dot entry is a hidden entry shown only while the setting is on.
@@ -1331,7 +1443,7 @@ window.__ModuleLoader__.load({
           }
         },
       },
-        isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen })) : h('span', { className: 'bpnd-chev is-empty' }),
+        isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen, theme, dark })) : h('span', { className: 'bpnd-chev is-empty' }),
         h('span', {
           className: 'bpnd-row-drag',
           draggable: !editing,
@@ -1341,7 +1453,7 @@ window.__ModuleLoader__.load({
           },
           onDragEnd: () => onDragEndRow?.(),
         },
-          isDir ? h(FolderIcon, { dim: muted }) : h(PageIcon, { name: node.name, dim: muted }),
+          isDir ? h(FolderIcon, { dim: muted, theme, dark }) : h(PageIcon, { name: node.name, dim: muted, theme, dark }),
           editing
             ? h('input', {
               ref: inputRef,
@@ -1374,7 +1486,7 @@ window.__ModuleLoader__.load({
     }
 
     /** A transient inline row for creating one file or folder. */
-    function CreateRow({ kind, depth, defaultName, busy, onCommit, onCancel }) {
+    function CreateRow({ kind, depth, defaultName, busy, onCommit, onCancel, theme = ICON_THEME_COLOR, dark = false }) {
       const inputRef = useRef(null)
       const committing = useRef(false)
 
@@ -1407,7 +1519,7 @@ window.__ModuleLoader__.load({
         role: 'treeitem',
       },
         h('span', { className: 'bpnd-chev is-empty' }),
-        kind === 'folder' ? h(FolderIcon) : h(PageIcon, { name: defaultName }),
+        kind === 'folder' ? h(FolderIcon, { theme, dark }) : h(PageIcon, { name: defaultName, theme, dark }),
         h('input', {
           ref: inputRef,
           className: 'bpnd-rename',
@@ -1437,7 +1549,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -1454,8 +1566,28 @@ window.__ModuleLoader__.load({
       const expandHandled = useRef(0)
       const lastActive = useRef(activePath ?? '')
       const revealHandled = useRef(0)
+      const dark = useDarkTheme()
+      const [themeMenu, setThemeMenu] = useState(false)
+      const themeMenuRef = useRef(null)
 
       useEffect(() => { nodesRef.current = nodes }, [nodes])
+
+      // The icon-theme menu in the toolbar: close on an outside press or Escape.
+      useEffect(() => {
+        if (!themeMenu) return undefined
+        const onDown = (event) => {
+          if (themeMenuRef.current !== null && !themeMenuRef.current.contains(event.target)) setThemeMenu(false)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setThemeMenu(false)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [themeMenu])
 
       useEffect(() => () => {
         alive.current = false
@@ -1687,6 +1819,8 @@ window.__ModuleLoader__.load({
             busy: creating.busy,
             onCommit: onCreateCommit,
             onCancel: onCreateCancel,
+            theme: iconTheme,
+            dark,
           }))
         }
         const items = node.entries.filter((entry) => !ALWAYS_HIDDEN.has(entry.name) && (showHidden || !entry.name.startsWith('.')))
@@ -1719,6 +1853,8 @@ window.__ModuleLoader__.load({
             onDragOverDir: (event) => overDir(childPath, event.ctrlKey),
             onDragLeaveDir: () => leaveDir(childPath),
             onDropDir: (event) => dropInto(childPath, event.ctrlKey),
+            theme: iconTheme,
+            dark,
           }))
           if (entry.type === 'directory' && expanded.has(childPath)) walk(childPath, depth + 1)
         }
@@ -1934,6 +2070,34 @@ window.__ModuleLoader__.load({
       },
         h('div', { className: 'bpnd-toolbar' },
           h('span', { className: 'bpnd-root' }, 'workspace'),
+          h('div', { className: 'bpnd-menu-wrap', ref: themeMenuRef },
+            h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn' + (themeMenu ? ' is-open' : ''),
+              title: t('iconTheme'),
+              'aria-label': t('iconTheme'),
+              'aria-haspopup': 'menu',
+              'aria-expanded': themeMenu,
+              onClick: () => setThemeMenu((value) => !value),
+            }, '⋯'),
+            themeMenu ? h('div', { className: 'bpnd-menu bpnd-theme-menu', role: 'menu' },
+              h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
+              ICON_THEME_IDS.map((id) => h('button', {
+                key: id,
+                type: 'button',
+                role: 'menuitemradio',
+                'aria-checked': iconTheme === id,
+                className: 'bpnd-menu-item',
+                onClick: () => {
+                  onIconTheme?.(id)
+                  setThemeMenu(false)
+                },
+              },
+                h('span', { className: 'bpnd-menu-check' }, iconTheme === id ? '✓' : ''),
+                h('span', null, t(id === ICON_THEME_PASTEL ? 'iconThemePastel' : 'iconThemeColor')),
+              )),
+            ) : null,
+          ),
         ),
         h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
         marquee === null ? null : h('div', {
@@ -2059,6 +2223,7 @@ window.__ModuleLoader__.load({
     function IdePanel({ sessionId, remote, t, signal, insertQuotes }) {
       const zoom = useSettingsValue('zoom')
       const showHidden = useSettingsValue('showHidden')
+      const iconTheme = useSettingsValue('iconTheme')
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
@@ -3193,6 +3358,8 @@ window.__ModuleLoader__.load({
               onMove: moveEntry,
               onCopy: copyTo,
               onReferenceDrag: startReferenceDrag,
+              iconTheme,
+              onIconTheme: (id) => settingsSet('iconTheme', id),
             }),
           ),
           h('div', {
@@ -3655,6 +3822,19 @@ window.__ModuleLoader__.load({
       } catch {
         return false
       }
+    }
+
+    /** Track the DSH color scheme: the tree icons redraw when it switches. */
+    function useDarkTheme() {
+      const [dark, setDark] = useState(isDarkTheme)
+      useEffect(() => {
+        const update = () => setDark(isDarkTheme())
+        const observer = new MutationObserver(update)
+        observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class'] })
+        update()
+        return () => observer.disconnect()
+      }, [])
+      return dark
     }
 
     /** Syntax palette for the light theme. */
@@ -5247,6 +5427,9 @@ window.__ModuleLoader__.load({
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
+      .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; opacity: .55; }
+      .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; opacity: .85; }
+      .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
       .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; }
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
       .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); }
