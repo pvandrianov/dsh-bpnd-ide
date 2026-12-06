@@ -2427,12 +2427,14 @@ window.__ModuleLoader__.load({
       const [pasteBusy, setPasteBusy] = useState(null)
       const [pasteDialog, setPasteDialog] = useState(null)
       const [closeDialog, setCloseDialog] = useState(null)
+      const [referenceDialog, setReferenceDialog] = useState(null)
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
       const [expandRequest, setExpandRequest] = useState(null)
       const [revealRequest, setRevealRequest] = useState(null)
       const [dropHint, setDropHint] = useState(false)
       const chatDrag = useRef(null)
+      const tabDragBlocked = useRef(false)
       const insertChatRef = useRef(insertQuotes)
       insertChatRef.current = insertQuotes
 
@@ -2473,6 +2475,59 @@ window.__ModuleLoader__.load({
       const startReferenceDrag = useCallback((items) => {
         chatDrag.current = items
       }, [])
+
+      /** Insert one drop as native composer quotes and report the result. */
+      const insertReferences = useCallback((items) => {
+        const insert = insertChatRef.current
+        const quotes = items.map(quoteOf)
+        const result = typeof insert === 'function' ? insert(sessionId, quotes) : false
+        Promise.resolve(result).then((ok) => {
+          setCopyNotice(ok === true
+            ? { text: t('addedToChat'), error: false }
+            : { text: t('chatUnavailable'), error: true })
+        }).catch(() => {
+          setCopyNotice({ text: t('chatUnavailable'), error: true })
+        })
+      }, [sessionId, t])
+
+      /** Save the dirty tab behind a dragged reference, then insert it. */
+      const saveReferenceAndAdd = useCallback(async () => {
+        const dialog = referenceDialog
+        if (dialog === null || dialog.busy) return
+        setReferenceDialog({ ...dialog, busy: true })
+        const item = dialog.items.find((entry) => {
+          if (entry.docId === undefined) return false
+          const doc = docsRef.current.find((candidate) => candidate.id === entry.docId)
+          return doc !== undefined && doc.dirty === true
+        })
+        const saver = item?.docId === undefined ? undefined : savers.current.get(item.docId)
+        if (typeof saver !== 'function') {
+          setReferenceDialog(null)
+          insertReferences(dialog.items)
+          return
+        }
+        let saved = false
+        try {
+          saved = await saver()
+        } catch {
+          saved = false
+        }
+        if (!saved) {
+          setReferenceDialog(null)
+          return
+        }
+        setReferenceDialog(null)
+        insertReferences(dialog.items)
+      }, [referenceDialog, insertReferences])
+
+      useEffect(() => {
+        if (referenceDialog === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape' && !referenceDialog.busy) setReferenceDialog(null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [referenceDialog])
 
       // Dragging tree rows outside the panel drops chat references. The capture
       // listeners run before the composer, so the drop is ours, not a native
@@ -2520,16 +2575,23 @@ window.__ModuleLoader__.load({
           event.preventDefault()
           event.stopPropagation()
           finish()
-          const quotes = items.map(quoteOf)
-          const insert = insertChatRef.current
-          const result = typeof insert === 'function' ? insert(sessionId, quotes) : false
-          Promise.resolve(result).then((ok) => {
-            setCopyNotice(ok === true
-              ? { text: t('addedToChat'), error: false }
-              : { text: t('chatUnavailable'), error: true })
-          }).catch(() => {
-            setCopyNotice({ text: t('chatUnavailable'), error: true })
+          // A tab with unsaved edits must not silently point at the disk
+          // version: ask before inserting the reference.
+          const dirty = items.find((item) => {
+            if (item.docId === undefined) return false
+            const doc = docsRef.current.find((entry) => entry.id === item.docId)
+            return doc !== undefined && doc.dirty === true
           })
+          if (dirty !== undefined) {
+            setReferenceDialog({
+              items,
+              label: nameOf(dirty.path),
+              title: dirty.path,
+              busy: false,
+            })
+            return
+          }
+          insertReferences(items)
         }
         window.addEventListener('dragover', onDragOver, true)
         window.addEventListener('drop', onDrop, true)
@@ -2539,7 +2601,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('drop', onDrop, true)
           window.removeEventListener('dragend', finish, true)
         }
-      }, [sessionId, t])
+      }, [sessionId, t, insertReferences])
 
       // The header menu: close on an outside press or Escape.
       useEffect(() => {
@@ -3306,6 +3368,24 @@ window.__ModuleLoader__.load({
                   role: 'tab',
                   'aria-selected': doc.path === groupActivePath,
                   title: doc.path,
+                  draggable: true,
+                  onMouseDownCapture: (event) => {
+                    // A press on the save or close button must not start a drag.
+                    tabDragBlocked.current = event.target instanceof Element
+                      && event.target.closest('button') !== null
+                  },
+                  onDragStart: (event) => {
+                    if (tabDragBlocked.current) {
+                      event.preventDefault()
+                      return
+                    }
+                    const token = referenceToken(doc.path, false)
+                    if (event.dataTransfer !== null) {
+                      event.dataTransfer.effectAllowed = 'copy'
+                      event.dataTransfer.setData('text/plain', token)
+                    }
+                    startReferenceDrag([{ path: doc.path, kind: 'file', docId: doc.id }])
+                  },
                   onClick: () => {
                     setActiveGroupId(group.id)
                     setGroupActive((current) => ({ ...current, [group.id]: doc.path }))
@@ -3788,6 +3868,36 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: closeDialog.busy,
                 onClick: () => { void closeSave() },
               }, closeDialog.busy ? t('saving') : t('save')),
+            ),
+          ),
+        ),
+        referenceDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !referenceDialog.busy) setReferenceDialog(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('unsavedReferenceTitle')),
+            h('div', { className: 'bpnd-dialog-sub', title: referenceDialog.title }, referenceDialog.label),
+            h('div', { className: 'bpnd-dialog-warning' }, t('unsavedReferenceBody')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: referenceDialog.busy,
+                onClick: () => setReferenceDialog(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: referenceDialog.busy,
+                onClick: () => {
+                  const items = referenceDialog.items
+                  setReferenceDialog(null)
+                  insertReferences(items)
+                },
+              }, t('addWithoutSaving')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: referenceDialog.busy,
+                onClick: () => { void saveReferenceAndAdd() },
+              }, referenceDialog.busy ? t('saving') : t('saveAndAdd')),
             ),
           ),
         ),

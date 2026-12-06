@@ -15,7 +15,7 @@ An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and 
 - **Tabs and split areas** — up to three vertical and three horizontal splits; every area has its own tabs.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
 - **Previews** — Markdown, sandboxed HTML, and images with zoom.
-- **References to chat** — drag a file or folder into the composer, or select code and press **Add to Chat**. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format.
+- **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Dragging a tab with unsaved changes asks to save first. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format.
 
 ## Settings
 
