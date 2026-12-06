@@ -4,29 +4,30 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.19.0** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.29.2** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
 - **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection.
 - **Icon themes** — Color, Pastel, Contrast A, Contrast B, Contrast C. Each adapts to the light or dark DSH theme and changes only the look, never the sizes.
-- **Two zooms** — one for the whole panel and one for the file list; 70–200%, saved between sessions.
+- **Four zooms** — the app, the file list, document content and popup menus; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
-- **Syntax diagnostics** — syntax errors are underlined as you type, with gutter markers, an error count in the status bar and a collapsible, resizable error list that jumps to the selected error, for JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++. Enforce Script, SQF, SCSS/Less, JSONC and Markdown are excluded because their grammar produces false positives.
-- **Tabs and split areas** — up to three vertical and three horizontal splits; every area has its own tabs.
+- **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++; SCSS/Less, JSONC, SQF, Enforce Script and Markdown are excluded because their grammar produces false positives.
+- **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
+- **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
 - **Previews** — Markdown, sandboxed HTML, and images with zoom.
-- **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Dragging a tab with unsaved changes asks to save first. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format.
+- **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Dragging a tab with unsaved changes asks to save first. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format. File links from chat open in BPND IDE when it owns the address.
 
 ## Settings
 
-The panel remembers the panel zoom, tree zoom, hidden files and icon theme in your DSH profile. Defaults: 100% / 100%, hidden files off, Color theme.
+The panel remembers four zooms — app, file list, document content and popup menus — plus hidden files and the icon theme in the DSH profile. Defaults: 100% each, hidden files off, Color theme. The header `⋯` menu opens the app/content/menu zooms and their reset; the `WORKSPACE` row menu holds the tree zoom, hidden files and icon theme.
 
 ## Install
 
 1. Open **Plugins → Add plugin**.
-2. Select the plugin folder (the one with `package.json`).
-3. Open the right sidebar and choose **BPND IDE**.
+2. Select the plugin folder (the one with `package.json`), or paste the public Git address of this repository.
+3. Open the right sidebar and choose **BPND IDE**, or click its button in the session header.
 
 The built client is already included, so no build is needed. After an update, reload the page; if the update adds new settings, restart DSH once.
 
@@ -35,6 +36,6 @@ The built client is already included, so no build is needed. After an update, re
 - Files over 1 MiB and binary files open read-only.
 - Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
 - Open tabs and the split layout are not restored after a page reload.
+- Splitting an area remounts it: text, dirty state and cursor are kept, but undo history is not.
 - Tabs cannot be dragged between areas yet.
-- Links from chat open the default viewer, not this panel.
 - The tree has no search by name yet.
