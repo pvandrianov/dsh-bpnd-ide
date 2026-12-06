@@ -787,6 +787,12 @@ window.__ModuleLoader__.load({
       return path.split('/').at(-1) ?? path
     }
 
+    /** Folder name of an absolute workspace root, either separator. */
+    function workspaceNameOf(path) {
+      const parts = path.split(/[\\/]/u).filter((part) => part !== '')
+      return parts.at(-1) ?? ''
+    }
+
     /** Image formats the panel previews; everything else opens as text. */
     const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg'])
 
@@ -1141,6 +1147,9 @@ window.__ModuleLoader__.load({
      */
     const pendingLinkTargets = new Map()
     const linkTargetListeners = new Map()
+
+    /** The client sessions service, captured in `apply`: it carries the workspace cwd. */
+    let sessionsService = null
 
     /** Hand a target to the mounted IDE page, or keep it until that page mounts. */
     function deliverLinkTarget(sessionId, target) {
@@ -1829,7 +1838,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
+    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -2348,7 +2357,10 @@ window.__ModuleLoader__.load({
         onClickCapture,
       },
         h('div', { className: 'bpnd-toolbar' },
-          h('span', { className: 'bpnd-root' }, 'workspace'),
+          h('span', {
+            className: 'bpnd-root',
+            title: workspacePath === undefined || workspacePath === '' ? undefined : workspacePath,
+          }, workspaceNameOf(workspacePath ?? '') === '' ? 'workspace' : workspaceNameOf(workspacePath)),
           h('div', { className: 'bpnd-menu-wrap', ref: themeMenuRef },
             h('button', {
               type: 'button',
@@ -2568,6 +2580,7 @@ window.__ModuleLoader__.load({
       const [referenceDialog, setReferenceDialog] = useState(null)
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
+      const [workspacePath, setWorkspacePath] = useState('')
       const [expandRequest, setExpandRequest] = useState(null)
       const [revealRequest, setRevealRequest] = useState(null)
       const [dropHint, setDropHint] = useState(false)
@@ -2891,12 +2904,21 @@ window.__ModuleLoader__.load({
 
       /** Split for a link, or ask what to do at the vertical limit. */
       const handleLinkedTarget = useCallback((target) => {
+        const groupId = activeGroupIdRef.current
+        // An area with no documents is simply filled: splitting around a blank
+        // column would leave that blank column next to the opened file.
+        if (docsRef.current.every((doc) => doc.group !== groupId)) {
+          openInGroup(target.path, groupId)
+          gotoSeq.current += 1
+          setGotoRequest({ ...target, seq: gotoSeq.current })
+          return
+        }
         if (countSplits(layoutRef.current).vertical >= 3) {
           setLinkLimit({ target, path: target.path })
           return
         }
         openInNewColumn(target)
-      }, [openInNewColumn])
+      }, [openInGroup, openInNewColumn])
 
       // The page subscribes once and drains links that arrived before it mounted.
       useEffect(() => {
@@ -2904,6 +2926,15 @@ window.__ModuleLoader__.load({
         for (const target of takePendingLinkTargets(sessionId)) handleLinkedTarget(target)
         return unsubscribe
       }, [sessionId, handleLinkedTarget])
+
+      // The header shows the workspace root and the tree label its folder name.
+      // The sessions service carries the Session cwd; `workspaceFiles.stat`
+      // cannot help here because it only reports regular files, not the root.
+      useEffect(() => {
+        const snapshot = sessionsService?.list?.getSnapshot?.()
+        const cwd = snapshot?.byId?.[sessionId]?.cwd
+        setWorkspacePath(typeof cwd === 'string' ? cwd : '')
+      }, [sessionId])
 
       /** Dirty flag for the tab marker and the close confirmation. */
       const setDocDirty = useCallback((docId, dirty) => {
@@ -3774,7 +3805,10 @@ window.__ModuleLoader__.load({
       },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
-          h('span', { className: 'bpnd-title' }, t('title')),
+          h('span', {
+            className: 'bpnd-title',
+            title: workspacePath === '' ? t('title') : workspacePath,
+          }, workspacePath === '' ? t('title') : workspacePath),
           // Plugin settings live here: the app zoom moved into this menu.
           h('div', { className: 'bpnd-menu-wrap', ref: menuRef, style: { marginLeft: 'auto' } },
             h('button', {
@@ -3812,6 +3846,7 @@ window.__ModuleLoader__.load({
             h(Tree, {
               sessionId,
               remote,
+              workspacePath,
               onOpen: open,
               onContextMenu: showTreeMenu,
               t,
@@ -6063,7 +6098,7 @@ window.__ModuleLoader__.load({
     const CSS = `
       .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color: inherit; font: inherit; font-size: ${BASE_PX}px; }
       .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
-      .bpnd-title { font-weight: 600; font-size: .95em; }
+      .bpnd-title { flex: 1 1 auto; min-width: 0; font-weight: 400; font-size: .82em; opacity: .6; line-height: 1.25; overflow-wrap: anywhere; }
       .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
       .bpnd-zbtn, .bpnd-zval { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; font: inherit; font-size: .88em; line-height: 1.4; cursor: pointer; padding: 0 .4em; }
       .bpnd-zbtn { min-width: 1.6em; text-align: center; }
@@ -6165,7 +6200,7 @@ window.__ModuleLoader__.load({
       .bpnd-empty-title { font-size: 1em; font-weight: 600; }
       .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
-      .bpnd-root { opacity: .5; font-size: .8em; text-transform: uppercase; letter-spacing: .05em; }
+      .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-row { display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .6em; cursor: default; user-select: none; outline: none; }
       .bpnd-row-drag { display: flex; align-items: center; gap: ${pxEm(7.15)}; min-width: 0; flex: 0 1 auto; cursor: pointer; }
@@ -6280,9 +6315,11 @@ window.__ModuleLoader__.load({
     return {
       name: ID,
 
-      inject: ['slots', 'locale', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles', 'remote.commands'],
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sessions', 'remote', 'remote.workspaceFiles', 'remote.commands'],
 
       apply(ctx) {
+        // The header prints the workspace path; the sessions service owns the cwd.
+        sessionsService = ctx.get('sessions')
         // Host-backed user settings (zoom, hidden files), with a local mirror.
         // Optional: a composition without the settings service still works.
         ctx.inject(['configForms'], (child) => { initSettings(child) })
