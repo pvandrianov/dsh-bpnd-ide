@@ -5608,6 +5608,11 @@ window.__ModuleLoader__.load({
       .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
       .bpnd-doc-tab:hover { background: rgba(127,127,127,.08); opacity: 1; }
       .bpnd-doc-tab.is-active { background: rgba(127,127,127,.14); opacity: 1; box-shadow: inset 0 -2px 0 rgba(112,168,255,.8); }
+      /* Tabs of a non-focused group fade together with their label, so the
+         focused group's tab is obvious; the editor body keeps full contrast. */
+      .bpnd-group:not(.is-active) .bpnd-doc-tab { opacity: .45; }
+      .bpnd-group:not(.is-active) .bpnd-doc-tab.is-active { opacity: .6; }
+      .bpnd-group:not(.is-active) .bpnd-doc-tab:hover { opacity: .8; }
       .bpnd-doc-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-doc-dirty { flex: 0 0 auto; color: #e5534b; font-size: .9em; line-height: 1; }
       .bpnd-doc-save { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: inherit; opacity: .62; cursor: pointer; font: inherit; line-height: 1; padding: .15em .22em; border-radius: 3px; }
