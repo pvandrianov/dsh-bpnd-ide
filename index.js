@@ -717,7 +717,7 @@ export const Config = schema === undefined ? undefined : schema.object({
   zoom: schema.number().min(0.7).max(2).default(1).volatile(),
   /** Show dotfiles and dot-directories in the workspace tree. */
   showHidden: schema.boolean().default(false).volatile(),
-  /** Icon theme of the workspace tree: `color` or `pastel`. */
+  /** Icon theme of the workspace tree; the client validates the id. */
   iconTheme: schema.string().default('color').volatile(),
   /**
    * Persisted panel workspace state as JSON: open documents, active tab and

@@ -261,6 +261,9 @@ window.__ModuleLoader__.load({
         iconTheme: 'Icon theme',
         iconThemeColor: 'Color',
         iconThemePastel: 'Pastel',
+        iconThemeContrastA: 'Contrast A',
+        iconThemeContrastB: 'Contrast B',
+        iconThemeContrastC: 'Contrast C',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
@@ -382,6 +385,9 @@ window.__ModuleLoader__.load({
         iconTheme: 'Тема иконок',
         iconThemeColor: 'Цветная',
         iconThemePastel: 'Пастельная',
+        iconThemeContrastA: 'Контрастная A',
+        iconThemeContrastB: 'Контрастная B',
+        iconThemeContrastC: 'Контрастная C',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
@@ -527,13 +533,25 @@ window.__ModuleLoader__.load({
      */
     const ICON_THEME_COLOR = 'color'
     const ICON_THEME_PASTEL = 'pastel'
-    /**
-     * First name of the flat artwork; kept so a saved value still resolves.
-     * Drop this alias when the real "contrast" theme is added, or give the
-     * new theme another id.
-     */
+    const ICON_THEME_CONTRAST_A = 'contrast-a'
+    const ICON_THEME_CONTRAST_B = 'contrast-b'
+    const ICON_THEME_CONTRAST_C = 'contrast-c'
+    /** First name of the flat artwork; kept so a saved value still resolves. */
     const ICON_THEME_PASTEL_LEGACY = 'contrast'
-    const ICON_THEME_IDS = [ICON_THEME_COLOR, ICON_THEME_PASTEL]
+    const ICON_THEME_IDS = [ICON_THEME_COLOR, ICON_THEME_PASTEL, ICON_THEME_CONTRAST_A, ICON_THEME_CONTRAST_B, ICON_THEME_CONTRAST_C]
+    const ICON_THEME_LABELS = {
+      [ICON_THEME_COLOR]: 'iconThemeColor',
+      [ICON_THEME_PASTEL]: 'iconThemePastel',
+      [ICON_THEME_CONTRAST_A]: 'iconThemeContrastA',
+      [ICON_THEME_CONTRAST_B]: 'iconThemeContrastB',
+      [ICON_THEME_CONTRAST_C]: 'iconThemeContrastC',
+    }
+    /**
+     * Ink of the contrast themes: a neutral VS Code-like gray per scheme. The
+     * whole panel — tree text, icons and document text — uses it.
+     */
+    const CONTRAST_INK_LIGHT = '#333333'
+    const CONTRAST_INK_DARK = '#cccccc'
     const SETTINGS_DEFAULTS = Object.freeze({ zoom: 1, showHidden: false, iconTheme: ICON_THEME_COLOR })
     const SETTINGS_KEYS = ['zoom', 'showHidden', 'iconTheme']
 
@@ -541,6 +559,11 @@ window.__ModuleLoader__.load({
     function normalizeIconTheme(value) {
       if (value === ICON_THEME_PASTEL_LEGACY) return ICON_THEME_PASTEL
       return ICON_THEME_IDS.includes(value) ? value : ICON_THEME_COLOR
+    }
+
+    /** Whether the id is one of the monochrome outline variants. */
+    function isContrastTheme(value) {
+      return value === ICON_THEME_CONTRAST_A || value === ICON_THEME_CONTRAST_B || value === ICON_THEME_CONTRAST_C
     }
 
     /** Local mirror, also the migration source for the old zoom key. */
@@ -1188,14 +1211,91 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Unique mask ids for the monochrome outline pages. */
+    let contrastMaskSeq = 0
+
+    /**
+     * Monochrome outline page ("Contrast A/B/C"). The frame and the type label
+     * are the same currentColor; the frame is cut under the label by an SVG
+     * mask, so the gap stays transparent on any row background.
+     *
+     * A keeps the label inside the frame, B cuts a background plate, C cuts a
+     * halo around each glyph.
+     */
+    function ContrastPageIcon({ name, dim, variant }) {
+      const { label } = styleFor(name)
+      const idRef = useRef('')
+      if (idRef.current === '') {
+        contrastMaskSeq += 1
+        idRef.current = `bpnd-knock-${contrastMaskSeq}`
+      }
+      const maskId = idRef.current
+      const labelSize = variant === 'a' ? 5.4 : 7.2
+      const knockout = variant === 'b'
+        ? h('rect', { x: 2.9, y: 7.3, width: 18.2, height: 7.4, rx: 1.3, fill: '#000' })
+        : variant === 'c' && label !== ''
+          ? h('text', {
+            x: 11.8, y: 11, textAnchor: 'middle', dominantBaseline: 'central',
+            fontSize: 7.2, fontWeight: 700, fontFamily: 'inherit',
+            fill: '#000', stroke: '#000', strokeWidth: 2.6, strokeLinejoin: 'round',
+          }, label)
+          : null
+      return h('svg', {
+        viewBox: '0 0 23 21', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: pxEm(23), height: pxEm(21), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('defs', null,
+          h('mask', { id: maskId, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 23, height: 21 },
+            h('rect', { x: 0, y: 0, width: 23, height: 21, fill: '#fff' }),
+            knockout,
+          ),
+        ),
+        h('g', { mask: `url(#${maskId})` },
+          h('path', {
+            d: 'M4.6 1 H16 L19 4 V20.2 H4.6 Z', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.8, strokeLinejoin: 'round',
+          }),
+          h('path', {
+            d: 'M16 1 V4 H19', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+          }),
+        ),
+        label === ''
+          ? null
+          : h('text', {
+            x: 11.8, y: 11, textAnchor: 'middle', dominantBaseline: 'central',
+            fontSize: labelSize, fontWeight: 700, fill: 'currentColor', fontFamily: 'inherit',
+          }, label),
+      )
+    }
+
+    /** The folder ("Contrast" themes): one outline with the tab, no fill. */
+    function ContrastFolderIcon({ dim }) {
+      return h('svg', {
+        viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: pxEm(21), height: pxEm(17), opacity: dim ? HIDDEN_ICON_OPACITY : undefined },
+      },
+        h('path', {
+          d: 'M0.9 3.4 V1 H9.5 L10.8 3.4 H20.1 V16 H0.9 Z',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+          strokeLinejoin: 'round', strokeLinecap: 'round',
+        }),
+      )
+    }
+
     /** Tree icons: pick the artwork of the selected theme. */
     function PageIcon({ name, dim, theme, dark }) {
+      if (isContrastTheme(theme)) {
+        const variant = theme === ICON_THEME_CONTRAST_A ? 'a' : (theme === ICON_THEME_CONTRAST_B ? 'b' : 'c')
+        return h(ContrastPageIcon, { name, dim, variant })
+      }
       return theme === ICON_THEME_PASTEL
         ? h(PastelPageIcon, { name, dim, dark })
         : h(ColorPageIcon, { name, dim })
     }
 
     function FolderIcon({ dim, theme, dark }) {
+      if (isContrastTheme(theme)) return h(ContrastFolderIcon, { dim })
       return theme === ICON_THEME_PASTEL
         ? h(PastelFolderIcon, { dim, dark })
         : h(ColorFolderIcon, { dim })
@@ -1443,7 +1543,10 @@ window.__ModuleLoader__.load({
           }
         },
       },
-        isDir ? h('span', { className: 'bpnd-chev' }, h(Chevron, { open: isOpen, theme, dark })) : h('span', { className: 'bpnd-chev is-empty' }),
+        isDir ? h('span', {
+          className: 'bpnd-chev',
+          style: isContrastTheme(theme) ? { color: 'inherit' } : undefined,
+        }, h(Chevron, { open: isOpen, theme, dark })) : h('span', { className: 'bpnd-chev is-empty' }),
         h('span', {
           className: 'bpnd-row-drag',
           draggable: !editing,
@@ -1549,7 +1652,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme }) {
+    function Tree({ sessionId, remote, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, dark }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -1566,7 +1669,6 @@ window.__ModuleLoader__.load({
       const expandHandled = useRef(0)
       const lastActive = useRef(activePath ?? '')
       const revealHandled = useRef(0)
-      const dark = useDarkTheme()
       const [themeMenu, setThemeMenu] = useState(false)
       const themeMenuRef = useRef(null)
 
@@ -2094,11 +2196,13 @@ window.__ModuleLoader__.load({
                 },
               },
                 h('span', { className: 'bpnd-menu-check' }, iconTheme === id ? '✓' : ''),
-                h('span', null, t(id === ICON_THEME_PASTEL ? 'iconThemePastel' : 'iconThemeColor')),
+                h('span', null, t(ICON_THEME_LABELS[id])),
               )),
             ) : null,
           ),
         ),
+        // Contrast themes tint the list — icons and file names — with their
+        // single ink on the dark scheme, so the text matches the artwork.
         h('div', { className: 'bpnd-rows', role: 'tree' }, rows),
         marquee === null ? null : h('div', {
           className: 'bpnd-marquee',
@@ -2224,6 +2328,7 @@ window.__ModuleLoader__.load({
       const zoom = useSettingsValue('zoom')
       const showHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
+      const dark = useDarkTheme()
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
@@ -3288,7 +3393,15 @@ window.__ModuleLoader__.load({
           ? ` is-resizing ${layoutDirection === 'column' ? 'is-rows' : 'is-cols'}`
           : ''
 
-      return h('div', { className: 'bpnd-panel' + resizeClass, 'data-bpnd-ide': 'panel' },
+      return h('div', {
+        className: 'bpnd-panel' + resizeClass,
+        'data-bpnd-ide': 'panel',
+        // Contrast themes give the whole panel one neutral ink per scheme:
+        // tree text, icons and document text all match.
+        style: isContrastTheme(iconTheme)
+          ? { color: dark ? CONTRAST_INK_DARK : CONTRAST_INK_LIGHT }
+          : undefined,
+      },
         h('style', null, CSS),
         h('div', { className: 'bpnd-head' },
           h('span', { className: 'bpnd-title' }, t('title')),
@@ -3360,6 +3473,7 @@ window.__ModuleLoader__.load({
               onReferenceDrag: startReferenceDrag,
               iconTheme,
               onIconTheme: (id) => settingsSet('iconTheme', id),
+              dark,
             }),
           ),
           h('div', {
