@@ -608,7 +608,7 @@ window.__ModuleLoader__.load({
      * Base ink of the panel: a neutral VS Code-like gray per scheme, shared by
      * every icon theme. Tree text, document text and UI icons all use it.
      */
-    const PANEL_INK_LIGHT = '#333333'
+    const PANEL_INK_LIGHT = '#62666b'
     const PANEL_INK_DARK = '#cccccc'
     const SETTINGS_DEFAULTS = Object.freeze({
       zoom: 1,
@@ -1544,36 +1544,36 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Split-editor icon: a rounded frame with two vertical panes. */
+    /** Split-editor icon: a square frame with two vertical panes. */
     function SplitIcon() {
       return h('svg', {
         viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
         style: { width: '1.5em', height: '1.5em' },
       },
         h('rect', {
-          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 2.2,
+          x: 1.8, y: 1.8, width: 12.4, height: 12.4,
           fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
         }),
         h('line', {
           x1: 8, y1: 2.2, x2: 8, y2: 13.8, stroke: 'currentColor',
-          strokeWidth: 1.3, strokeLinecap: 'round',
+          strokeWidth: 1.3, strokeLinecap: 'butt',
         }),
       )
     }
 
-    /** Horizontal split icon: a rounded frame with two stacked panes. */
+    /** Horizontal split icon: a square frame with two stacked panes. */
     function SplitDownIcon() {
       return h('svg', {
         viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
         style: { width: '1.5em', height: '1.5em' },
       },
         h('rect', {
-          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 2.2,
+          x: 1.8, y: 1.8, width: 12.4, height: 12.4,
           fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
         }),
         h('line', {
           x1: 2.2, y1: 8, x2: 13.8, y2: 8, stroke: 'currentColor',
-          strokeWidth: 1.3, strokeLinecap: 'round',
+          strokeWidth: 1.3, strokeLinecap: 'butt',
         }),
       )
     }
@@ -6269,7 +6269,7 @@ window.__ModuleLoader__.load({
       .bpnd-group-tabs { height: 2.2em; min-height: 2.2em; box-sizing: border-box; }
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
       .bpnd-group-actions { margin-left: auto; position: sticky; right: 0; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: rgba(127,127,127,.08); }
-      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 4px; box-sizing: border-box; }
+      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
       .bpnd-group-action:hover:not(:disabled) { opacity: 1; background: rgba(127,127,127,.18); }
       .bpnd-group-action:disabled { opacity: .25; cursor: default; }
       .bpnd-group-bodies { min-width: 0; }
@@ -6359,10 +6359,10 @@ window.__ModuleLoader__.load({
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
       .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
       .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #333333; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
+      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #62666b; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
       [data-ds-dark-theme] .bpnd-find { background: #141d2f; color: #cccccc; }
       .bpnd-find-row { display: flex; align-items: center; gap: .25em; flex-wrap: wrap; }
-      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #333333; font: inherit; }
+      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #62666b; font: inherit; }
       [data-ds-dark-theme] .bpnd-find-input { background: #0f1726; color: #cccccc; }
       .bpnd-find-count { flex: 0 0 auto; min-width: 4em; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
       .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; font: inherit; font-size: 1em; cursor: pointer; opacity: .72; }
@@ -6489,6 +6489,16 @@ window.__ModuleLoader__.load({
           order: 5,
           locale: NS,
         }, HeaderAction)), 'bpnd-ide: header action')
+
+        // A brand-new Session has no breadcrumb header yet: its place above the
+        // composer is the hero options row, so the same button opens the page
+        // there too (otherwise only another plugin's icon would show).
+        ctx.effect(() => ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+          name: 'conversation.hero.options',
+          id: ID,
+          order: 5,
+          locale: NS,
+        }, HeaderAction)), 'bpnd-ide: hero action')
 
         ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
