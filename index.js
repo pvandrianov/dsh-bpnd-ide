@@ -740,6 +740,10 @@ const REFERENCE_SECTION = [
   'The range always belongs to the file in the same token — never to another file or to the workspace.',
   'Read the file (or those lines), then use exactly those characters; do not assume the whole line is the target.',
   '`@"path with spaces"#L12:4-L14:2` quotes a path containing spaces.',
+  'A referenced range is exact file content, not a chat attachment only. When a message contains references and an edit verb, edit the target file on disk.',
+  'Two references in a phrase such as "insert A instead of B", "replace B with A", "copy A to B" or Russian "вставь A вместо B", "замени B на A", "скопируй A в B" mean: A is the new exact text and B is the destination range. Read both ranges, replace B\'s characters with A\'s exact text, preserve the target encoding and line endings, and do not modify the source file unless asked.',
+  'Default to a file edit, not typing into the chat composer or changing the sent message. Only use the chat draft when the user explicitly says "in the chat", "в чат" or "в сообщение".',
+  'If the destination is missing or ambiguous, or a referenced range is only a partial word, ask where exactly to apply the edit instead of guessing.',
 ].join(' ')
 
 /**

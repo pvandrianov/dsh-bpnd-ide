@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.34.0** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.36.2** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
@@ -18,7 +18,7 @@ An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and 
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
 - **Previews** — Markdown, sandboxed HTML, CSV as a table next to its source, images with zoom, and PDF documents rendered page by page.
-- **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Dragging a tab with unsaved changes asks to save first. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format. File links from chat open in BPND IDE when it owns the address. Dragging selected text into the composer copies it: the text stays in the document, its selection is restored, and the tab is not marked as changed.
+- **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Files and folders become reference chips with the file or folder icon; a code selection becomes a file chip labelled `#L10:5–12:3 · main.cpp`. The assistant always receives the exact token, such as `@src/main.cpp#L10:5-L12:3`. Dragging a tab with unsaved changes asks to save first. File links from chat open in BPND IDE when it owns the address. Dragging selected text into the composer copies it: the text stays in the document, its selection is restored, and the tab is not marked as changed. A command that uses such references as source and destination (for example “insert A instead of B”) edits the destination file on disk by default; say “in the chat” to target the composer instead. Clicking a reference opens or activates the file, expands its folders in the workspace tree and selects it; repeated clicks reuse the open tab instead of creating another split.
 
 ## Settings
 

@@ -109,6 +109,18 @@ window.__ModuleLoader__.load({
     const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
 
     /**
+     * Whether a workspace path is filtered out of the tree: `'filtered'` means
+     * the hidden-files toggle would show it, `'never'` means it is always
+     * hidden. `null` means the row can be revealed as usual.
+     */
+    function hiddenPathKind(path, showHidden) {
+      const parts = path.split(/[\\/]/u).filter((part) => part !== '')
+      if (parts.some((part) => ALWAYS_HIDDEN.has(part))) return 'never'
+      if (!showHidden && parts.some((part) => part.startsWith('.'))) return 'filtered'
+      return null
+    }
+
+    /**
      * Icon palette: "ext topColor bottomColor" per line, grouped by family.
      * Keeping it as text keeps the table readable next to the code.
      */
@@ -301,6 +313,7 @@ window.__ModuleLoader__.load({
         menu: 'Settings',
         showHidden: 'Show hidden files and folders',
         hideHidden: 'Hide hidden files and folders',
+        hiddenReveal: 'Show hidden and select',
         iconTheme: 'Icon theme',
         iconThemeColor: 'Color',
         iconThemePastel: 'Pastel',
@@ -452,6 +465,7 @@ window.__ModuleLoader__.load({
         menu: 'Настройки',
         showHidden: 'Показывать скрытые файлы и папки',
         hideHidden: 'Скрывать скрытые файлы и папки',
+        hiddenReveal: 'Показать скрытые и выделить',
         iconTheme: 'Тема значков',
         iconThemeColor: 'Цветная',
         iconThemePastel: 'Пастельная',
@@ -1005,20 +1019,40 @@ window.__ModuleLoader__.load({
     /** Per-session composer actions, captured by the dock bridge below. */
     const composerActions = new Map()
 
+    /** Per-session composer input state, used for whitespace around inserted references. */
+    const composerStates = new Map()
+
+    /**
+     * Map a detect-coordinate composer offset (each chip is one U+FFFC) to
+     * the clipboard-text coordinate used by InputState.draft.
+     */
+    function composerClipboardOffset(state, detect) {
+      let shift = 0
+      for (const occurrence of state.occurrences) {
+        const start = occurrence.offset - shift
+        if (detect <= start) break
+        shift += occurrence.length - 1
+      }
+      return detect + shift
+    }
+
     /** One chat reference token for a workspace path. */
     function referenceToken(path, isFolder) {
       const target = isFolder ? `${path}/` : path
       return /[\s"]/u.test(target) ? `@"${target}"` : `@${target}`
     }
 
-    /** One native quote carrying a reference token and a readable label. */
-    function quoteOf(item) {
+    /** One structured composer reference for a workspace file or folder. */
+    function referenceOf(item) {
       const folder = item.kind === 'folder'
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
       return {
-        text: token,
-        summary: { label: folder ? `${name}/` : name, title: item.path },
+        source: 'reference',
+        ref: token,
+        label: folder ? `${name}/` : name,
+        appearance: folder ? 'folder' : 'file',
+        clipboardText: token,
       }
     }
 
@@ -1067,13 +1101,17 @@ window.__ModuleLoader__.load({
       const target = /[\s"]/u.test(path) ? `@"${path}"` : `@${path}`
       return {
         token: `${target}#${rangeToken}`,
-        label: `${nameOf(path)} · ${rangeLabel}`,
+        ref: target,
+        // The chip opens the file from `ref`; the model and the draft carry the
+        // full range from `clipboardText`.
+        label: `#L${rangeLabel} · ${nameOf(path)}`,
         path,
       }
     }
 
     /** Capture the per-session composer actions for the panel's drop bridge. */
-    function ComposerBridge({ sessionId, inputActions }) {
+    function ComposerBridge({ sessionId, inputActions, useInput }) {
+      const state = typeof useInput === 'function' ? useInput((value) => value) : undefined
       useEffect(() => {
         if (sessionId === undefined || inputActions === undefined) return undefined
         composerActions.set(sessionId, inputActions)
@@ -1081,6 +1119,14 @@ window.__ModuleLoader__.load({
           if (composerActions.get(sessionId) === inputActions) composerActions.delete(sessionId)
         }
       }, [sessionId, inputActions])
+      useEffect(() => {
+        if (sessionId === undefined) return undefined
+        if (state === undefined) composerStates.delete(sessionId)
+        else composerStates.set(sessionId, state)
+        return () => {
+          if (composerStates.get(sessionId) === state) composerStates.delete(sessionId)
+        }
+      }, [sessionId, state])
       return null
     }
 
@@ -1091,6 +1137,11 @@ window.__ModuleLoader__.load({
       .bpnd-draft-ref-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-draft-ref-remove { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; border: 0; border-radius: 50%; background: transparent; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: 0; }
       .bpnd-draft-ref-remove:hover, .bpnd-draft-ref-remove:focus-visible { opacity: 1; background: rgba(229,83,75,.22); outline: none; }
+    `
+
+    /** Inline reference chips need breathing room; the core rule has none. */
+    const COMPOSER_CHIP_CSS = `
+      [data-composer-chip] { margin-inline: .18em; padding-inline: .18em; }
     `
 
     /** Reference chips of the current draft, each with its own remove button. */
@@ -1250,6 +1301,36 @@ window.__ModuleLoader__.load({
       } else if (query !== null) {
         line = Number(query[1])
         path = path.slice(0, query.index)
+      }
+      if (path === '') return null
+      return { path, line, column }
+    }
+
+    /**
+     * Split a composer reference token (`@path#L12:4-L14:8`, with optional
+     * quotes around a path containing spaces) into a link target.
+     */
+    function referenceTargetOf(token) {
+      if (typeof token !== 'string' || !token.startsWith('@')) return null
+      let rest = token.slice(1)
+      let path
+      let fragment = ''
+      if (rest.startsWith('"')) {
+        const close = rest.indexOf('"', 1)
+        if (close < 0) return null
+        path = rest.slice(1, close)
+        fragment = rest.slice(close + 1)
+      } else {
+        const hash = rest.indexOf('#')
+        path = hash < 0 ? rest : rest.slice(0, hash)
+        fragment = hash < 0 ? '' : rest.slice(hash)
+      }
+      let line = 1
+      let column = 1
+      const match = /^#L(\d+)(?::(\d+))?/.exec(fragment)
+      if (match !== null) {
+        line = Number(match[1])
+        column = Number(match[2] ?? 1)
       }
       if (path === '') return null
       return { path, line, column }
@@ -2574,12 +2655,19 @@ window.__ModuleLoader__.load({
           if (previous !== '') onSelectionChange([], '')
           return
         }
+        // An explicit reveal selects the file itself, even before its row is
+        // rendered; the nearest visible folder must not replace that selection.
+        if (revealRequest !== null && revealRequest !== undefined && revealRequest.path === current) {
+          onSelectionChange([current], current)
+          if (findRow(current) !== undefined) scrollPathIntoView(current)
+          return
+        }
         const target = visibleTarget(current)
         if (target !== undefined) {
           onSelectionChange([target], target)
           scrollPathIntoView(target)
         }
-      }, [activePath, onSelectionChange, scrollPathIntoView, visibleTarget])
+      }, [activePath, findRow, onSelectionChange, revealRequest, scrollPathIntoView, visibleTarget])
 
       // Double-clicking a document tab expands the whole folder chain, loads it
       // and reveals the file row (or its nearest visible folder if it is hidden).
@@ -2592,6 +2680,10 @@ window.__ModuleLoader__.load({
         const folders = []
         for (let index = 1; index < parts.length; index += 1) folders.push(parts.slice(0, index).join('/'))
         let cancelled = false
+        // Select immediately; the row is rendered once the load finishes, so
+        // waiting for `findRow` before touching selection leaves the folder
+        // selected for as long as the listing takes.
+        onSelectionChange([path], path)
         const selectFile = (attempt) => {
           if (cancelled || !alive.current) return
           if (findRow(path) !== undefined) {
@@ -2599,7 +2691,7 @@ window.__ModuleLoader__.load({
             scrollPathIntoView(path)
             return
           }
-          if (attempt >= 24) {
+          if (attempt >= 60) {
             const parent = visibleTarget(path)
             if (parent !== undefined) {
               onSelectionChange([parent], parent)
@@ -2607,7 +2699,7 @@ window.__ModuleLoader__.load({
             }
             return
           }
-          setTimeout(() => selectFile(attempt + 1), 50)
+          setTimeout(() => selectFile(attempt + 1), attempt < 20 ? 50 : 100)
         }
         setExpanded((prev) => {
           const next = new Set(prev)
@@ -2830,7 +2922,7 @@ window.__ModuleLoader__.load({
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
      */
-    function IdePanel({ sessionId, remote, t, signal, insertQuotes }) {
+    function IdePanel({ sessionId, remote, t, signal, insertChatRefs }) {
       const zoom = useSettingsValue('zoom')
       const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
@@ -2902,13 +2994,14 @@ window.__ModuleLoader__.load({
       const [workspacePath, setWorkspacePath] = useState('')
       const [expandRequest, setExpandRequest] = useState(null)
       const [revealRequest, setRevealRequest] = useState(null)
+      const [hiddenReveal, setHiddenReveal] = useState(null)
       const [dropHint, setDropHint] = useState(false)
       const [gotoRequest, setGotoRequest] = useState(null)
       const gotoSeq = useRef(0)
       const chatDrag = useRef(null)
       const tabDragBlocked = useRef(false)
-      const insertChatRef = useRef(insertQuotes)
-      insertChatRef.current = insertQuotes
+      const insertChatRef = useRef(insertChatRefs)
+      insertChatRef.current = insertChatRefs
 
       const setZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.zoom) : next
@@ -2964,11 +3057,11 @@ window.__ModuleLoader__.load({
         chatDrag.current = items
       }, [])
 
-      /** Insert one drop as native composer quotes and report the result. */
+      /** Insert one drop as native composer reference chips and report the result. */
       const insertReferences = useCallback((items) => {
         const insert = insertChatRef.current
-        const quotes = items.map(quoteOf)
-        const result = typeof insert === 'function' ? insert(sessionId, quotes) : false
+        const references = items.map(referenceOf)
+        const result = typeof insert === 'function' ? insert(sessionId, references) : false
         Promise.resolve(result).then((ok) => {
           setCopyNotice(ok === true
             ? { text: t('addedToChat'), error: false }
@@ -3238,23 +3331,57 @@ window.__ModuleLoader__.load({
         setGotoRequest({ ...target, seq: gotoSeq.current })
       }, [openInGroup])
 
-      /** Split for a link, or ask what to do at the vertical limit. */
+      const revealDoc = useCallback((path, groupId) => {
+        const target = groupId !== undefined
+          ? { group: groupId }
+          : (docsRef.current.find((doc) => doc.path === path && doc.group === activeGroupIdRef.current)
+            ?? docsRef.current.find((doc) => doc.path === path))
+        if (target !== undefined) {
+          setActiveGroupId(target.group)
+          setGroupActive((current) => current[target.group] === path
+            ? current
+            : { ...current, [target.group]: path })
+        }
+        if (path === '' || path.startsWith('../') || path.startsWith('/') || /^[a-zA-Z]:[\\/]/u.test(path)) {
+          setHiddenReveal(null)
+          return
+        }
+        const hidden = hiddenPathKind(path, showHidden)
+        if (hidden === 'filtered') {
+          setHiddenReveal(path)
+          return
+        }
+        if (hidden === 'never') {
+          setHiddenReveal(null)
+          return
+        }
+        setHiddenReveal(null)
+        setRevealRequest({ path, serial: Date.now() })
+      }, [showHidden])
+
+      // Enabling hidden files turns a pending reveal into a real tree reveal.
+      useEffect(() => {
+        if (hiddenReveal === null || !showHidden) return
+        setRevealRequest({ path: hiddenReveal, serial: Date.now() })
+        setHiddenReveal(null)
+      }, [hiddenReveal, showHidden])
+
+      /** Open or activate a linked document without creating another split. */
       const handleLinkedTarget = useCallback((target) => {
         const groupId = activeGroupIdRef.current
-        // An area with no documents is simply filled: splitting around a blank
-        // column would leave that blank column next to the opened file.
-        if (docsRef.current.every((doc) => doc.group !== groupId)) {
+        // Reuse any open copy: the active group's copy first, then the first
+        // existing one. Only a file that is not open anywhere is added as a tab.
+        const existing = docsRef.current.find((doc) => doc.path === target.path && doc.group === groupId)
+          ?? docsRef.current.find((doc) => doc.path === target.path)
+        if (existing !== undefined) {
+          revealDoc(target.path, existing.group)
+        } else {
           openInGroup(target.path, groupId)
-          gotoSeq.current += 1
-          setGotoRequest({ ...target, seq: gotoSeq.current })
-          return
+          revealDoc(target.path, groupId)
         }
-        if (countSplits(layoutRef.current).vertical >= 3) {
-          setLinkLimit({ target, path: target.path })
-          return
-        }
-        openInNewColumn(target)
-      }, [openInGroup, openInNewColumn])
+        gotoSeq.current += 1
+        setGotoRequest({ ...target, seq: gotoSeq.current })
+      }, [openInGroup, revealDoc])
 
       // The page subscribes once and drains links that arrived before it mounted.
       useEffect(() => {
@@ -3320,20 +3447,6 @@ window.__ModuleLoader__.load({
         }
         removeDoc(docId)
       }, [removeDoc])
-
-      const revealDoc = useCallback((path, groupId) => {
-        const target = groupId !== undefined
-          ? { group: groupId }
-          : (docsRef.current.find((doc) => doc.path === path && doc.group === activeGroupIdRef.current)
-            ?? docsRef.current.find((doc) => doc.path === path))
-        if (target !== undefined) {
-          setActiveGroupId(target.group)
-          setGroupActive((current) => current[target.group] === path
-            ? current
-            : { ...current, [target.group]: path })
-        }
-        setRevealRequest({ path, serial: Date.now() })
-      }, [])
 
       const closeDiscard = useCallback(() => {
         const dialog = closeDialog
@@ -4078,7 +4191,7 @@ window.__ModuleLoader__.load({
                     gotoRequest: gotoRequest !== null && gotoRequest.path === doc.path ? gotoRequest : undefined,
                     onDirtyChange: setDocDirty,
                     registerSaver,
-                    insertQuotes,
+                    insertChatRefs,
                     docCache: docCacheRef,
                     savePulse,
                     onSaved: notifySaved,
@@ -4256,6 +4369,12 @@ window.__ModuleLoader__.load({
           statusText === '' ? null : h('span', {
             className: 'bpnd-status-msg' + (statusTone === '' ? '' : ` ${statusTone}`),
           }, statusText),
+          hiddenReveal === null ? null : h('button', {
+            type: 'button',
+            className: 'bpnd-status-action',
+            title: hiddenReveal,
+            onClick: () => settingsSet('showHidden', true),
+          }, t('hiddenReveal')),
           selected.size > 0 ? h('span', { className: 'bpnd-status-selection' }, `${t('selected')}: ${selected.size}`) : null,
         ),
         dropHint ? h('div', {
@@ -5826,7 +5945,7 @@ window.__ModuleLoader__.load({
       return h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes, docCache, savePulse, onSaved }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertChatRefs, docCache, savePulse, onSaved }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -6772,10 +6891,18 @@ window.__ModuleLoader__.load({
       }, [path, remote, sessionId, t, docId, onSaved])
       saveRef.current = save
 
-      /** Insert one selection reference as a native composer quote. */
+      /** Insert one selection reference as a native composer chip. */
       const pushReference = useCallback((info) => {
-        const quote = { text: info.token, summary: { label: info.label, title: info.path } }
-        const ok = typeof insertQuotes === 'function' ? insertQuotes(sessionId, [quote]) : false
+        const reference = {
+          // A dedicated source serializes the full range to the model; the
+          // core file source would send only the path.
+          source: 'bpnd-ide',
+          ref: info.token,
+          label: info.label,
+          appearance: 'file',
+          clipboardText: info.token,
+        }
+        const ok = typeof insertChatRefs === 'function' ? insertChatRefs(sessionId, [reference]) : false
         if (!ok) {
           setSaveError(t('chatUnavailable'))
           return false
@@ -6784,7 +6911,7 @@ window.__ModuleLoader__.load({
         setAddDialog(null)
         setSaveError('')
         return true
-      }, [insertQuotes, sessionId, t])
+      }, [insertChatRefs, sessionId, t])
 
       const addSelectionToChat = useCallback(() => {
         const view = viewRef.current
@@ -7715,7 +7842,7 @@ window.__ModuleLoader__.load({
         remote: props.remote,
         t,
         signal: info?.tab?.signal,
-        insertQuotes: props.insertQuotes,
+        insertChatRefs: props.insertChatRefs,
       }))
     }
 
@@ -7777,6 +7904,8 @@ window.__ModuleLoader__.load({
       .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
       .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2.2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; }
       .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+      .bpnd-status-action { flex: 0 0 auto; margin-left: .6em; border: 0; border-radius: .3em; background: transparent; color: #70a8ff; font: inherit; padding: .08em .45em; cursor: pointer; }
+      .bpnd-status-action:hover { background: rgba(112,168,255,.16); }
       .bpnd-status-selection { flex: 0 0 auto; margin-left: auto; padding-left: .9em; opacity: .65; white-space: nowrap; }
       .bpnd-status-msg.is-error { color: #e5534b; }
       .bpnd-status-msg.is-ok { color: #7ccf8a; }
@@ -8017,20 +8146,93 @@ window.__ModuleLoader__.load({
         ctx.inject(['configForms'], (child) => { initSettings(child) })
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
 
-        // Dragged entries become native composer quotes: the quote text is the
-        // reference token the model receives, the summary is the readable label.
-        // The quote chip carries its own remove button, so no span bookkeeping.
-        const insertQuotes = (sessionId, quotes) => {
+        // The core reference chip has no outer spacing; inject it once for every
+        // composer in this profile so chips never touch the surrounding text.
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const style = document.createElement('style')
+          style.dataset.bpndComposerChips = 'true'
+          style.textContent = COMPOSER_CHIP_CSS
+          document.head.append(style)
+          return () => style.remove()
+        }, 'bpnd-ide: composer chip spacing')
+
+        // Dragged entries become native composer reference chips: `ref` is what
+        // the chip opens, `clipboardText` is what the model receives.
+        const insertChatRefs = (sessionId, references) => {
           const actions = composerActions.get(sessionId)
           if (actions === undefined) return false
           let inserted = 0
-          for (const quote of quotes) {
-            if (actions.insertQuote(quote.text, quote.summary)) inserted += 1
+          let first = true
+          for (const reference of references) {
+            let placed = false
+            if (reference.source !== undefined && typeof actions.captureInsertion === 'function') {
+              const captured = actions.captureInsertion()
+              let span = captured.start === captured.end ? captured : { ...captured, start: captured.end }
+              // Do not glue the first chip to the preceding word: the composer
+              // trigger only recognizes a reference at a word boundary, and a
+              // flush chip looks broken. Later chips are separated by the
+              // trailing space insertReference adds.
+              const state = first ? composerStates.get(sessionId) : undefined
+              if (state !== undefined && span.start > 0 && typeof state.draft === 'string'
+                && typeof actions.insertText === 'function') {
+                const before = state.draft[composerClipboardOffset(state, span.start) - 1]
+                if (before !== undefined && !/\s/u.test(before) && actions.insertText(' ', span)) {
+                  const next = actions.captureInsertion()
+                  span = next.start === next.end ? next : { ...next, start: next.end }
+                }
+              }
+              // `InputActions` has no insertReference; the full session facade
+              // does. The session scope resolves it for the matching editor.
+              const actx = sessionsService?.scope?.(sessionId)
+              const conversation = actx?.get?.('conversation')
+              const input = conversation?.input?.for?.(actx)
+              if (input?.insertReference?.(reference, span) === true) placed = true
+            }
+            if (!placed && typeof actions.insertQuote === 'function') {
+              placed = actions.insertQuote(reference.clipboardText ?? reference.ref, {
+                label: reference.label,
+                title: reference.label,
+              })
+            }
+            if (placed) inserted += 1
+            first = false
           }
           if (inserted === 0) return false
           actions.persistDraft()
           return true
         }
+
+        // Code chips carry the full range in `ref`. A dedicated source owns
+        // their serialization (the model receives `@path#L…`, not just the
+        // path) and opens the file at the referenced line on click.
+        ctx.inject(['inputTriggers'], (child) => {
+          const inputTriggers = child.inputTriggers
+          if (inputTriggers === undefined || typeof inputTriggers.registerSource !== 'function') return
+          ctx.effect(() => inputTriggers.registerSource({
+            trigger: '@',
+            name: 'bpnd-ide',
+            showGroupTitle: false,
+            order: 100,
+            candidates: async () => [],
+            onPick: () => undefined,
+            codec: {
+              clipboardText: (ref) => ref,
+              serialize: (ref) => Promise.resolve(ref),
+            },
+            openReference: (session, reference) => {
+              const target = referenceTargetOf(reference.ref)
+              if (target === null) return false
+              const sidebar = pluginContext?.get?.('sidebarRight')
+              if (sidebar === undefined) return false
+              if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(session.sessionId, KIND)
+              else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+              else return false
+              deliverLinkTarget(session.sessionId, target)
+              return true
+            },
+          }), 'bpnd-ide: reference source')
+        })
 
         // Invisible composer bridge: it captures the per-Session input actions
         // the panel cannot reach from a sidebar tab.
@@ -8100,7 +8302,7 @@ window.__ModuleLoader__.load({
         }, (props) => h(Panel, {
           ...props,
           remote: ctx.remote,
-          insertQuotes,
+          insertChatRefs,
         }))), 'bpnd-ide: tab body')
 
         // The live chip title: a file's own name even for a tab whose title was
