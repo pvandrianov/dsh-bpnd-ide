@@ -337,9 +337,6 @@ window.__ModuleLoader__.load({
         save: 'Save',
         discard: 'Don’t save',
         closeDirtyTitle: 'Save changes?',
-        linkLimitTitle: 'No free editor area',
-        linkLimitBody: 'Three vertical areas are already open (the maximum). Open the file in place of the active tab?',
-        linkLimitOpenInstead: 'Open instead',
         closeDirtyBody: 'This file has unsaved changes.',
         saveConflictTitle: 'The file changed on disk',
         saveConflictBody: 'Reload it from disk, or overwrite it with the editor content?',
@@ -490,9 +487,6 @@ window.__ModuleLoader__.load({
         save: 'Сохранить',
         discard: 'Не сохранять',
         closeDirtyTitle: 'Сохранить изменения?',
-        linkLimitTitle: 'Нет свободной области',
-        linkLimitBody: 'Открыто три вертикальные области — это максимум. Открыть файл вместо активной вкладки?',
-        linkLimitOpenInstead: 'Открыть вместо активной',
         closeDirtyBody: 'В файле есть несохранённые изменения.',
         saveConflictTitle: 'Файл изменён на диске',
         saveConflictBody: 'Перезагрузить его с диска или перезаписать содержимым редактора?',
@@ -893,8 +887,8 @@ window.__ModuleLoader__.load({
     /** Largest image the panel loads, read in bounded byte windows. */
     const IMAGE_LIMIT = 50 * 1024 * 1024
 
-    /** One image read window; the workspace-files page cap is 2 MiB by default. */
-    const IMAGE_CHUNK = 1024 * 1024
+    /** One read window for files and images; the workspace-files page cap is 2 MiB by default. */
+    const PAGE_CHUNK = 1024 * 1024
 
     /** MIME type by image extension. */
     const IMAGE_MIME = {
@@ -946,7 +940,7 @@ window.__ModuleLoader__.load({
           const result = await readBytes(
             sessionId,
             path,
-            { range: { offset, length: IMAGE_CHUNK } },
+            { range: { offset, length: PAGE_CHUNK } },
             signal,
           )
           if (!result || result.ok !== true) {
@@ -2445,23 +2439,35 @@ window.__ModuleLoader__.load({
         })()
       }, [remote, sessionId, schedule, onWatchFailed])
 
+      /** Stop watching one folder; the root stays watched for the tree's lifetime. */
+      const unwatch = useCallback((path) => {
+        if (path === '') return
+        const controller = watches.current.get(path)
+        if (controller !== undefined) {
+          controller.abort()
+          watches.current.delete(path)
+        }
+      }, [])
+
       useEffect(() => {
         watch('')
         void load('', false)
       }, [watch, load])
 
       const toggle = useCallback((path) => {
-        setExpanded((prev) => {
-          const next = new Set(prev)
-          if (next.has(path)) next.delete(path)
-          else {
-            next.add(path)
-            if (!nodesRef.current.has(path)) void load(path, false)
-            watch(path)
-          }
-          return next
-        })
-      }, [load, watch])
+        if (expanded.has(path)) {
+          unwatch(path)
+          setExpanded((prev) => {
+            const next = new Set(prev)
+            next.delete(path)
+            return next
+          })
+          return
+        }
+        setExpanded((prev) => new Set(prev).add(path))
+        if (!nodesRef.current.has(path)) void load(path, false)
+        watch(path)
+      }, [expanded, load, watch, unwatch])
 
       const refresh = useCallback(() => {
         for (const path of ['', ...expanded]) {
@@ -2907,7 +2913,10 @@ window.__ModuleLoader__.load({
             }, h(RefreshIcon)),
             h('button', {
               type: 'button', className: 'bpnd-menu-btn', title: t('collapseAll'), 'aria-label': t('collapseAll'),
-              onClick: () => setExpanded(new Set([''])),
+              onClick: () => {
+                for (const path of [...watches.current.keys()]) unwatch(path)
+                setExpanded(new Set(['']))
+              },
             }, h(CollapseIcon)),
           h('div', { className: 'bpnd-menu-wrap', ref: themeMenuRef },
             h('button', {
@@ -3145,7 +3154,6 @@ window.__ModuleLoader__.load({
       const [pasteBusy, setPasteBusy] = useState(null)
       const [pasteDialog, setPasteDialog] = useState(null)
       const [closeDialog, setCloseDialog] = useState(null)
-      const [linkLimit, setLinkLimit] = useState(null)
       const [referenceDialog, setReferenceDialog] = useState(null)
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
@@ -3337,7 +3345,6 @@ window.__ModuleLoader__.load({
         window.addEventListener('dragend', finish, true)
         return () => {
           window.removeEventListener('dragover', onDragOver, true)
-          window.removeEventListener('dragover', onDragOver, true)
           window.removeEventListener('drop', onDrop, true)
           window.removeEventListener('dragend', finish, true)
         }
@@ -3460,53 +3467,6 @@ window.__ModuleLoader__.load({
         setActiveGroupId(groupId)
         setGroupActive((current) => ({ ...current, [groupId]: path }))
       }, [])
-
-      // A file link from the chat lands here: open it in a new column to the
-      // right of the active one, and only ask when the vertical limit is full.
-      /** Open a linked document in a new column right of the active group. */
-      const openInNewColumn = useCallback((target) => {
-        const prev = groupsRef.current
-        const baseId = activeGroupIdRef.current
-        const index = prev.findIndex((group) => group.id === baseId)
-        if (index < 0) return false
-        groupSeq.current += 1
-        const id = `g${groupSeq.current}`
-        const nextLayout = splitLayout(layoutRef.current, baseId, id, 'row')
-        if (nextLayout === null) return false
-        docSeq.current += 1
-        const doc = { id: `d${docSeq.current}`, path: target.path, dirty: false, group: id }
-        const nextGroups = [...prev]
-        nextGroups.splice(index + 1, 0, { id })
-        const nextDocs = [...docsRef.current, doc]
-        const nextActive = { ...groupActiveRef.current, [id]: target.path }
-        groupsRef.current = nextGroups
-        docsRef.current = nextDocs
-        groupActiveRef.current = nextActive
-        layoutRef.current = nextLayout
-        setGroups(nextGroups)
-        setDocs(nextDocs)
-        setGroupActive(nextActive)
-        setLayout(nextLayout)
-        setActiveGroupId(id)
-        gotoSeq.current += 1
-        setGotoRequest({ ...target, seq: gotoSeq.current })
-        return true
-      }, [])
-
-      /** The limit dialog's action: the linked file takes the active tab's place. */
-      const openInsteadOfActive = useCallback((target) => {
-        const groupId = activeGroupIdRef.current
-        const activePath = groupActiveRef.current[groupId] ?? ''
-        const current = docsRef.current.find((doc) => doc.group === groupId && doc.path === activePath)
-        if (current !== undefined && current.dirty !== true) {
-          const nextDocs = docsRef.current.filter((doc) => doc.id !== current.id)
-          docsRef.current = nextDocs
-          setDocs(nextDocs)
-        }
-        openInGroup(target.path, groupId)
-        gotoSeq.current += 1
-        setGotoRequest({ ...target, seq: gotoSeq.current })
-      }, [openInGroup])
 
       const revealDoc = useCallback((path, groupId) => {
         const target = groupId !== undefined
@@ -4835,32 +4795,6 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        linkLimit === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setLinkLimit(null)
-          },
-        },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
-            h('div', { className: 'bpnd-dialog-title' }, t('linkLimitTitle')),
-            h('div', { className: 'bpnd-dialog-sub' }, linkLimit.path),
-            h('div', { className: 'bpnd-dialog-warning' }, t('linkLimitBody')),
-            h('div', { className: 'bpnd-dialog-actions' },
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn',
-                onClick: () => setLinkLimit(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn is-primary',
-                onClick: () => {
-                  const target = linkLimit.target
-                  setLinkLimit(null)
-                  openInsteadOfActive(target)
-                },
-              }, t('linkLimitOpenInstead')),
-            ),
-          ),
-        ),
         referenceDialog === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -4905,8 +4839,6 @@ window.__ModuleLoader__.load({
 
     /** Editor cap, matching the Host's 32 MiB editable-file limit. */
     const EDIT_LIMIT = 32 * 1024 * 1024
-    /** Read large text in pages: the workspace-files service caps one response. */
-    const READ_CHUNK = 1024 * 1024
     /** Cap the find widget's match count so a pathological query cannot stall. */
     const FIND_MATCH_LIMIT = 10000
 
@@ -6666,7 +6598,7 @@ window.__ModuleLoader__.load({
             const result = await remote.workspaceFiles.readBytes(
               sessionId,
               pathRef.current,
-              { range: { offset, length: READ_CHUNK } },
+              { range: { offset, length: PAGE_CHUNK } },
               signal,
             )
             if (!result || result.ok !== true) {
