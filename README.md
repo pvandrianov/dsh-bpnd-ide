@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.29.2** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.30.0** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
@@ -12,6 +12,7 @@ An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and 
 - **Icon themes** — Color, Pastel, Contrast A, Contrast B, Contrast C. Each adapts to the light or dark DSH theme and changes only the look, never the sizes.
 - **Four zooms** — the app, the file list, document content and popup menus; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
+- **Folding and indent guides** — collapsible code blocks with gutter chevrons, `Ctrl+Shift+[` / `Ctrl+Shift+]` to fold and unfold a line, `Ctrl+Alt+[` / `Ctrl+Alt+]` for the whole document. Chevrons appear when the pointer is over the gutter column and stay visible on folded blocks. Vertical indent guides follow the nesting levels inside the leading whitespace. Parser-backed languages (JavaScript/TypeScript/JSX/TSX, JSON, HTML, XML, CSS/SCSS/Less, YAML, Markdown, PHP, C/C++) fold by syntax tree; the rest fold by brackets and indentation.
 - **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++; SCSS/Less, JSONC, SQF, Enforce Script and Markdown are excluded because their grammar produces false positives.
 - **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
@@ -36,6 +37,7 @@ The built client is already included, so no build is needed. After an update, re
 - Files over 1 MiB and binary files open read-only.
 - Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
 - Open tabs and the split layout are not restored after a page reload.
+- Folded blocks are not remembered across a page reload either.
 - Splitting an area remounts it: text, dirty state and cursor are kept, but undo history is not.
 - Tabs cannot be dragged between areas yet.
 - The tree has no search by name yet.

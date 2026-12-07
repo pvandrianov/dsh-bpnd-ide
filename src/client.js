@@ -12,10 +12,10 @@
  * `scripts/build.mjs`. `react` stays a runtime import provided by DSH.
  */
 
-import { Compartment, EditorState } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars } from '@codemirror/view'
+import { Compartment, EditorState, RangeSetBuilder } from '@codemirror/state'
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars, ViewPlugin, Decoration } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree } from '@codemirror/language'
+import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
@@ -430,6 +430,8 @@ window.__ModuleLoader__.load({
         unsavedReferenceBody: 'The reference points to the saved file on disk. Save it before adding the link?',
         saveAndAdd: 'Save and add',
         addWithoutSaving: 'Add without saving',
+        foldLine: 'Fold block',
+        unfoldLine: 'Unfold block',
         guideDescription: 'Workspace tree and file editor',
       },
       ru: {
@@ -575,6 +577,8 @@ window.__ModuleLoader__.load({
         unsavedReferenceBody: 'Ссылка указывает на сохранённую на диске версию. Сохранить файл перед добавлением?',
         saveAndAdd: 'Сохранить и добавить',
         addWithoutSaving: 'Добавить без сохранения',
+        foldLine: 'Свернуть блок',
+        unfoldLine: 'Развернуть блок',
         guideDescription: 'Дерево workspace и редактор файлов',
       },
     }
@@ -4486,9 +4490,140 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Legacy stream mode as a CodeMirror language extension. */
+    /** Brackets that open a foldable block, mapped to their closing character. */
+    const FOLD_PAIRS = new Map([['{', '}'], ['[', ']'], ['(', ')']])
+
+    /**
+     * Skip a string or comment that starts at `index`.
+     * @param text - plain text to scan.
+     * @param index - position to inspect.
+     * @returns the index just past the literal, or -1 when nothing skippable starts there.
+     */
+    function skipLiteral(text, index) {
+      const ch = text[index]
+      if (ch === '"' || ch === "'" || ch === '`') {
+        let i = index + 1
+        while (i < text.length) {
+          if (text[i] === '\\') i += 2
+          else if (text[i] === ch) return i + 1
+          else i += 1
+        }
+        return text.length
+      }
+      if (ch === '/' && text[index + 1] === '/') return text.length
+      if (ch === '/' && text[index + 1] === '*') {
+        const end = text.indexOf('*/', index + 2)
+        return end < 0 ? text.length : end + 2
+      }
+      if (ch === '#' || (ch === '-' && text[index + 1] === '-')) return text.length
+      if (ch === '{' && text[index + 1] === '-') {
+        const end = text.indexOf('-}', index + 2)
+        return end < 0 ? text.length : end + 2
+      }
+      if (ch === '(' && text[index + 1] === '*') {
+        const end = text.indexOf('*)', index + 2)
+        return end < 0 ? text.length : end + 2
+      }
+      return -1
+    }
+
+    /** Columns of leading whitespace; a tab counts as two, as in most editors. */
+    function indentWidth(text) {
+      let width = 0
+      for (const ch of text) {
+        if (ch === ' ') width += 1
+        else if (ch === '\t') width += 2
+        else break
+      }
+      return width
+    }
+
+    /**
+     * Last position of a line that is neither whitespace, a string nor a
+     * comment; -1 for a blank or comment-only line.
+     */
+    function lastCodeIndex(text) {
+      let last = -1
+      for (let i = 0; i < text.length; i += 1) {
+        const skip = skipLiteral(text, i)
+        if (skip >= 0) {
+          i = skip - 1
+          continue
+        }
+        if (!/\s/.test(text[i])) last = i
+      }
+      return last
+    }
+
+    /**
+     * Position of the bracket that closes the opener at `from`, counting nested
+     * brackets of the same kind and skipping strings and comments.
+     * @returns the absolute position, or -1 when the block never closes.
+     */
+    function matchingBracket(doc, from) {
+      const text = doc.sliceString(from)
+      const open = text[0]
+      const close = FOLD_PAIRS.get(open)
+      let depth = 0
+      for (let i = 0; i < text.length; i += 1) {
+        const skip = skipLiteral(text, i)
+        if (skip >= 0) {
+          i = skip - 1
+          continue
+        }
+        if (text[i] === open) depth += 1
+        else if (text[i] === close) {
+          depth -= 1
+          if (depth === 0) return from + i
+        }
+      }
+      return -1
+    }
+
+    /**
+     * Folding for languages without a syntax tree: legacy stream modes only
+     * highlight, so a fold comes from a bracket scan or, failing that, from the
+     * indentation of the block that follows the line — the same two rules a
+     * text editor uses when it has no parser for the file.
+     */
+    const streamFold = foldService.of((state, lineStart) => {
+      const doc = state.doc
+      const line = doc.lineAt(lineStart)
+      if (line.text.trim() === '') return null
+      const last = lastCodeIndex(line.text)
+      if (last < 0) return null
+
+      const opener = line.text[last]
+      if (FOLD_PAIRS.has(opener)) {
+        const open = line.from + last
+        const close = matchingBracket(doc, open)
+        if (close > open + 1 && doc.sliceString(open + 1, close).trim() !== '') {
+          return { from: open + 1, to: close }
+        }
+      }
+
+      const width = indentWidth(line.text)
+      let next = line.number + 1
+      while (next <= doc.lines && doc.line(next).text.trim() === '') next += 1
+      if (next > doc.lines) return null
+      const first = doc.line(next)
+      if (indentWidth(first.text) <= width) return null
+      let lastLine = first
+      for (let number = first.number + 1; number <= doc.lines; number += 1) {
+        const candidate = doc.line(number)
+        if (candidate.text.trim() === '') continue
+        if (indentWidth(candidate.text) <= width) break
+        lastLine = candidate
+      }
+      return lastLine.to > line.to ? { from: line.to, to: lastLine.to } : null
+    })
+
+    /**
+     * Legacy stream mode as a CodeMirror language extension. The mode builds no
+     * syntax tree, so it also carries the stream-mode fold service.
+     */
     function streamLanguage(mode) {
-      return StreamLanguage.define(mode)
+      return [StreamLanguage.define(mode), streamFold]
     }
 
     /** CodeMirror language support chosen by file name and extension. */
@@ -4919,9 +5054,113 @@ window.__ModuleLoader__.load({
       { tag: tags.invalid, color: '#e5534b' },
     ])
 
+    /** Columns of leading whitespace, with tabs expanded by `tabSize`. */
+    function indentColumns(text, tabSize) {
+      let columns = 0
+      for (const ch of text) {
+        if (ch === ' ') columns += 1
+        else if (ch === '\t') columns += tabSize
+        else break
+      }
+      return columns
+    }
+
+    /**
+     * Indentation step of the document: the smallest positive change between
+     * the leading indents of neighbouring lines. Two-space and four-space files
+     * each resolve to their own step; mixed files fall back to the smaller one.
+     */
+    function indentStep(doc, tabSize) {
+      let step = 0
+      let previous = 0
+      const limit = Math.min(doc.lines, 400)
+      for (let number = 1; number <= limit; number += 1) {
+        const columns = indentColumns(doc.line(number).text, tabSize)
+        if (columns === 0) continue
+        if (previous > 0) {
+          const delta = Math.abs(columns - previous)
+          if (delta > 0 && (step === 0 || delta < step)) step = delta
+        }
+        previous = columns
+      }
+      if (step <= 1) return 2
+      return Math.min(step, 8)
+    }
+
+    /**
+     * Vertical indent guides. The background gradient paints only inside the
+     * leading whitespace: the painted area is exactly as wide as the
+     * indentation, so guides never run under the code.
+     */
+    const indentGuides = ViewPlugin.fromClass(class {
+      constructor(view) {
+        this.decorations = buildIndentGuides(view)
+      }
+
+      update(update) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = buildIndentGuides(update.view)
+        }
+      }
+    }, { decorations: (value) => value.decorations })
+
+    /** One line decoration per visible line that has indentation. */
+    function buildIndentGuides(view) {
+      const state = view.state
+      const step = indentStep(state.doc, state.tabSize)
+      const builder = new RangeSetBuilder()
+      const cache = new Map()
+      const decoration = (count) => {
+        let found = cache.get(count)
+        if (found === undefined) {
+          found = Decoration.line({
+            class: 'bpnd-guide',
+            attributes: { style: `--bpnd-guide-count:${count};--bpnd-guide-unit:${step}ch` },
+          })
+          cache.set(count, found)
+        }
+        return found
+      }
+      for (const range of view.visibleRanges) {
+        let pos = range.from
+        while (pos <= range.to) {
+          const line = state.doc.lineAt(pos)
+          const count = Math.floor(indentColumns(line.text, state.tabSize) / step)
+          if (count > 0) builder.add(line.from, line.from, decoration(count))
+          pos = line.to + 1
+        }
+      }
+      return builder.finish()
+    }
+
+    /**
+     * Chevron marker for the fold gutter. Drawn as an SVG so the size does not
+     * depend on font metrics and the box stays square while rotated.
+     */
+    function foldMarker(open, t) {
+      const box = document.createElement('span')
+      box.className = open ? 'bpnd-fold-marker-box' : 'bpnd-fold-marker-box bpnd-fold-marker-box-closed'
+      box.title = t(open ? 'foldLine' : 'unfoldLine')
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('viewBox', '0 0 16 16')
+      svg.setAttribute('aria-hidden', 'true')
+      svg.setAttribute('class', open ? 'bpnd-fold-marker bpnd-fold-marker-open' : 'bpnd-fold-marker')
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      path.setAttribute('d', 'M4.5 2 L11 8 L4.5 14')
+      path.setAttribute('fill', 'none')
+      path.setAttribute('stroke', 'currentColor')
+      path.setAttribute('stroke-width', '1.8')
+      path.setAttribute('stroke-linecap', 'round')
+      path.setAttribute('stroke-linejoin', 'round')
+      svg.appendChild(path)
+      box.appendChild(svg)
+      return box
+    }
+
     /** CodeMirror theme matching the panel: transparent, inherits color and zoom. */
     function editorTheme(dark) {
       const errorInk = dark ? '#ff7b72' : '#d1242f'
+      const guideInk = dark ? 'rgba(255,255,255,.13)' : 'rgba(0,0,0,.13)'
       return EditorView.theme({
         '&': { height: '100%', backgroundColor: 'transparent', color: 'inherit', fontSize: 'inherit' },
         '&.cm-focused': { outline: 'none' },
@@ -4931,13 +5170,56 @@ window.__ModuleLoader__.load({
           overflow: 'auto',
         },
         '.cm-content': { padding: '.35em 0', caretColor: 'currentColor' },
-        '.cm-line': { padding: '0 1.4em 0 .5em' },
+        '.cm-line': { padding: '0 1.4em 0 .25em' },
         '.cm-gutters': {
           backgroundColor: 'transparent',
           border: 'none',
           color: dark ? 'rgba(255,255,255,.38)' : 'rgba(0,0,0,.38)',
         },
-        '.cm-lineNumbers .cm-gutterElement': { padding: '0 .5em 0 .9em' },
+        '.cm-lineNumbers .cm-gutterElement': { padding: '0 .25em 0 .9em' },
+        '.cm-foldGutter .cm-gutterElement': {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '0 .05em',
+          cursor: 'pointer',
+          opacity: '0',
+          transition: 'opacity .18s ease',
+        },
+        '.cm-foldGutter:hover .cm-gutterElement': { opacity: '1' },
+        '.cm-foldGutter .cm-gutterElement:has(.bpnd-fold-marker-box-closed)': { opacity: '1' },
+        '.bpnd-fold-marker-box': {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: '1em',
+          height: '1em',
+          color: 'inherit',
+        },
+        '.bpnd-fold-marker': {
+          width: '100%',
+          height: '100%',
+          opacity: '.5',
+          transform: 'rotate(0deg)',
+          transition: 'transform .12s ease, opacity .12s ease',
+        },
+        '.bpnd-fold-marker-open': { transform: 'rotate(90deg)' },
+        '.cm-foldGutter .cm-gutterElement:hover .bpnd-fold-marker': { opacity: '.9' },
+        '.cm-foldPlaceholder': {
+          backgroundColor: dark ? 'rgba(255,255,255,.1)' : 'rgba(0,0,0,.08)',
+          border: 'none',
+          borderRadius: '3px',
+          color: 'inherit',
+          padding: '0 .3em',
+          margin: '0 .1em',
+        },
+        '.cm-line.bpnd-guide': {
+          backgroundImage: `repeating-linear-gradient(to right, ${guideInk} 0 1px, transparent 1px var(--bpnd-guide-unit, 2ch))`,
+          backgroundRepeat: 'no-repeat',
+          backgroundOrigin: 'content-box',
+          backgroundPosition: '0 0',
+          backgroundSize: 'calc(var(--bpnd-guide-count, 0) * var(--bpnd-guide-unit, 2ch) + 1px) 100%',
+        },
         '.cm-activeLineGutter': {
           backgroundColor: 'transparent',
           color: dark ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.72)',
@@ -5797,6 +6079,9 @@ window.__ModuleLoader__.load({
             extensions: [
               lineNumbers(),
               highlightActiveLineGutter(),
+              codeFolding({ placeholderText: '\u2026' }),
+              foldGutter({ markerDOM: (open) => foldMarker(open, t) }),
+              indentGuides,
               highlightSpecialChars(),
               history(),
               drawSelection(),
@@ -5837,6 +6122,7 @@ window.__ModuleLoader__.load({
                 ...closeBracketsKeymap,
                 ...defaultKeymap,
                 ...historyKeymap,
+              ...foldKeymap,
               ]),
               languageExtension(pathRef.current),
               ...lintExtensions(pathRef.current, t),
