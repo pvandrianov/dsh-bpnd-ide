@@ -2018,6 +2018,7 @@ window.__ModuleLoader__.load({
         style: { paddingLeft: `${(10 + depth * (theme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
         role: 'treeitem',
         'data-path': path,
+        'data-kind': isDir ? 'folder' : 'file',
         'aria-expanded': isDir ? isOpen : undefined,
         tabIndex: editing ? -1 : 0,
         onDragOver: isDir
@@ -2188,7 +2189,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
+    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -2645,6 +2646,18 @@ window.__ModuleLoader__.load({
         return undefined
       }, [findRow])
 
+      // Tell the panel whether the selection anchor is a file or a folder, so
+      // the header create buttons can choose the destination directory.
+      useEffect(() => {
+        const anchor = selectionAnchor ?? ''
+        if (anchor === '') {
+          onSelectionKind?.(null)
+          return
+        }
+        const kind = findRow(anchor)?.getAttribute('data-kind')
+        onSelectionKind?.(kind === 'folder' || kind === 'file' ? kind : null)
+      }, [selectionAnchor, selected, findRow, onSelectionKind])
+
       // The tree selection follows the active tab; a file inside a collapsed
       // folder shows its nearest visible folder instead.
       useEffect(() => {
@@ -2982,6 +2995,7 @@ window.__ModuleLoader__.load({
       const [creating, setCreating] = useState(null)
       const [selected, setSelected] = useState(() => new Set())
       const [selectionAnchor, setSelectionAnchor] = useState('')
+      const [selectionKind, setSelectionKind] = useState(null)
       const [copyNotice, setCopyNotice] = useState(null)
       const [clipboard, setClipboard] = useState(null)
       const [pasteBusy, setPasteBusy] = useState(null)
@@ -3708,6 +3722,18 @@ window.__ModuleLoader__.load({
         if (dir !== '') setExpandRequest({ path: dir, serial: Date.now() })
       }, [])
 
+      /** Destination for the header create buttons: the selected folder or the selected file's parent. */
+      const createDirFromSelection = useCallback(() => {
+        if (selectionAnchor === '') return ''
+        if (selectionKind === 'folder') return selectionAnchor
+        if (selectionKind === 'file') return parentOf(selectionAnchor)
+        return ''
+      }, [selectionAnchor, selectionKind])
+
+      const startCreateInSelection = useCallback((kind) => {
+        startCreate(kind, createDirFromSelection())
+      }, [startCreate, createDirFromSelection])
+
       const closeDeleteDialog = useCallback(() => {
         setDeleteDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
       }, [])
@@ -4338,10 +4364,11 @@ window.__ModuleLoader__.load({
               selected,
               selectionAnchor,
               onSelectionChange: updateSelection,
+              onSelectionKind: setSelectionKind,
               onCreateCommit: commitCreateInline,
               onCreateCancel: () => setCreating(null),
-              onCreateFile: () => startCreate('file', ''),
-              onCreateFolder: () => startCreate('folder', ''),
+              onCreateFile: () => startCreateInSelection('file'),
+              onCreateFolder: () => startCreateInSelection('folder'),
               onWatchFailed: setWatchFailed,
               onMove: moveEntry,
               onCopy: copyTo,
