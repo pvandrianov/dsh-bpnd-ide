@@ -724,7 +724,7 @@ export const Config = schema === undefined ? undefined : schema.object({
   /** Show dotfiles and dot-directories in the workspace tree. */
   showHidden: schema.boolean().default(false).volatile(),
   /** Icon theme of the workspace tree; the client validates the id. */
-  iconTheme: schema.string().default('color').volatile(),
+  iconTheme: schema.string().default('vscode').volatile(),
   /**
    * Persisted panel workspace state as JSON: open documents, active tab and
    * their scroll positions, keyed by Session. The panel owns the shape.

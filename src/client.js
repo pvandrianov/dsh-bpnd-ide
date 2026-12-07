@@ -20,6 +20,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
+import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
 import { json as jsonLanguage } from '@codemirror/lang-json'
@@ -300,9 +301,8 @@ window.__ModuleLoader__.load({
         iconTheme: 'Icon theme',
         iconThemeColor: 'Color',
         iconThemePastel: 'Pastel',
-        iconThemeContrastA: 'Contrast A',
-        iconThemeContrastB: 'Contrast B',
-        iconThemeContrastC: 'Contrast C',
+        iconThemeContrast: 'Contrast',
+        iconThemeVsCode: 'VS Code',
         treeMenu: 'Tree settings',
         hiddenEntries: 'Hidden files and folders',
         appZoomTitle: 'App zoom',
@@ -447,9 +447,8 @@ window.__ModuleLoader__.load({
         iconTheme: 'Тема значков',
         iconThemeColor: 'Цветная',
         iconThemePastel: 'Пастельная',
-        iconThemeContrastA: 'Контрастная A',
-        iconThemeContrastB: 'Контрастная B',
-        iconThemeContrastC: 'Контрастная C',
+        iconThemeContrast: 'Контрастная',
+        iconThemeVsCode: 'VS Code',
         treeMenu: 'Настройки дерева',
         hiddenEntries: 'Скрытые файлы и папки',
         appZoomTitle: 'Масштаб приложения',
@@ -618,18 +617,18 @@ window.__ModuleLoader__.load({
      */
     const ICON_THEME_COLOR = 'color'
     const ICON_THEME_PASTEL = 'pastel'
-    const ICON_THEME_CONTRAST_A = 'contrast-a'
-    const ICON_THEME_CONTRAST_B = 'contrast-b'
-    const ICON_THEME_CONTRAST_C = 'contrast-c'
+    const ICON_THEME_CONTRAST = 'contrast-c'
+    const ICON_THEME_VSCODE = 'vscode'
+    /** Retired ids, mapped onto the themes that remain. */
+    const ICON_THEME_RETIRED = { 'contrast-a': ICON_THEME_CONTRAST, 'contrast-b': ICON_THEME_CONTRAST }
     /** First name of the flat artwork; kept so a saved value still resolves. */
     const ICON_THEME_PASTEL_LEGACY = 'contrast'
-    const ICON_THEME_IDS = [ICON_THEME_COLOR, ICON_THEME_PASTEL, ICON_THEME_CONTRAST_A, ICON_THEME_CONTRAST_B, ICON_THEME_CONTRAST_C]
+    const ICON_THEME_IDS = [ICON_THEME_VSCODE, ICON_THEME_PASTEL, ICON_THEME_CONTRAST, ICON_THEME_COLOR]
     const ICON_THEME_LABELS = {
-      [ICON_THEME_COLOR]: 'iconThemeColor',
+      [ICON_THEME_VSCODE]: 'iconThemeVsCode',
       [ICON_THEME_PASTEL]: 'iconThemePastel',
-      [ICON_THEME_CONTRAST_A]: 'iconThemeContrastA',
-      [ICON_THEME_CONTRAST_B]: 'iconThemeContrastB',
-      [ICON_THEME_CONTRAST_C]: 'iconThemeContrastC',
+      [ICON_THEME_CONTRAST]: 'iconThemeContrast',
+      [ICON_THEME_COLOR]: 'iconThemeColor',
     }
     /**
      * Base ink of the panel: a neutral VS Code-like gray per scheme, shared by
@@ -643,19 +642,20 @@ window.__ModuleLoader__.load({
       contentZoom: 1,
       menuZoom: 1,
       showHidden: false,
-      iconTheme: ICON_THEME_COLOR,
+      iconTheme: ICON_THEME_VSCODE,
     })
     const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
       if (value === ICON_THEME_PASTEL_LEGACY) return ICON_THEME_PASTEL
-      return ICON_THEME_IDS.includes(value) ? value : ICON_THEME_COLOR
+      if (Object.prototype.hasOwnProperty.call(ICON_THEME_RETIRED, value)) return ICON_THEME_RETIRED[value]
+      return ICON_THEME_IDS.includes(value) ? value : SETTINGS_DEFAULTS.iconTheme
     }
 
-    /** Whether the id is one of the monochrome outline variants. */
+    /** Whether the id is the monochrome outline theme. */
     function isContrastTheme(value) {
-      return value === ICON_THEME_CONTRAST_A || value === ICON_THEME_CONTRAST_B || value === ICON_THEME_CONTRAST_C
+      return value === ICON_THEME_CONTRAST
     }
 
     /** Local mirror, also the migration source for the old zoom key. */
@@ -669,7 +669,7 @@ window.__ModuleLoader__.load({
           if (Number.isFinite(raw.contentZoom) && raw.contentZoom >= ZOOM_MIN && raw.contentZoom <= ZOOM_MAX) local.contentZoom = raw.contentZoom
           if (Number.isFinite(raw.menuZoom) && raw.menuZoom >= ZOOM_MIN && raw.menuZoom <= ZOOM_MAX) local.menuZoom = raw.menuZoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
-          if (ICON_THEME_IDS.includes(raw.iconTheme) || raw.iconTheme === ICON_THEME_PASTEL_LEGACY) {
+          if (typeof raw.iconTheme === 'string') {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
           }
         }
@@ -1526,10 +1526,38 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Last resort icon for a type Seti does not name. */
+    const SETI_FALLBACK = SETI_DEFAULT
+
+    /** Seti icon of a file: special names first, then the extension. */
+    function setiIconFor(name) {
+      const base = name.toLowerCase()
+      const byName = SETI_NAMES[base]
+      if (byName !== undefined) return byName
+      const dot = base.lastIndexOf('.')
+      const ext = dot > 0 ? base.slice(dot + 1) : base
+      return SETI_EXT[ext] ?? SETI_EXT.txt ?? SETI_EXT.plaintext ?? SETI_FALLBACK
+    }
+
+    /**
+     * One file icon of the VS Code theme. The glyph comes from the Seti icon
+     * font, so the artwork matches VS Code exactly; only the colour is applied
+     * here, light or dark, depending on the DSH scheme.
+     */
+    function VsCodePageIcon({ name, dim, dark }) {
+      const [glyph, darkInk, lightInk] = setiIconFor(name)
+      return h('span', {
+        className: 'bpnd-seti',
+        'aria-hidden': true,
+        style: { color: dark ? darkInk : lightInk, opacity: dim ? 0.55 : 1 },
+      }, glyph)
+    }
+
     /** Tree icons: pick the artwork of the selected theme. */
     function PageIcon({ name, dim, theme, dark }) {
+      if (theme === ICON_THEME_VSCODE) return h(VsCodePageIcon, { name, dim, dark })
       if (isContrastTheme(theme)) {
-        const variant = theme === ICON_THEME_CONTRAST_A ? 'a' : (theme === ICON_THEME_CONTRAST_B ? 'b' : 'c')
+        const variant = 'c'
         return h(ContrastPageIcon, { name, dim, variant })
       }
       return theme === ICON_THEME_PASTEL
@@ -1729,7 +1757,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One tree row, with an inline rename field while `editing`. */
-    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir, theme = ICON_THEME_COLOR, dark = false }) {
+    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir, theme = ICON_THEME_COLOR, dark = false, activeLevel = -1, activePath = '' }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
       // A dot entry is a hidden entry shown only while the setting is on.
@@ -1765,7 +1793,7 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         className: 'bpnd-row' + (editing ? ' is-editing' : '') + (dragging ? ' is-drag' : '') + (dropTarget ? ' is-drop' : '') + (dropCopy ? ' is-drop-copy' : '') + (cut ? ' is-cut' : '') + (isSelected ? ' is-selected' : ''),
-        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+        style: { paddingLeft: `${(10 + depth * (theme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
         role: 'treeitem',
         'data-path': path,
         'aria-expanded': isDir ? isOpen : undefined,
@@ -1814,12 +1842,23 @@ window.__ModuleLoader__.load({
           }
         },
       },
+        theme === ICON_THEME_VSCODE && depth > 0
+          ? h('span', { className: 'bpnd-guides', 'aria-hidden': true },
+            Array.from({ length: depth }, (_, level) => {
+              const lit = level === activeLevel && activePath !== '' && path.startsWith(`${activePath}/`)
+              return h('span', {
+                className: lit ? 'bpnd-guide-line is-active' : 'bpnd-guide-line',
+                style: { left: `${(10 + level * (theme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
+              })
+            }))
+          : null,
         isDir ? h('span', {
           className: 'bpnd-chev',
           style: isContrastTheme(theme) ? { color: 'inherit' } : undefined,
-        }, h(Chevron, { open: isOpen, theme, dark })) : h('span', { className: 'bpnd-chev is-empty' }),
+        }, h(Chevron, { open: isOpen, theme, dark }))
+          : (theme === ICON_THEME_VSCODE ? null : h('span', { className: 'bpnd-chev is-empty' })),
         h('span', {
-          className: 'bpnd-row-drag',
+          className: 'bpnd-row-drag' + (theme === ICON_THEME_VSCODE ? ' is-seti' : ''),
           draggable: !editing,
           onDragStart: (event) => {
             if (editing) return
@@ -1827,7 +1866,9 @@ window.__ModuleLoader__.load({
           },
           onDragEnd: () => onDragEndRow?.(),
         },
-          isDir ? h(FolderIcon, { dim: muted, theme, dark }) : h(PageIcon, { name: node.name, dim: muted, theme, dark }),
+          isDir
+            ? (theme === ICON_THEME_VSCODE ? null : h(FolderIcon, { dim: muted, theme, dark }))
+            : h(PageIcon, { name: node.name, dim: muted, theme, dark }),
           editing
             ? h('input', {
               ref: inputRef,
@@ -1889,7 +1930,7 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         className: 'bpnd-row is-editing',
-        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+        style: { paddingLeft: `${(10 + depth * (theme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
         role: 'treeitem',
       },
         h('span', { className: 'bpnd-chev is-empty' }),
@@ -1942,6 +1983,14 @@ window.__ModuleLoader__.load({
       const revealHandled = useRef(0)
       const [themeMenu, setThemeMenu] = useState(false)
       const themeMenuRef = useRef(null)
+
+      // The guide line of the folder that holds the primary selection stays lit;
+      // every other line fades in only while the pointer is over the tree.
+      const primaryPath = selectionAnchor != null && selected.has(selectionAnchor)
+        ? selectionAnchor
+        : (selected.size > 0 ? selected.values().next().value : null)
+      const activeParentPath = primaryPath === null ? '' : primaryPath.split('/').slice(0, -1).join('/')
+      const activeLevel = primaryPath === null ? -1 : primaryPath.split('/').length - 2
 
       useEffect(() => { nodesRef.current = nodes }, [nodes])
 
@@ -2173,7 +2222,7 @@ window.__ModuleLoader__.load({
       const rows = []
       const note = (key, path, depth, text, error) => rows.push(h('div', {
         key: `${path}:${key}`, className: 'bpnd-note' + (error ? ' is-error' : ''),
-        style: { paddingLeft: `${(10 + depth * 14) / BASE_PX}em` },
+        style: { paddingLeft: `${(10 + depth * (iconTheme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
       }, text))
 
       const walk = (path, depth) => {
@@ -2228,6 +2277,8 @@ window.__ModuleLoader__.load({
             onDropDir: (event) => dropInto(childPath, event.ctrlKey),
             theme: iconTheme,
             dark,
+            activeLevel,
+            activePath: activeParentPath,
           }))
           if (entry.type === 'directory' && expanded.has(childPath)) walk(childPath, depth + 1)
         }
@@ -7343,7 +7394,16 @@ window.__ModuleLoader__.load({
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
-      .bpnd-row { display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .6em; cursor: default; user-select: none; outline: none; }
+      @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }
+      .bpnd-seti { display: inline-flex; align-items: center; justify-content: center; width: ${pxEm(11.05)}; height: 1.25em; flex: 0 0 auto; font-family: bpnd-seti; font-size: 1.45em; line-height: 1; transform: translateY(.07em); }
+      .bpnd-row-drag.is-seti { gap: ${pxEm(7.15)}; }
+      .bpnd-row { position: relative; display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .6em; cursor: default; user-select: none; outline: none; }
+      .bpnd-guides { position: absolute; inset: 0; pointer-events: none; }
+      .bpnd-guide-line { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(0,0,0,.2); opacity: 0; transition: opacity .16s ease; }
+      .bpnd-rows:hover .bpnd-guide-line { opacity: 1; }
+      .bpnd-guide-line.is-active { background: rgba(0,0,0,.5); opacity: 1; }
+      body[data-ds-dark-theme] .bpnd-guide-line { background: rgba(255,255,255,.15); }
+      body[data-ds-dark-theme] .bpnd-guide-line.is-active { background: rgba(255,255,255,.5); }
       .bpnd-row-drag { display: flex; align-items: center; gap: ${pxEm(7.15)}; min-width: 0; flex: 0 1 auto; cursor: pointer; }
       .bpnd-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
