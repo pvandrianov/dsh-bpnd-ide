@@ -345,7 +345,7 @@ window.__ModuleLoader__.load({
         saveConflictBody: 'Reload it from disk, or overwrite it with the editor content?',
         reloadFromDisk: 'Reload',
         overwrite: 'Overwrite',
-        editorTooLarge: 'This file is over 1 MiB, so it opens read-only.',
+        editorTooLarge: 'This file is too large to edit, so it opens read-only.',
         preview: 'Preview',
         table: 'Table',
         source: 'Source',
@@ -365,6 +365,7 @@ window.__ModuleLoader__.load({
         noFileOpen: 'No file open',
         noFileOpenSub: 'Pick a file in the tree to open it here.',
         closeTab: 'Close',
+        closeTabMenu: 'Close tab',
         splitRight: 'Split right',
         splitDown: 'Split down',
         closeGroup: 'Close area',
@@ -497,7 +498,7 @@ window.__ModuleLoader__.load({
         saveConflictBody: 'Перезагрузить его с диска или перезаписать содержимым редактора?',
         reloadFromDisk: 'Перезагрузить',
         overwrite: 'Перезаписать',
-        editorTooLarge: 'Файл больше 1 МиБ — открыт только для чтения.',
+        editorTooLarge: 'Файл слишком большой для редактирования — открыт только для чтения.',
         preview: 'Просмотр',
         table: 'Таблица',
         source: 'Исходник',
@@ -517,6 +518,7 @@ window.__ModuleLoader__.load({
         noFileOpen: 'Файл не открыт',
         noFileOpenSub: 'Выберите файл в дереве — он откроется здесь.',
         closeTab: 'Закрыть',
+        closeTabMenu: 'Закрыть вкладку',
         splitRight: 'Разделить вправо',
         splitDown: 'Разделить вниз',
         closeGroup: 'Закрыть область',
@@ -2081,7 +2083,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One tree row, with an inline rename field while `editing`. */
-    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir, theme = ICON_THEME_COLOR, dark = false, activeLevel = -1, activePath = '' }) {
+    function Row({ node, path, depth, expanded, onToggle, onOpen, onContextMenu, editing, busy, onRenameCommit, onRenameCancel, dragging, dropTarget, dropCopy, cut, isSelected, onSelect, onSelectContext, onDragStartRow, onDragEndRow, onDragOverDir, onDragLeaveDir, onDropDir, theme = ICON_THEME_COLOR, dark = false, activeLevel = -1, activePath = '', size, onHover }) {
       const isDir = node.type === 'directory'
       const isOpen = expanded.has(path)
       // A dot entry is a hidden entry shown only while the setting is on.
@@ -2121,6 +2123,8 @@ window.__ModuleLoader__.load({
         role: 'treeitem',
         'data-path': path,
         'data-kind': isDir ? 'folder' : 'file',
+        title: isDir || size === undefined ? path : `${path} · ${formatBytes(size)}`,
+        onMouseEnter: isDir ? undefined : () => onHover?.(path),
         'aria-expanded': isDir ? isOpen : undefined,
         tabIndex: editing ? -1 : 0,
         onDragOver: isDir
@@ -2308,8 +2312,18 @@ window.__ModuleLoader__.load({
       const expandHandled = useRef(0)
       const lastActive = useRef(activePath ?? '')
       const revealHandled = useRef(0)
+      const [sizes, setSizes] = useState(() => new Map())
+      const sizesRef = useRef(sizes)
+      const sizeRequests = useRef(new Set())
       const [themeMenu, setThemeMenu] = useState(false)
       const themeMenuRef = useRef(null)
+
+      useEffect(() => { sizesRef.current = sizes }, [sizes])
+      useEffect(() => {
+        setSizes(new Map())
+        sizesRef.current = new Map()
+        sizeRequests.current.clear()
+      }, [refreshSerial])
 
       // The guide line of the folder that holds the primary selection stays lit;
       // every other line fades in only while the pointer is over the tree.
@@ -2373,6 +2387,31 @@ window.__ModuleLoader__.load({
 
       const loadRef = useRef(load)
       useEffect(() => { loadRef.current = load }, [load])
+
+      /** Fetch one file size for its hover tooltip, at most once per refresh. */
+      const loadSize = useCallback(async (path) => {
+        if (sizesRef.current.has(path) || sizeRequests.current.has(path)) return
+        const stat = remote?.workspaceFiles?.stat
+        if (typeof stat !== 'function') return
+        sizeRequests.current.add(path)
+        try {
+          const result = await stat(sessionId, path)
+          if (!alive.current || !result) return
+          const value = result.ok === true ? result.value : result
+          const size = value?.size ?? value?.stat?.size ?? value?.entry?.size
+          if (typeof size !== 'number' || !Number.isFinite(size)) return
+          setSizes((current) => {
+            if (current.get(path) === size) return current
+            const next = new Map(current)
+            next.set(path, size)
+            return next
+          })
+        } catch {
+          // A missing stat is not an error worth surfacing in the tree.
+        } finally {
+          sizeRequests.current.delete(path)
+        }
+      }, [remote, sessionId])
 
       /** Coalesce bursts of change frames into one re-read per folder. */
       const schedule = useCallback((path) => {
@@ -2600,6 +2639,8 @@ window.__ModuleLoader__.load({
             dropTarget: dropDir === childPath,
             dropCopy: dropDir === childPath && dropCopy,
             cut: clipboard?.mode === 'cut' && clipboard.items.some((item) => item.path === childPath) === true,
+            size: typeof entry.size === 'number' ? entry.size : sizes.get(childPath),
+            onHover: typeof entry.size === 'number' ? undefined : loadSize,
             onDragStartRow: (event) => dragStart(event, childPath, entry.type === 'directory'),
             onDragEndRow: dragEnd,
             onDragOverDir: (event) => overDir(childPath, event.ctrlKey),
@@ -3092,6 +3133,7 @@ window.__ModuleLoader__.load({
       const menuRef = useRef(null)
       const [treeMenu, setTreeMenu] = useState(null)
       const treeMenuRef = useRef(null)
+      const [tabMenu, setTabMenu] = useState(null)
       const [deleteDialog, setDeleteDialog] = useState(null)
       const [renaming, setRenaming] = useState(null)
       const [creating, setCreating] = useState(null)
@@ -3334,6 +3376,25 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [treeMenu])
+
+      // A tab/body menu for every document: binary, image, PDF or an unreadable
+      // file has no editor menu, but still needs a way to close its tab.
+      useEffect(() => {
+        if (tabMenu === null) return undefined
+        const onDown = (event) => {
+          if (event.target instanceof Element && event.target.closest('.bpnd-tab-menu') !== null) return
+          setTabMenu(null)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setTabMenu(null)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [tabMenu])
 
       // One drag gesture from the splitter, clamped; persisted on release.
       useEffect(() => {
@@ -4242,6 +4303,11 @@ window.__ModuleLoader__.load({
                     event.preventDefault()
                     close(doc.id)
                   },
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setTabMenu({ docId: doc.id, x: event.clientX, y: event.clientY })
+                  },
                 },
                   doc.dirty === true ? h('button', {
                     type: 'button', className: 'bpnd-doc-save', title: t('save'),
@@ -4306,6 +4372,12 @@ window.__ModuleLoader__.load({
                     key: doc.id,
                     className: 'bpnd-doc-body',
                     style: { display: doc.path === groupActivePath ? 'flex' : 'none' },
+                    onContextMenu: (event) => {
+                      if (event.defaultPrevented) return
+                      if (event.target instanceof Element && event.target.closest('.bpnd-cm-wrap') !== null) return
+                      event.preventDefault()
+                      setTabMenu({ docId: doc.id, x: event.clientX, y: event.clientY })
+                    },
                   }, h(FileDoc, {
                     sessionId,
                     docId: doc.id,
@@ -4323,6 +4395,7 @@ window.__ModuleLoader__.load({
                     docCache: docCacheRef,
                     savePulse,
                     onSaved: notifySaved,
+                    onClose: () => close(doc.id),
                   }))),
               ),
             )
@@ -4644,6 +4717,23 @@ window.__ModuleLoader__.load({
               }, t('delete')),
             ),
         ),
+        tabMenu === null ? null : h('div', {
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-tab-menu',
+          role: 'menu',
+          style: {
+            left: `${Math.min(tabMenu.x, window.innerWidth - 210)}px`,
+            top: `${Math.min(tabMenu.y, window.innerHeight - 56)}px`,
+          },
+        },
+          h('button', {
+            type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+            onClick: () => {
+              const docId = tabMenu.docId
+              setTabMenu(null)
+              close(docId)
+            },
+          }, t('closeTabMenu')),
+        ),
         deleteDialog === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -4813,8 +4903,10 @@ window.__ModuleLoader__.load({
     /** Human labels for line endings. */
     const EOL_LABELS = { lf: 'LF', crlf: 'CRLF', cr: 'CR' }
 
-    /** Editor cap, matching the Host's 1 MiB editable-file limit. */
-    const EDIT_LIMIT = 1024 * 1024
+    /** Editor cap, matching the Host's 32 MiB editable-file limit. */
+    const EDIT_LIMIT = 32 * 1024 * 1024
+    /** Read large text in pages: the workspace-files service caps one response. */
+    const READ_CHUNK = 1024 * 1024
     /** Cap the find widget's match count so a pathological query cannot stall. */
     const FIND_MATCH_LIMIT = 10000
 
@@ -5265,6 +5357,30 @@ window.__ModuleLoader__.load({
       return { from: start, to: point }
     }
 
+    /**
+     * JSON parsers often flag the value after a missing comma instead of the
+     * comma itself. When the error starts a new line and the previous line ends
+     * with a value (not `,`, `[`, `{` or `:`), the intended fix is at the end of
+     * the previous line.
+     */
+    function jsonMissingCommaRange(state, from) {
+      const doc = state.doc
+      const line = doc.lineAt(from)
+      if (line.number <= 1) return null
+      // Only when the error token is the first thing on its line.
+      if (doc.sliceString(line.from, from).trim() !== '') return null
+      const previous = doc.line(line.number - 1)
+      let end = previous.to
+      while (end > previous.from && /\s/u.test(doc.sliceString(end - 1, end))) end -= 1
+      if (end === previous.from) return null
+      const last = doc.sliceString(end - 1, end)
+      if (last === ',' || last === '[' || last === '{' || last === ':') return null
+      let start = end
+      while (start > previous.from && !/\s/u.test(doc.sliceString(start - 1, start))) start -= 1
+      if (end - start > 60) return { from: end - 1, to: end }
+      return { from: start, to: end }
+    }
+
     /** Extensions whose CSS braces are checked separately from the parser. */
     const CSS_EXTENSIONS = new Set(['css'])
     const STYLE_BLOCK_EXTENSIONS = new Set(['html', 'htm', 'svg', 'php', 'phtml'])
@@ -5344,6 +5460,7 @@ window.__ModuleLoader__.load({
       const state = view.state
       const length = state.doc.length
       if (length === 0 || length > LINT_MAX_CHARS) return []
+      const extension = extensionOf(path)
       let tree
       try {
         tree = ensureSyntaxTree(state, length, LINT_PARSE_BUDGET_MS) ?? syntaxTree(state)
@@ -5361,6 +5478,14 @@ window.__ModuleLoader__.load({
           const blank = to <= from || /^\s*$/u.test(state.doc.sliceString(from, to))
           let missing = false
           let unclosed = false
+          if (!blank && extension === 'json') {
+            const range = jsonMissingCommaRange(state, from)
+            if (range !== null) {
+              from = range.from
+              to = range.to
+              missing = true
+            }
+          }
           if (blank) {
             const opening = unclosedConstruct(state, tree, from)
             if (opening !== null) {
@@ -5388,7 +5513,7 @@ window.__ModuleLoader__.load({
       })
       // The tree reports one recovery point even when two blocks lost their
       // closing brace; the CSS balance scan recovers the outer one as well.
-      for (const from of unclosedCssBraces(state.doc, extensionOf(path))) {
+      for (const from of unclosedCssBraces(state.doc, extension)) {
         if (found.length >= LINT_MAX_DIAGNOSTICS) break
         const key = `${from}:${from + 1}`
         if (seen.has(key)) continue
@@ -6074,7 +6199,7 @@ window.__ModuleLoader__.load({
       return h(TextDoc, props)
     }
 
-    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertChatRefs, docCache, savePulse, onSaved }) {
+    function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertChatRefs, docCache, savePulse, onSaved, onClose }) {
       const [status, setStatus] = useState('loading')
       const [error, setError] = useState('')
       const [encoding, setEncoding] = useState('utf8')
@@ -6533,27 +6658,46 @@ window.__ModuleLoader__.load({
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
         if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed'), code: 'unavailable' }
-        let result
+        const parts = []
+        let offset = 0
+        let total
         try {
-          result = await remote.workspaceFiles.readBytes(
-            sessionId,
-            pathRef.current,
-            { range: { offset: 0, length: EDIT_LIMIT + 1 } },
-            signal,
-          )
+          for (;;) {
+            const result = await remote.workspaceFiles.readBytes(
+              sessionId,
+              pathRef.current,
+              { range: { offset, length: READ_CHUNK } },
+              signal,
+            )
+            if (!result || result.ok !== true) {
+              const error = result?.error ?? { message: t('error') }
+              return { error: readError(t, error), code: error.code }
+            }
+            const page = result.value
+            if (page === undefined || page === null) return { error: t('readFailed'), code: 'read-failed' }
+            if (typeof page.bytes === 'number') total = page.bytes
+            if (total !== undefined && total > EDIT_LIMIT) {
+              return { tooLarge: true, code: 'workspace-file/too-large' }
+            }
+            const data = asBytes(page.data)
+            if (data === undefined) return { error: t('readFailed'), code: 'read-failed' }
+            parts.push(data)
+            offset += data.length
+            if (offset > EDIT_LIMIT) return { tooLarge: true, code: 'workspace-file/too-large' }
+            if (page.eof === true || data.length === 0
+              || (total !== undefined && offset >= total)) break
+          }
         } catch (cause) {
           return { error: String(cause?.message ?? cause) || t('readFailed'), code: 'request-failed' }
         }
-        if (!result || result.ok !== true) {
-          const error = result?.error ?? { message: t('error') }
-          return { error: readError(t, error), code: error.code }
+        const length = parts.reduce((sum, part) => sum + part.length, 0)
+        const combined = new Uint8Array(length)
+        let at = 0
+        for (const part of parts) {
+          combined.set(part, at)
+          at += part.length
         }
-        const page = result.value
-        if (page === undefined || page === null) return { error: t('readFailed'), code: 'read-failed' }
-        if ((typeof page.bytes === 'number' && page.bytes > EDIT_LIMIT) || page.eof !== true) {
-          return { tooLarge: true, code: 'workspace-file/too-large' }
-        }
-        const decoded = decodeBytes(page.data)
+        const decoded = decodeBytes(combined)
         if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
         const text = normalizeNewlines(decoded.text)
         return {
@@ -6561,7 +6705,7 @@ window.__ModuleLoader__.load({
           hash: textFingerprint(text),
           encoding: decoded.encoding,
           eol: detectEol(decoded.text),
-          bytes: typeof page.bytes === 'number' ? page.bytes : undefined,
+          bytes: total ?? length,
         }
       }, [remote, sessionId, signal, t])
       const readRef = useRef(readContent)
@@ -7655,6 +7799,14 @@ window.__ModuleLoader__.load({
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => runEditorCommand(selectAll),
             }, t('selectAll')),
+            h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setEditorMenu(null)
+                onClose?.()
+              },
+            }, t('closeTabMenu')),
           ),
         ),
         effectiveMode === 'preview' && kind === 'markdown'

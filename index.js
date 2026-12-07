@@ -27,7 +27,7 @@ export const inject = ['systemPrompt']
 const CREATE_COMMAND = 'bpnd-ide'
 
 /** Largest file the panel opens in the editor, in bytes. */
-const EDIT_LIMIT = 1024 * 1024
+const EDIT_LIMIT = 32 * 1024 * 1024
 
 /** Windows-reserved device names, with or without an extension. */
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu

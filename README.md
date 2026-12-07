@@ -4,16 +4,16 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.37.8** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.40.1** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
-- **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection. The header offers new-file, new-folder, refresh and collapse-all buttons; the create buttons put a new file or folder inside the selected folder, or beside a selected file.
+- **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection. The header offers new-file, new-folder, refresh and collapse-all buttons; the create buttons put a new file or folder inside the selected folder, or beside a selected file. Hovering a file shows its path and size.
 - **Icon themes** — VS Code (default), Pastel, Contrast, Color. The VS Code theme uses the Seti icon font and the exact VS Code colour table, hides folder icons and draws indent guides for nested rows; archive formats `zip`, `7z`, `tar`, `gz` and `bz`/`bz2` reuse the Seti archive glyph with per-format colours, and `conf`/`cfg` reuse the `.env` gear; `ptt`/`pttx` (and `ppt`/`pptx`) use the Seti Word document glyph recoloured rowanberry, with a **P** placed over the W. Every theme adapts to the light or dark DSH theme and changes only the look, never the sizes.
 - **Four zooms** — the app, the file list, document content and popup menus; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
-- **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
+- **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings. The editor context menu ends with **Close tab**, using the same unsaved-changes confirmation as the tab's × button. Right-clicking any tab, or the body of a non-text view, also offers **Close tab**.
 - **Folding and indent guides** — collapsible code blocks with gutter chevrons, `Ctrl+Shift+[` / `Ctrl+Shift+]` to fold and unfold a line, `Ctrl+Alt+[` / `Ctrl+Alt+]` for the whole document. Chevrons appear when the pointer is over the gutter column and stay visible on folded blocks. In the VS Code theme, vertical indent guides follow the nesting levels and the line of the folder holding the selection stays lit. Parser-backed languages (JavaScript/TypeScript/JSX/TSX, JSON, HTML, XML, CSS/SCSS/Less, YAML, Markdown, PHP, C/C++) fold by syntax tree; the rest fold by brackets and indentation.
-- **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++; SCSS/Less, JSONC, SQF, Enforce Script and Markdown are excluded because their grammar produces false positives.
+- **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++; SCSS/Less, JSONC, SQF, Enforce Script and Markdown are excluded because their grammar produces false positives. In JSON a missing comma between values on separate lines is reported at the end of the previous line.
 - **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
@@ -34,7 +34,7 @@ The built client is already included, so no build is needed. After an update, re
 
 ## Limitations
 
-- Files over 1 MiB and most binary files open read-only; images and PDFs open in their own viewers.
+- Files over 32 MiB and most binary files open read-only; images and PDFs open in their own viewers.
 - Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
 - Open tabs and the split layout are not restored after a page reload.
 - Folded blocks are not remembered across a page reload either.
