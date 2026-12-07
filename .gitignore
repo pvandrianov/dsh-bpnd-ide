@@ -3,3 +3,4 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+src/pdf-worker.data.js

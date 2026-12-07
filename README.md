@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.32.0** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.33.0** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
@@ -17,7 +17,7 @@ An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and 
 - **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
-- **Previews** — Markdown, sandboxed HTML, and images with zoom.
+- **Previews** — Markdown, sandboxed HTML, images with zoom, and PDF documents rendered page by page.
 - **References to chat** — drag a file, a folder or an open document tab into the composer, or select code and press **Add to Chat**. Dragging a tab with unsaved changes asks to save first. The quote carries an exact range such as `@src/main.cpp#L10:5-L12:3`, and the assistant understands that format. File links from chat open in BPND IDE when it owns the address. Dragging selected text into the composer copies it: the text stays in the document, its selection is restored, and the tab is not marked as changed.
 
 ## Settings
@@ -34,7 +34,7 @@ The built client is already included, so no build is needed. After an update, re
 
 ## Limitations
 
-- Files over 1 MiB and binary files open read-only.
+- Files over 1 MiB and most binary files open read-only; images and PDFs open in their own viewers.
 - Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
 - Open tabs and the split layout are not restored after a page reload.
 - Folded blocks are not remembered across a page reload either.

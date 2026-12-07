@@ -14,7 +14,7 @@
 
 import { Compartment, EditorState, RangeSetBuilder } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars, ViewPlugin, Decoration } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, selectAll, undoDepth, redoDepth } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
@@ -59,6 +59,8 @@ import { tcl } from '@codemirror/legacy-modes/mode/tcl'
 import { sass } from '@codemirror/legacy-modes/mode/sass'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import * as pdfjs from 'pdfjs-dist'
+import { PDF_WORKER_BASE64 } from './pdf-worker.data.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-bpnd-ide',
@@ -405,6 +407,9 @@ window.__ModuleLoader__.load({
         copy: 'Copy',
         cut: 'Cut',
         paste: 'Paste',
+        undo: 'Undo',
+        redo: 'Redo',
+        selectAll: 'Select all',
         cutEntry: 'Cut to clipboard',
         pasteConflictTitle: 'Entry already exists',
         pasteConflictCopy: 'Copy with a new name or replace the existing entry?',
@@ -552,6 +557,9 @@ window.__ModuleLoader__.load({
         copy: 'Копировать',
         cut: 'Вырезать',
         paste: 'Вставить',
+        undo: 'Отменить',
+        redo: 'Повторить',
+        selectAll: 'Выделить всё',
         cutEntry: 'Вырезано',
         pasteConflictTitle: 'Запись уже существует',
         pasteConflictCopy: 'Скопировать с новым именем или заменить существующую запись?',
@@ -858,6 +866,9 @@ window.__ModuleLoader__.load({
     /** HTML files open as source first and can switch to the browser view. */
     const HTML_EXTENSIONS = new Set(['html', 'htm'])
 
+    /** Files rendered by pdf.js instead of the text editor. */
+    const PDF_EXTENSIONS = new Set(['pdf'])
+
     /** Largest image the panel loads, read in bounded byte windows. */
     const IMAGE_LIMIT = 50 * 1024 * 1024
 
@@ -880,6 +891,7 @@ window.__ModuleLoader__.load({
     function viewKindOf(path) {
       const extension = extensionOf(path)
       if (IMAGE_EXTENSIONS.has(extension)) return 'image'
+      if (PDF_EXTENSIONS.has(extension)) return 'pdf'
       if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
       if (HTML_EXTENSIONS.has(extension)) return 'html'
       return 'text'
@@ -941,6 +953,17 @@ window.__ModuleLoader__.load({
         at += part.length
       }
       return { bytes: merged, size: size ?? total }
+    }
+
+    /** Filesystems are case-insensitive on Windows, so names compare lowercased. */
+    function uniqueEntryName(base, entries) {
+      const taken = new Set((entries ?? []).map((entry) => entry.name.toLowerCase()))
+      if (!taken.has(base.toLowerCase())) return base
+      for (let index = 2; index < 10000; index += 1) {
+        const candidate = `${base} ${index}`
+        if (!taken.has(candidate.toLowerCase())) return candidate
+      }
+      return base
     }
 
     /** Per-session composer actions, captured by the dock bridge below. */
@@ -2016,7 +2039,9 @@ window.__ModuleLoader__.load({
         role: 'treeitem',
       },
         h('span', { className: 'bpnd-chev is-empty' }),
-        kind === 'folder' ? h(FolderIcon, { theme, dark }) : h(PageIcon, { name: defaultName, theme, dark }),
+        kind === 'folder'
+          ? (theme === ICON_THEME_VSCODE ? null : h(FolderIcon, { theme, dark }))
+          : h(PageIcon, { name: defaultName, theme, dark }),
         h('input', {
           ref: inputRef,
           className: 'bpnd-rename',
@@ -2319,7 +2344,10 @@ window.__ModuleLoader__.load({
             key: `create:${path}:${creating.kind}`,
             kind: creating.kind,
             depth,
-            defaultName: creating.kind === 'folder' ? t('newFolder') : t('newFile'),
+            defaultName: uniqueEntryName(
+              creating.kind === 'folder' ? t('newFolder') : t('newFile'),
+              node.entries,
+            ),
             busy: creating.busy,
             onCommit: onCreateCommit,
             onCancel: onCreateCancel,
@@ -2565,6 +2593,7 @@ window.__ModuleLoader__.load({
       return h('div', {
         ref: treeRef,
         className: 'bpnd-tree'
+          + (iconTheme === ICON_THEME_VSCODE || isContrastTheme(iconTheme) ? ' is-plain' : '')
           + (dropDir === '' ? ' is-drop-root' : '')
           + (dropDir === '' && dropCopy ? ' is-drop-root-copy' : ''),
         onDragOver: rootDragOver,
@@ -5380,7 +5409,7 @@ window.__ModuleLoader__.load({
         },
         '.cm-activeLine': { backgroundColor: dark ? 'rgba(255,255,255,.055)' : 'rgba(0,0,0,.045)' },
         '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer > .cm-selectionBackground, .cm-content ::selection': {
-          backgroundColor: (dark ? '#2f6fd0' : 'rgba(120,175,255,.55)') + ' !important',
+          backgroundColor: (dark ? '#3a77d3' : 'rgba(120,175,255,.55)') + ' !important',
         },
         '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'currentColor' },
         '.cm-selectionMatch': { backgroundColor: 'rgba(112,168,255,.18)' },
@@ -5615,9 +5644,150 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** The PDF worker travels in the bundle as base64 and starts from a blob URL. */
+    let pdfWorkerReady = false
+
+    function ensurePdfWorker() {
+      if (pdfWorkerReady) return
+      pdfWorkerReady = true
+      const binary = atob(PDF_WORKER_BASE64)
+      const bytes = new Uint8Array(binary.length)
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+      pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+        new Blob([bytes], { type: 'text/javascript' }),
+      )
+    }
+
+    /** PDF preview: pdf.js renders every page into its own canvas. */
+    function PdfView({ sessionId, path, remote, t, signal }) {
+      const [status, setStatus] = useState('loading')
+      const [error, setError] = useState('')
+      const [pages, setPages] = useState(0)
+      const [scale, setScale] = useState(1.2)
+      const [bytes, setBytes] = useState(undefined)
+      const hostRef = useRef(null)
+      const docRef = useRef(null)
+
+      useEffect(() => {
+        let alive = true
+        let doc
+        setStatus('loading')
+        setError('')
+        setPages(0)
+        setBytes(undefined)
+        docRef.current = null
+        void (async () => {
+          const data = await readImageBytes(remote, sessionId, path, signal)
+          if (!alive) return
+          if (data.tooLarge === true) {
+            setStatus('tooLarge')
+            return
+          }
+          if (data.error !== undefined) {
+            setError(data.code === 'workspace-file/not-found' ? t('notFound') : t('readFailed'))
+            setStatus('error')
+            return
+          }
+          ensurePdfWorker()
+          try {
+            doc = await pdfjs.getDocument({ data: data.bytes, isEvalSupported: false }).promise
+            if (!alive) {
+              void doc.destroy()
+              return
+            }
+            docRef.current = doc
+            setBytes(data.size)
+            setPages(doc.numPages)
+            setStatus('ready')
+          } catch (cause) {
+            if (!alive) return
+            setError(String(cause?.message ?? cause) || t('readFailed'))
+            setStatus('error')
+          }
+        })()
+        return () => {
+          alive = false
+          docRef.current = null
+          if (doc !== undefined) void doc.destroy()
+        }
+      }, [remote, sessionId, path, signal, t])
+
+      // Redraw the whole document whenever the zoom changes: the pages share a
+      // single scale, and a canvas per page keeps scrolling cheap.
+      useEffect(() => {
+        if (status !== 'ready') return undefined
+        const host = hostRef.current
+        const doc = docRef.current
+        if (host === null || doc === null) return undefined
+        let cancelled = false
+        host.textContent = ''
+        void (async () => {
+          for (let number = 1; number <= doc.numPages; number += 1) {
+            if (cancelled) return
+            const page = await doc.getPage(number)
+            const viewport = page.getViewport({ scale })
+            const canvas = document.createElement('canvas')
+            canvas.className = 'bpnd-pdf-page'
+            canvas.width = Math.max(1, Math.floor(viewport.width))
+            canvas.height = Math.max(1, Math.floor(viewport.height))
+            host.appendChild(canvas)
+            const context = canvas.getContext('2d')
+            if (context === null) return
+            await page.render({ canvasContext: context, viewport }).promise
+            page.cleanup()
+          }
+        })()
+        return () => { cancelled = true }
+      }, [status, scale, pages])
+
+      if (status === 'loading') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('loading')))
+      }
+      if (status === 'tooLarge') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice' }, t('tooLarge')))
+      }
+      if (status === 'error') {
+        return h('div', { className: 'bpnd-editor-body' },
+          h('div', { className: 'bpnd-notice is-error' }, error))
+      }
+
+      const meta = []
+      if (bytes !== undefined) meta.push(formatBytes(bytes))
+      if (pages > 0) meta.push(`${pages}`)
+      return h('div', { className: 'bpnd-image-body' },
+        h('div', { className: 'bpnd-image-tools' },
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool', title: t('zoomOut'),
+            onClick: () => setScale((value) => Math.max(0.2, value / 1.25)),
+          }, '\u2212'),
+          h('span', { className: 'bpnd-image-zoom' }, `${Math.round(scale * 100)}%`),
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool', title: t('zoomIn'),
+            onClick: () => setScale((value) => Math.min(6, value * 1.25)),
+          }, '+'),
+          h('button', {
+            type: 'button', className: 'bpnd-image-tool', title: '100%',
+            onClick: () => setScale(1),
+          }, '100%'),
+          h('span', { className: 'bpnd-image-zoom' }, `${pages}`),
+        ),
+        h('div', { className: 'bpnd-image-scroll' },
+          h('div', { className: 'bpnd-pdf-host', ref: hostRef })),
+        h('div', { className: 'bpnd-status' },
+          h('span', { className: 'bpnd-status-path', title: path }, path),
+          h('span', { className: 'bpnd-status-meta' }, meta.join(' \u00b7 ')),
+        ),
+      )
+    }
+
     /** Route images to their own view; everything else uses the text editor. */
     function FileDoc(props) {
-      return viewKindOf(props.path) === 'image' ? h(ImageView, props) : h(TextDoc, props)
+      const kind = viewKindOf(props.path)
+      if (kind === 'image') return h(ImageView, props)
+      if (kind === 'pdf') return h(PdfView, props)
+      return h(TextDoc, props)
     }
 
     function TextDoc({ sessionId, docId, path, active, remote, t, signal, zoom, contentZoom, gotoRequest, onDirtyChange, registerSaver, insertQuotes, docCache, savePulse, onSaved }) {
@@ -5635,6 +5805,26 @@ window.__ModuleLoader__.load({
       const [selectionAction, setSelectionAction] = useState(null)
       const [addDialog, setAddDialog] = useState(null)
       const [externalNotice, setExternalNotice] = useState(null)
+      const [editorMenu, setEditorMenu] = useState(null)
+      const [canPaste, setCanPaste] = useState(false)
+
+      // The editor's own context menu closes on an outside press or Escape.
+      useEffect(() => {
+        if (editorMenu === null) return undefined
+        const onDown = (event) => {
+          if (event.target instanceof Element && event.target.closest('.bpnd-editor-menu') !== null) return
+          setEditorMenu(null)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setEditorMenu(null)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [editorMenu])
       const kind = viewKindOf(path)
       const canPreview = kind === 'markdown' || kind === 'html'
       const [mode, setMode] = useState(kind === 'markdown' ? 'preview' : 'source')
@@ -6255,6 +6445,24 @@ window.__ModuleLoader__.load({
               highlightSelectionMatches(),
               EditorState.allowMultipleSelections.of(true),
               EditorView.domEventHandlers({
+                contextmenu: (event, view) => {
+                  const host = cmWrap.current
+                  if (host === null) return false
+                  event.preventDefault()
+                  const rect = host.getBoundingClientRect()
+                  setEditorMenu({
+                    left: event.clientX - rect.left,
+                    top: event.clientY - rect.top,
+                  })
+                  // Paste only makes sense when the clipboard holds text; a
+                  // denied read leaves the item enabled, since the state is
+                  // then unknown rather than empty.
+                  setCanPaste(false)
+                  void navigator.clipboard?.readText()
+                    .then((text) => { if (text !== '') setCanPaste(true) })
+                    .catch(() => { setCanPaste(true) })
+                  return true
+                },
                 blur: () => {
                   setSelectionAction(null)
                   reconcileDirty()
@@ -7014,6 +7222,43 @@ window.__ModuleLoader__.load({
         )
         : null
 
+      const selectionEmpty = viewRef.current === null || viewRef.current.state.selection.main.empty
+      const canUndo = viewRef.current !== null && undoDepth(viewRef.current.state) > 0
+      const canRedo = viewRef.current !== null && redoDepth(viewRef.current.state) > 0
+
+      const runEditorCommand = (command) => {
+        const view = viewRef.current
+        setEditorMenu(null)
+        if (view === null) return
+        command(view)
+        view.focus()
+      }
+
+      const copyOrCutSelection = (cut) => {
+        const view = viewRef.current
+        setEditorMenu(null)
+        if (view === null) return
+        const range = view.state.selection.main
+        if (range.empty) return
+        const text = view.state.sliceDoc(range.from, range.to)
+        void navigator.clipboard?.writeText(text).catch(() => {})
+        if (cut) view.dispatch({ changes: { from: range.from, to: range.to, insert: '' } })
+        view.focus()
+      }
+
+      const pasteFromClipboard = () => {
+        const view = viewRef.current
+        setEditorMenu(null)
+        if (view === null) return
+        void navigator.clipboard?.readText()
+          .then((text) => {
+            if (text === '') return
+            view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.paste' })
+            view.focus()
+          })
+          .catch(() => {})
+      }
+
       return h('div', { className: 'bpnd-editor-body' },
         h('div', { className: 'bpnd-doc-toolbar' },
           h('div', { className: 'bpnd-doc-toolbar-left' },
@@ -7073,6 +7318,43 @@ window.__ModuleLoader__.load({
             onMouseDown: (event) => event.preventDefault(),
             onClick: addSelectionToChat,
           }, t('addToChat')),
+          editorMenu === null ? null : h('div', {
+            className: 'bpnd-menu bpnd-editor-menu',
+            role: 'menu',
+            style: { left: `${editorMenu.left}px`, top: `${editorMenu.top}px`, right: 'auto' },
+          },
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              disabled: !canUndo,
+              onClick: () => runEditorCommand(undo),
+            }, t('undo')),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              disabled: !canRedo,
+              onClick: () => runEditorCommand(redo),
+            }, t('redo')),
+            h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              disabled: selectionEmpty,
+              onClick: () => copyOrCutSelection(true),
+            }, t('cut')),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              disabled: selectionEmpty,
+              onClick: () => copyOrCutSelection(false),
+            }, t('copy')),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              disabled: !canPaste,
+              onClick: pasteFromClipboard,
+            }, t('paste')),
+            h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => runEditorCommand(selectAll),
+            }, t('selectAll')),
+          ),
         ),
         effectiveMode === 'preview' && kind === 'markdown'
           ? h('div', {
@@ -7411,6 +7693,9 @@ window.__ModuleLoader__.load({
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; opacity: .85; }
       .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
+      .bpnd-editor-menu { min-width: 11em; right: auto; }
+      .bpnd-menu-item:disabled { opacity: .45; cursor: default; }
+      .bpnd-menu-item:disabled:hover { background: transparent; }
       .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; font-size: var(--bpnd-menu-zoom, 1em); }
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
       .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); font-size: var(--bpnd-menu-zoom, 1em); }
@@ -7515,6 +7800,12 @@ window.__ModuleLoader__.load({
       .bpnd-row.is-cut { opacity: .55; }
       .bpnd-row.is-selected { background: rgba(112,168,255,.12); }
       .bpnd-row.is-selected:hover { background: rgba(112,168,255,.18); }
+      .bpnd-tree.is-plain .bpnd-row.is-selected { background: rgba(127,127,127,.18); }
+      .bpnd-tree.is-plain .bpnd-row.is-selected:hover { background: rgba(127,127,127,.24); }
+      .bpnd-tree.is-plain .bpnd-rename { border-color: rgba(127,127,127,.55); }
+      .bpnd-tree.is-plain .bpnd-rename:focus { outline: none; box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
+      .bpnd-tree.is-plain .bpnd-rename::selection { background: rgba(120,175,255,.55); color: inherit; }
+      body[data-ds-dark-theme] .bpnd-tree.is-plain .bpnd-rename::selection { background: #3a77d3; }
       .bpnd-row.is-drop { background: rgba(112,168,255,.16); box-shadow: inset 0 0 0 1px rgba(112,168,255,.55); }
       .bpnd-row.is-drop-copy { background: rgba(124,207,138,.16); box-shadow: inset 0 0 0 1px rgba(124,207,138,.55); }
       .bpnd-row.is-editing { cursor: default; }
@@ -7564,6 +7855,8 @@ window.__ModuleLoader__.load({
       .bpnd-image-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 1em; }
       .bpnd-image-canvas { display: inline-flex; min-width: 100%; min-height: 100%; align-items: center; justify-content: center; }
       .bpnd-image-canvas img { display: block; }
+      .bpnd-pdf-host { display: flex; flex-direction: column; align-items: center; gap: .8em; }
+      .bpnd-pdf-page { display: block; background: #fff; box-shadow: 0 .2em .8em rgba(0,0,0,.35); border-radius: 2px; }
       .bpnd-image-tools { position: absolute; top: .55em; right: .75em; z-index: 2; display: flex; align-items: center; gap: .1em; padding: .1em .25em; border-radius: 6px; border: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.16); backdrop-filter: blur(2px); }
       .bpnd-image-tool { background: transparent; border: 0; color: inherit; font: inherit; font-size: .8em; line-height: 1.7; padding: 0 .4em; border-radius: 4px; cursor: pointer; }
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
