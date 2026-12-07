@@ -334,6 +334,7 @@ window.__ModuleLoader__.load({
         overwrite: 'Overwrite',
         editorTooLarge: 'This file is over 1 MiB, so it opens read-only.',
         preview: 'Preview',
+        table: 'Table',
         source: 'Source',
         browser: 'Browser',
         fit: 'Fit',
@@ -484,6 +485,7 @@ window.__ModuleLoader__.load({
         overwrite: 'Перезаписать',
         editorTooLarge: 'Файл больше 1 МиБ — открыт только для чтения.',
         preview: 'Просмотр',
+        table: 'Таблица',
         source: 'Исходник',
         browser: 'Браузер',
         fit: 'Вписать',
@@ -869,6 +871,9 @@ window.__ModuleLoader__.load({
     /** Files rendered by pdf.js instead of the text editor. */
     const PDF_EXTENSIONS = new Set(['pdf'])
 
+    /** Delimited text shown as a table next to its source. */
+    const CSV_EXTENSIONS = new Set(['csv'])
+
     /** Largest image the panel loads, read in bounded byte windows. */
     const IMAGE_LIMIT = 50 * 1024 * 1024
 
@@ -964,6 +969,37 @@ window.__ModuleLoader__.load({
         if (!taken.has(candidate.toLowerCase())) return candidate
       }
       return base
+    }
+
+    /** RFC 4180-ish CSV: quoted fields, doubled quotes, CRLF, comma/semicolon/tab. */
+    function parseCsv(text) {
+      const sample = text.slice(0, 8192)
+      const delimiter = sample.includes('\t')
+        ? '\t'
+        : (sample.includes(';') && !sample.includes(',') ? ';' : ',')
+      const rows = []
+      let row = []
+      let field = ''
+      let quoted = false
+      for (let index = 0; index < text.length; index += 1) {
+        const char = text[index]
+        if (quoted) {
+          if (char === '"') {
+            if (text[index + 1] === '"') {
+              field += '"'
+              index += 1
+            } else quoted = false
+          } else field += char
+          continue
+        }
+        if (char === '"') quoted = true
+        else if (char === delimiter) { row.push(field); field = '' }
+        else if (char === '\r') continue
+        else if (char === '\n') { row.push(field); rows.push(row); row = []; field = '' }
+        else field += char
+      }
+      if (field !== '' || row.length > 0) { row.push(field); rows.push(row) }
+      return rows
     }
 
     /** Per-session composer actions, captured by the dock bridge below. */
@@ -5826,7 +5862,8 @@ window.__ModuleLoader__.load({
         }
       }, [editorMenu])
       const kind = viewKindOf(path)
-      const canPreview = kind === 'markdown' || kind === 'html'
+      const isCsv = CSV_EXTENSIONS.has(extensionOf(path))
+      const canPreview = kind === 'markdown' || kind === 'html' || isCsv
       const [mode, setMode] = useState(kind === 'markdown' ? 'preview' : 'source')
       const effectiveMode = canPreview ? mode : 'source'
       const [previewText, setPreviewText] = useState('')
@@ -7226,6 +7263,14 @@ window.__ModuleLoader__.load({
       const canUndo = viewRef.current !== null && undoDepth(viewRef.current.state) > 0
       const canRedo = viewRef.current !== null && redoDepth(viewRef.current.state) > 0
 
+      // The table shows a bounded slice: a huge CSV must not build thousands of
+      // DOM nodes while the source stays editable next to it.
+      const CSV_PREVIEW_ROWS = 2000
+      const csvRows = isCsv ? parseCsv(previewText) : []
+      const csvHeader = csvRows.length > 0 ? csvRows[0] : null
+      const csvBody = csvRows.slice(1, CSV_PREVIEW_ROWS + 1)
+      const csvTruncated = csvRows.length > CSV_PREVIEW_ROWS + 1
+
       const runEditorCommand = (command) => {
         const view = viewRef.current
         setEditorMenu(null)
@@ -7274,14 +7319,14 @@ window.__ModuleLoader__.load({
           canPreview ? h('div', { className: 'bpnd-doc-toolbar-actions' },
             h('button', {
               type: 'button',
-              className: 'bpnd-view-btn' + (effectiveMode === 'preview' ? ' is-active' : ''),
-              onClick: switchToPreview,
-            }, kind === 'html' ? t('browser') : t('preview')),
-            h('button', {
-              type: 'button',
               className: 'bpnd-view-btn' + (effectiveMode === 'source' ? ' is-active' : ''),
               onClick: switchToSource,
             }, t('source')),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-view-btn' + (effectiveMode === 'preview' ? ' is-active' : ''),
+              onClick: switchToPreview,
+            }, kind === 'html' ? t('browser') : (isCsv ? t('table') : t('preview'))),
           ) : null,
         ),
         externalNotice === null ? null : h('div', {
@@ -7370,6 +7415,18 @@ window.__ModuleLoader__.load({
               srcDoc: previewText,
               title: path,
             }))
+          : null,
+        effectiveMode === 'preview' && isCsv
+          ? h('div', { className: 'bpnd-preview bpnd-csv' },
+            h('table', null,
+              csvHeader === null ? null : h('thead', null,
+                h('tr', null, csvHeader.map((cell, index) => h('th', { key: `h${index}` }, cell)))),
+              h('tbody', null, csvBody.map((cells, rowIndex) => h('tr', { key: `r${rowIndex}` },
+                cells.map((cell, cellIndex) => h('td', { key: `c${cellIndex}` }, cell))))),
+            ),
+            csvTruncated
+              ? h('div', { className: 'bpnd-csv-note' }, t('truncated'))
+              : null)
           : null,
         saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
         problemsPanel,
@@ -7831,6 +7888,11 @@ window.__ModuleLoader__.load({
       .bpnd-view-btn.is-active { background: rgba(112,168,255,.18); border-color: rgba(112,168,255,.45); opacity: 1; }
       .bpnd-preview { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .8em 1.2em; }
       .bpnd-preview.is-html { padding: 0; display: flex; }
+      .bpnd-csv { padding: .4em .6em; }
+      .bpnd-csv table { border-collapse: collapse; font-size: .92em; }
+      .bpnd-csv th, .bpnd-csv td { border: 1px solid rgba(127,127,127,.3); padding: .2em .55em; text-align: left; vertical-align: top; white-space: pre; }
+      .bpnd-csv th { position: sticky; top: 0; background: rgba(127,127,127,.12); font-weight: 600; }
+      .bpnd-csv-note { margin-top: .6em; font-size: .85em; opacity: .6; }
       .bpnd-html-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #fff; }
       .bpnd-md { line-height: 1.6; }
       .bpnd-md > :first-child { margin-top: 0; }
