@@ -4,12 +4,12 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.37.0** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.37.8** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
 - **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection. The header offers new-file, new-folder, refresh and collapse-all buttons; the create buttons put a new file or folder inside the selected folder, or beside a selected file.
-- **Icon themes** — VS Code (default), Pastel, Contrast, Color. The VS Code theme uses the Seti icon font and the exact VS Code colour table, hides folder icons and draws indent guides for nested rows; every theme adapts to the light or dark DSH theme and changes only the look, never the sizes.
+- **Icon themes** — VS Code (default), Pastel, Contrast, Color. The VS Code theme uses the Seti icon font and the exact VS Code colour table, hides folder icons and draws indent guides for nested rows; archive formats `zip`, `7z`, `tar`, `gz` and `bz`/`bz2` reuse the Seti archive glyph with per-format colours, and `conf`/`cfg` reuse the `.env` gear; `ptt`/`pttx` (and `ppt`/`pptx`) use the Seti Word document glyph recoloured rowanberry, with a **P** placed over the W. Every theme adapts to the light or dark DSH theme and changes only the look, never the sizes.
 - **Four zooms** — the app, the file list, document content and popup menus; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
 - **Folding and indent guides** — collapsible code blocks with gutter chevrons, `Ctrl+Shift+[` / `Ctrl+Shift+]` to fold and unfold a line, `Ctrl+Alt+[` / `Ctrl+Alt+]` for the whole document. Chevrons appear when the pointer is over the gutter column and stay visible on folded blocks. In the VS Code theme, vertical indent guides follow the nesting levels and the line of the folder holding the selection stays lit. Parser-backed languages (JavaScript/TypeScript/JSX/TSX, JSON, HTML, XML, CSS/SCSS/Less, YAML, Markdown, PHP, C/C++) fold by syntax tree; the rest fold by brackets and indentation.

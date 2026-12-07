@@ -1671,14 +1671,115 @@ window.__ModuleLoader__.load({
     /** Last resort icon for a type Seti does not name. */
     const SETI_FALLBACK = SETI_DEFAULT
 
+    /**
+     * VS Code's Seti artwork has one archive glyph (zip). Reuse that glyph for
+     * the formats Seti does not name and tint each format differently.
+     * Values are [dark ink, light ink].
+     */
+    const SETI_ARCHIVE_STYLE = {
+      zip: ['#F2C14E', '#C98F1F'],
+      '7z': ['#6FB3FF', '#2D6FB8'],
+      tar: ['#E5A46A', '#B36B33'],
+      gz: ['#8FD18B', '#3F8B44'],
+      bz: ['#C79CFF', '#8A5AC8'],
+      bz2: ['#C79CFF', '#8A5AC8'],
+    }
+
+    /** Extensions that borrow another Seti entry (conf/cfg use the .env gear). */
+    const SETI_CONF_STYLE = SETI_NAMES['.env'] ?? SETI_EXT.config ?? SETI_FALLBACK
+    const SETI_EXTRA_EXT = {
+      conf: SETI_CONF_STYLE,
+      '.conf': SETI_CONF_STYLE,
+      cfg: SETI_CONF_STYLE,
+      '.cfg': SETI_CONF_STYLE,
+    }
+
+    /** Office presentation extensions. Seti has no matching PowerPoint glyph. */
+    const SETI_PRESENTATION_EXT = new Set([
+      'ptt', 'pttx', 'ppt', 'pptx', 'pot', 'potx', 'pps', 'ppsx',
+    ])
+
+    /** Lower-case extension, including the dot-less name for dot-less files. */
+    function fileExtension(name) {
+      const base = name.toLowerCase()
+      const dot = base.lastIndexOf('.')
+      return dot > 0 ? base.slice(dot + 1) : base
+    }
+
     /** Seti icon of a file: special names first, then the extension. */
     function setiIconFor(name) {
       const base = name.toLowerCase()
       const byName = SETI_NAMES[base]
       if (byName !== undefined) return byName
-      const dot = base.lastIndexOf('.')
-      const ext = dot > 0 ? base.slice(dot + 1) : base
+      const ext = fileExtension(base)
+      const extra = SETI_EXTRA_EXT[ext]
+      if (extra !== undefined) return extra
+      const archive = SETI_ARCHIVE_STYLE[ext]
+      if (archive !== undefined) {
+        return [SETI_EXT.zip?.[0] ?? SETI_FALLBACK[0], ...archive]
+      }
       return SETI_EXT[ext] ?? SETI_EXT.txt ?? SETI_EXT.plaintext ?? SETI_FALLBACK
+    }
+
+    /** Whether this file is a PowerPoint-style presentation. */
+    function isPresentationFile(name) {
+      return SETI_PRESENTATION_EXT.has(fileExtension(name))
+    }
+
+    /**
+     * The Seti Word glyph is the right document shape, but its W is a cutout
+     * in the page. Paint the page rowanberry, fill the W hole with the same
+     * colour and put a P over it; the book edges and ruled lines stay Seti's.
+     */
+    function OfficePresentationIcon({ dim, dark }) {
+      const fill = dark ? '#C94F5C' : '#A62B3A'
+      const ink = '#2A0A12'
+      const glyph = SETI_EXT.doc?.[0] ?? SETI_FALLBACK[0]
+      return h('span', {
+        className: 'bpnd-seti bpnd-office-icon',
+        'aria-hidden': true,
+        style: {
+          position: 'relative',
+          isolation: 'isolate',
+          width: pxEm(11),
+          height: pxEm(11),
+          fontSize: pxEm(11),
+          color: fill,
+          opacity: dim ? 0.55 : 1,
+          transform: 'translateY(.07em) scale(2)',
+          transformOrigin: 'center',
+        },
+      },
+        h('span', {
+          'aria-hidden': true,
+          style: {
+            position: 'absolute',
+            zIndex: -1,
+            left: pxEm(1.5),
+            top: pxEm(1.5),
+            width: pxEm(5.3),
+            height: pxEm(8.5),
+            background: fill,
+            borderRadius: pxEm(0.35),
+          },
+        }),
+        h('span', { style: { position: 'relative', zIndex: 0, display: 'inline-flex' } }, glyph),
+        h('span', {
+          'aria-hidden': true,
+          style: {
+            position: 'absolute',
+            zIndex: 1,
+            left: pxEm(2.95),
+            top: pxEm(3.35),
+            color: ink,
+            fontFamily: 'Segoe UI, Arial, sans-serif',
+            fontSize: pxEm(5.7),
+            fontWeight: 700,
+            lineHeight: 1,
+            pointerEvents: 'none',
+          },
+        }, 'P'),
+      )
     }
 
     /**
@@ -1687,6 +1788,7 @@ window.__ModuleLoader__.load({
      * here, light or dark, depending on the DSH scheme.
      */
     function VsCodePageIcon({ name, dim, dark }) {
+      if (isPresentationFile(name)) return h(OfficePresentationIcon, { dim, dark })
       const [glyph, darkInk, lightInk] = setiIconFor(name)
       return h('span', {
         className: 'bpnd-seti',
