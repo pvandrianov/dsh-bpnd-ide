@@ -293,6 +293,7 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         error: 'Cannot read folder',
         refresh: 'Refresh',
+        collapseAll: 'Collapse all',
         truncated: 'Listing truncated',
         emptyFolder: 'Empty folder',
         menu: 'Settings',
@@ -439,6 +440,7 @@ window.__ModuleLoader__.load({
         loading: 'Загрузка…',
         error: 'Не удалось прочитать папку',
         refresh: 'Обновить',
+        collapseAll: 'Свернуть все',
         truncated: 'Список обрезан',
         emptyFolder: 'Папка пуста',
         menu: 'Настройки',
@@ -1578,6 +1580,86 @@ window.__ModuleLoader__.load({
         : h(ColorChevron, { open })
     }
 
+    /** Toolbar icon: a page with a plus, "new file". */
+    function NewFileIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M3.2 1.9h5.4l3.2 3.2v3.3', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M3.2 1.9v12.2h4.6', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M8.6 1.9v3.2h3.2', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M11.7 9.4v4M9.7 11.4h4', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Toolbar icon: a folder with a plus, "new folder". */
+    function NewFolderIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M1.8 4h4.3l1.4 1.6h6.7v7.1H1.8z', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M11.8 7.6v3.6M10 9.4h3.6', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Toolbar icon: a circular arrow, "refresh". */
+    function RefreshIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M13 8a5 5 0 1 1-1.5-3.6', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M13.2 2.4v3.4H9.8', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Toolbar icon: two chevrons pressed to a line, "collapse all". */
+    function CollapseIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M3.4 7.4h9.2', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M4.9 3.1 8 6.2l3.1-3.1', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M4.9 12.9 8 9.8l3.1 3.1', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
     /** Floppy-disk save button on a dirty document tab. */
     function FloppyIcon() {
       return h('svg', {
@@ -1964,7 +2046,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
+    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -2497,6 +2579,23 @@ window.__ModuleLoader__.load({
             className: 'bpnd-root',
             title: workspacePath === undefined || workspacePath === '' ? undefined : workspacePath,
           }, workspaceNameOf(workspacePath ?? '') === '' ? 'workspace' : workspaceNameOf(workspacePath)),
+          h('div', { className: 'bpnd-tool-btns' },
+            h('button', {
+              type: 'button', className: 'bpnd-menu-btn', title: t('newFile'), 'aria-label': t('newFile'),
+              onClick: () => onCreateFile?.(),
+            }, h(NewFileIcon)),
+            h('button', {
+              type: 'button', className: 'bpnd-menu-btn', title: t('newFolder'), 'aria-label': t('newFolder'),
+              onClick: () => onCreateFolder?.(),
+            }, h(NewFolderIcon)),
+            h('button', {
+              type: 'button', className: 'bpnd-menu-btn', title: t('refresh'), 'aria-label': t('refresh'),
+              onClick: () => refresh(),
+            }, h(RefreshIcon)),
+            h('button', {
+              type: 'button', className: 'bpnd-menu-btn', title: t('collapseAll'), 'aria-label': t('collapseAll'),
+              onClick: () => setExpanded(new Set([''])),
+            }, h(CollapseIcon)),
           h('div', { className: 'bpnd-menu-wrap', ref: themeMenuRef },
             h('button', {
               type: 'button',
@@ -2536,6 +2635,7 @@ window.__ModuleLoader__.load({
                 h('span', null, t('hiddenEntries')),
               ),
             ) : null,
+          ),
           ),
         ),
         // Contrast themes tint the list — icons and file names — with their
@@ -4062,6 +4162,8 @@ window.__ModuleLoader__.load({
               onSelectionChange: updateSelection,
               onCreateCommit: commitCreateInline,
               onCreateCancel: () => setCreating(null),
+              onCreateFile: () => startCreate('file', ''),
+              onCreateFolder: () => startCreate('folder', ''),
               onWatchFailed: setWatchFailed,
               onMove: moveEntry,
               onCopy: copyTo,
@@ -7392,6 +7494,8 @@ window.__ModuleLoader__.load({
       .bpnd-empty-title { font-size: 1em; font-weight: 600; }
       .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
+      .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
+      .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }

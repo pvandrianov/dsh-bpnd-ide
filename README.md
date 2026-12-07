@@ -4,11 +4,11 @@
 
 An IDE panel for DSH 0.2.2-rc.5: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.31.0** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.32.0** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
-- **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection.
+- **Workspace tree** — folders and files with live updates when something changes on disk, hidden files on demand, icons by file type, create/rename/delete, copy/cut/paste, drag and drop, and multi-selection. The header offers new-file, new-folder, refresh and collapse-all buttons.
 - **Icon themes** — VS Code (default), Pastel, Contrast, Color. The VS Code theme uses the Seti icon font and the exact VS Code colour table, hides folder icons and draws indent guides for nested rows; every theme adapts to the light or dark DSH theme and changes only the look, never the sizes.
 - **Four zooms** — the app, the file list, document content and popup menus; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings.
