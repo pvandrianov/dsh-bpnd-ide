@@ -2870,6 +2870,7 @@ window.__ModuleLoader__.load({
         window.addEventListener('dragend', finish, true)
         return () => {
           window.removeEventListener('dragover', onDragOver, true)
+          window.removeEventListener('dragover', onDragOver, true)
           window.removeEventListener('drop', onDrop, true)
           window.removeEventListener('dragend', finish, true)
         }
@@ -5225,8 +5226,8 @@ window.__ModuleLoader__.load({
           color: dark ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.72)',
         },
         '.cm-activeLine': { backgroundColor: dark ? 'rgba(255,255,255,.055)' : 'rgba(0,0,0,.045)' },
-        '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
-          backgroundColor: 'rgba(112,168,255,.28)',
+        '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer > .cm-selectionBackground, .cm-content ::selection': {
+          backgroundColor: (dark ? '#2f6fd0' : 'rgba(120,175,255,.55)') + ' !important',
         },
         '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'currentColor' },
         '.cm-selectionMatch': { backgroundColor: 'rgba(112,168,255,.18)' },
@@ -5507,6 +5508,8 @@ window.__ModuleLoader__.load({
       const pulseSeqRef = useRef(savePulse?.seq ?? 0)
       const reconcileTimer = useRef(undefined)
       const lintSignatureRef = useRef('')
+      /** Text carried by the current drag, restored when the browser moves it. */
+      const dragRef = useRef(null)
       const lintActiveRef = useRef(-1)
       const problemsRef = useRef(null)
       const problemsPanelRef = useRef(null)
@@ -6041,6 +6044,11 @@ window.__ModuleLoader__.load({
         const updateListener = EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             if (suppressDirty.current) suppressDirty.current = false
+            // A copy drag out of the editor is undone in the dragend handler;
+            // its transient removal must not mark the document dirty.
+            else if (dragRef.current !== null && dragRef.current.internal === false) {
+              scheduleReconcile()
+            }
             else {
               if (!dirtyRef.current) {
                 dirtyRef.current = true
@@ -6097,6 +6105,41 @@ window.__ModuleLoader__.load({
                 blur: () => {
                   setSelectionAction(null)
                   reconcileDirty()
+                  return false
+                },
+                dragstart: (event, view) => {
+                  const range = view.state.selection.main
+                  dragRef.current = range.empty
+                    ? null
+                    : {
+                      from: range.from,
+                      to: range.to,
+                      text: view.state.sliceDoc(range.from, range.to),
+                      internal: false,
+                    }
+                  return false
+                },
+                drop: () => {
+                  if (dragRef.current !== null) dragRef.current.internal = true
+                  return false
+                },
+                dragend: (event, view) => {
+                  const drag = dragRef.current
+                  dragRef.current = null
+                  if (drag === null || drag.internal) return false
+                  // A drop into another editable is a native move: the browser
+                  // removes the dragged text from the document. Put it back so
+                  // the gesture behaves as a copy for the chat composer.
+                  const doc = view.state.doc
+                  const intact = doc.length >= drag.to &&
+                    doc.sliceString(drag.from, drag.to) === drag.text
+                  if (intact) return false
+                  const insertAt = Math.min(drag.from, doc.length)
+                  suppressDirty.current = true
+                  view.dispatch({
+                    changes: { from: insertAt, insert: drag.text },
+                    selection: { anchor: insertAt, head: insertAt + drag.text.length },
+                  })
                   return false
                 },
               }),
@@ -7386,9 +7429,13 @@ window.__ModuleLoader__.load({
       .bpnd-external-dismiss { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; padding: 0 .2em; }
       .bpnd-external-dismiss:hover { opacity: 1; }
       .bpnd-cm { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(112,168,255,.7); background: rgba(112,168,255,.96); color: #fff; font: inherit; font-size: 1em; line-height: 1.5; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.28); white-space: nowrap; }
-      .bpnd-add-to-chat:hover { background: rgb(112,168,255); }
+      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(127,127,127,.35); background: #f6f7f9; color: #62666b; font: inherit; font-size: 1em; line-height: 1.5; cursor: pointer; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); white-space: nowrap; }
+      [data-ds-dark-theme] .bpnd-add-to-chat { background: #141d2f; color: #cccccc; }
+      .bpnd-add-to-chat:hover { background: #d1e1fb; border-color: rgba(112,168,255,.5); }
+      [data-ds-dark-theme] .bpnd-add-to-chat:hover { background: #2e4469; border-color: rgba(112,168,255,.5); }
       .bpnd-add-to-chat:focus-visible { outline: 2px solid rgba(112,168,255,.85); outline-offset: 1px; }
+      .bpnd-cm-wrap .cm-selectionBackground { transition: opacity .12s ease; }
+      .bpnd-cm-wrap:not(:focus-within) .cm-selectionBackground { opacity: .45; }
       .bpnd-cm .cm-editor { flex: 1 1 auto; min-width: 0; }
       .bpnd-readonly-note { flex: 0 0 auto; padding: .45em .9em; font-size: .82em; opacity: .7; background: rgba(246,190,96,.1); border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-code { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em 0 .9em; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 1em; line-height: 1.6; tab-size: 4; }
