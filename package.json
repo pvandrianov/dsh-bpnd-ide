@@ -1,10 +1,11 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.40.3",
+  "version": "0.41.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test-migrations.mjs"
   },
   "exports": {
     ".": "./index.js",

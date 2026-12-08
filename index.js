@@ -726,6 +726,12 @@ export const Config = schema === undefined ? undefined : schema.object({
   /** Icon theme of the workspace tree; the client validates the id. */
   iconTheme: schema.string().default('vscode').volatile(),
   /**
+   * Version of the settings schema this config was written with. The client runs
+   * ordered migrations from this value up to its own version, so a user who
+   * skipped several releases is migrated in one pass.
+   */
+  schemaVersion: schema.number().default(0).volatile(),
+  /**
    * Persisted panel workspace state as JSON: open documents, active tab and
    * their scroll positions, keyed by Session. The panel owns the shape.
    */

@@ -21,6 +21,7 @@ import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel,
 import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
+import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
 import { json as jsonLanguage } from '@codemirror/lang-json'
@@ -704,6 +705,7 @@ window.__ModuleLoader__.load({
     const settingsListeners = new Map()
     let pendingSettingsWrites = 0
     let settingsMigrationDone = false
+    let settingsSchemaMigrationStarted = false
 
     function notifySetting(key) {
       const listeners = settingsListeners.get(key)
@@ -783,6 +785,26 @@ window.__ModuleLoader__.load({
           return
         }
       }
+      // Schema migrations run once per session, after the local values have been
+      // pushed to the Host. A user who skipped several releases is migrated in
+      // one pass; a config written by a newer release is left alone.
+      const storedSchemaVersion = Number.isInteger(saved.schemaVersion) ? saved.schemaVersion : 0
+      if (!settingsSchemaMigrationStarted && snapshot.writable && storedSchemaVersion < SETTINGS_SCHEMA_VERSION) {
+        settingsSchemaMigrationStarted = true
+        const migrated = migrateSettings(saved)
+        const ops = migrationOps(saved, migrated.config)
+        if (ops.length > 0) {
+          pendingSettingsWrites += 1
+          void settingsForm.mutate(ops).catch((error) => {
+            console.warn('[bpnd-ide] settings schema migration failed:', error)
+          }).finally(() => {
+            pendingSettingsWrites -= 1
+            adoptSettings()
+          })
+          return
+        }
+      }
+
       let changed = false
       const next = { ...settingsValues }
       for (const key of SETTINGS_KEYS) {
