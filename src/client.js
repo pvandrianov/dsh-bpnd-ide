@@ -2444,7 +2444,12 @@ window.__ModuleLoader__.load({
         }, 150))
       }, [])
 
-      /** Follow one folder's direct entries; the host closes the watch with the signal. */
+      /**
+       * Follow one folder's direct entries. The Host may close a change stream at
+       * any time (watch failure, folder gone, restart), so the loop reopens it with
+       * a backoff instead of letting live updates die until the next reload. The
+       * map keeps this controller, so collapsing the folder still aborts the loop.
+       */
       const watch = useCallback((path) => {
         if (typeof remote.workspaceFiles?.changes !== 'function') return
         if (watches.current.has(path)) return
@@ -2452,18 +2457,40 @@ window.__ModuleLoader__.load({
         watches.current.set(path, controller)
         const target = path === '' ? '.' : path
         void (async () => {
-          try {
-            for await (const frame of remote.workspaceFiles.changes(sessionId, target, controller.signal)) {
-              if (!alive.current) return
-              if (frame && frame.kind === 'change') schedule(path)
+          let failures = 0
+          let failureReported = false
+          while (alive.current && !controller.signal.aborted) {
+            let received = false
+            try {
+              for await (const frame of remote.workspaceFiles.changes(sessionId, target, controller.signal)) {
+                if (!alive.current || controller.signal.aborted) return
+                if (frame && frame.kind === 'change') {
+                  received = true
+                  failures = 0
+                  if (failureReported) {
+                    failureReported = false
+                    onWatchFailed?.(false)
+                  }
+                  schedule(path)
+                }
+              }
+            } catch (error) {
+              if (controller.signal.aborted || !alive.current) return
+              if (!failureReported) {
+                failureReported = true
+                onWatchFailed?.(true)
+              }
+              console.warn('[bpnd-ide] change watch ended for', target, error)
             }
-          } catch (error) {
-            watches.current.delete(path)
             if (controller.signal.aborted || !alive.current) return
-            onWatchFailed?.(true)
-            console.warn('[bpnd-ide] change watch unavailable for', target, error)
+            // A normal end means the Host closed the feed; wait before reopening.
+            if (!received) failures += 1
+            const delay = Math.min(5000, 400 * Math.max(1, failures))
+            await new Promise((resolve) => { setTimeout(resolve, delay) })
           }
-        })()
+        })().finally(() => {
+          if (watches.current.get(path) === controller) watches.current.delete(path)
+        })
       }, [remote, sessionId, schedule, onWatchFailed])
 
       /** Stop watching one folder; the root stays watched for the tree's lifetime. */
