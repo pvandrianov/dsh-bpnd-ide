@@ -45,7 +45,6 @@ import { clojure } from '@codemirror/legacy-modes/mode/clojure'
 import { groovy } from '@codemirror/legacy-modes/mode/groovy'
 import { standardSQL } from '@codemirror/legacy-modes/mode/sql'
 import { toml } from '@codemirror/legacy-modes/mode/toml'
-import { properties } from '@codemirror/legacy-modes/mode/properties'
 import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
 import { cmake } from '@codemirror/legacy-modes/mode/cmake'
 import { diff } from '@codemirror/legacy-modes/mode/diff'
@@ -5171,16 +5170,185 @@ window.__ModuleLoader__.load({
       return [StreamLanguage.define(mode), streamFold]
     }
 
+    /**
+     * INI-family stream mode (`.editorconfig`, `.env`, `.ini`, `.cfg`, `.conf`,
+     * `.properties`). The shipped properties mode reports a whole `[section]`
+     * line as one `header` token, so the brackets cannot be coloured apart from
+     * the name; this mode keeps `[` and `]` as their own bracket tokens and
+     * leaves the name, the separator and the value untagged (plain ink).
+     */
+    const iniConfig = {
+      name: 'bpnd-ini',
+      startState: () => ({ mode: 'key' }),
+      token(stream, state) {
+        if (stream.sol()) {
+          stream.eatSpace()
+          state.mode = 'key'
+          const first = stream.peek()
+          // `peek()` reports the end of the line as `undefined`.
+          if (first == null) {
+            stream.skipToEnd()
+            return null
+          }
+          if (first === ';' || first === '#' || first === '!') {
+            stream.skipToEnd()
+            return 'comment'
+          }
+          if (first === '[') {
+            stream.next()
+            state.mode = 'section'
+            return 'bracket'
+          }
+        }
+        if (state.mode === 'section') {
+          if (stream.eat(']')) {
+            state.mode = 'key'
+            return 'bracket'
+          }
+          if (stream.match(/^[^\]]+/)) return null
+          stream.next()
+          return null
+        }
+        if (state.mode === 'key') {
+          if (stream.eat('=') || stream.eat(':')) {
+            state.mode = 'value'
+            return null
+          }
+          if (stream.eatSpace()) return null
+          if (stream.match(/^[^=:\s]+/)) return 'def'
+          stream.next()
+          return null
+        }
+        stream.skipToEnd()
+        return null
+      },
+    }
+
+    /**
+     * `.gitattributes` stream mode: `<pattern> attr[=value] ...`. The reference
+     * colours only the attribute names that carry a value (`text` and `eol` in
+     * `* text=auto eol=lf`); bare attributes (`binary`), values, the `=`
+     * separator and the pattern itself keep the plain ink.
+     */
+    const gitAttributesConfig = {
+      name: 'bpnd-gitattributes',
+      startState: () => ({ first: true }),
+      token(stream, state) {
+        if (stream.sol()) {
+          state.first = true
+          stream.eatSpace()
+          if (stream.peek() === '#') {
+            stream.skipToEnd()
+            return 'comment'
+          }
+        }
+        if (stream.eatSpace()) return null
+        if (stream.eol()) {
+          stream.skipToEnd()
+          return null
+        }
+        if (stream.match(/^[^\s=]+/) === null) {
+          stream.next()
+          return null
+        }
+        if (state.first) {
+          state.first = false
+          return null
+        }
+        return stream.peek() === '=' ? 'attribute' : null
+      },
+    }
+
+    /** Batch words that behave as control flow (pink), like `if` and `for`. */
+    const BATCH_KEYWORDS = new Set(['if', 'else', 'for', 'goto', 'not', 'defined', 'errorlevel', 'in', 'do'])
+    /** Batch words that read as commands (blue), including the quoted `exist`, `off`, `nul`. */
+    const BATCH_COMMANDS = new Set([
+      'echo', 'set', 'setlocal', 'endlocal', 'call', 'start', 'mkdir', 'md', 'rd', 'rmdir',
+      'del', 'erase', 'copy', 'move', 'ren', 'rename', 'type', 'dir', 'cd', 'chdir', 'pushd',
+      'popd', 'pause', 'cls', 'exit', 'shift', 'exist', 'nul', 'on', 'off', 'path', 'chcp',
+      'ver', 'title', 'color', 'find', 'findstr', 'where', 'attrib', 'xcopy', 'robocopy', 'break',
+    ])
+
+    /**
+     * Batch stream mode (`.bat`, `.cmd`). The reference colours command words and
+     * the `exist`/`off`/`nul` words blue, `if`/`for` pink, `%VAR%` light blue and
+     * quoted strings orange; inside `set "X=..."` the whole content is a variable
+     * (light blue) with only the quotes orange. Flags and plain text stay ink.
+     */
+    const batchConfig = {
+      name: 'bpnd-batch',
+      startState: () => ({ command: null, quote: null }),
+      token(stream, state) {
+        if (stream.sol()) {
+          state.command = null
+          state.quote = null
+          stream.eatSpace()
+          if (stream.match(/^::/)) {
+            stream.skipToEnd()
+            return 'comment'
+          }
+          if (stream.match(/^@?rem\b/iu)) {
+            stream.skipToEnd()
+            return 'comment'
+          }
+        }
+        if (state.quote !== null) {
+          const body = state.quote
+          if (stream.match(/^"/)) {
+            state.quote = null
+            return 'string'
+          }
+          if (body === 'string' && stream.match(/^%[^%\s]*%/)) return 'variable'
+          if (stream.match(/^[^"%]+/)) return body
+          stream.next()
+          return body
+        }
+        if (stream.eatSpace()) return null
+        if (stream.eol()) {
+          stream.skipToEnd()
+          return null
+        }
+        const ch = stream.peek()
+        if (ch === '"') {
+          stream.next()
+          state.quote = state.command === 'set' ? 'variable' : 'string'
+          return 'string'
+        }
+        if (ch === '%') {
+          if (stream.match(/^%[^%\s]*%/)) return 'variable'
+          stream.next()
+          return null
+        }
+        if (ch === '>' || ch === '<') {
+          stream.next()
+          return null
+        }
+        const word = stream.match(/^[^\s"%<>]+/)
+        if (word === null) {
+          stream.next()
+          return null
+        }
+        const text = word[0].replace(/^@/, '').toLowerCase()
+        const first = state.command === null
+        if (first) state.command = text
+        if (BATCH_KEYWORDS.has(text)) return 'controlKeyword'
+        if (BATCH_COMMANDS.has(text)) return 'def'
+        return first ? 'def' : null
+      },
+    }
+
     /** CodeMirror language support chosen by file name and extension. */
     function languageExtension(path) {
       const base = nameOf(path).toLowerCase()
       // Files whose role is clear from the name rather than the extension.
       if (base === 'dockerfile' || base.startsWith('dockerfile.')) return streamLanguage(dockerFile)
       if (base === 'cmakelists.txt') return streamLanguage(cmake)
-      if (base === '.env' || base.startsWith('.env.')) return streamLanguage(properties)
-      if (base === '.editorconfig') return streamLanguage(properties)
-
+      if (base === '.gitattributes') return streamLanguage(gitAttributesConfig)
+      if (base === '.env' || base.startsWith('.env.')) return streamLanguage(iniConfig)
+      if (base === '.editorconfig') return streamLanguage(iniConfig)
       switch (extensionOf(path)) {
+        case 'bat':
+        case 'cmd': return streamLanguage(batchConfig)
         case 'js':
         case 'mjs':
         case 'cjs': return javascriptLanguage()
@@ -5254,7 +5422,7 @@ window.__ModuleLoader__.load({
         case 'ini':
         case 'cfg':
         case 'conf':
-        case 'properties': return streamLanguage(properties)
+        case 'properties': return streamLanguage(iniConfig)
         case 'cmake': return streamLanguage(cmake)
         case 'diff':
         case 'patch': return streamLanguage(diff)
@@ -5303,6 +5471,30 @@ window.__ModuleLoader__.load({
 
     /** Opening characters of constructs whose unclosed form confuses a parser. */
     const OPENING_CHARS = new Set(['{', '(', '[', '"', "'", '`', '<'])
+
+    /**
+     * Lezer's C++ grammar has no list-initialization after a declarator: it reads
+     * `std::vector<int> numbers{5, 3, 8, 1};` as a function definition whose body
+     * is the braced list, and then reports a missing token right before `}`.
+     * That recovery point is a grammar artefact, not a syntax error, so it is
+     * dropped. A real function body is never mistaken for it: a real body holds
+     * statements (`;`, nested blocks), while this mis-parse holds a bare comma
+     * list with no statement terminator.
+     */
+    function braceInitArtefact(state, node, path) {
+      if (!C_FAMILY_EXTENSIONS.has(extensionOf(path))) return false
+      if (node.to > node.from) return false
+      const expression = node.node.parent
+      if (expression === null || expression.name !== 'ExpressionStatement') return false
+      const body = expression.parent
+      if (body === null || body.name !== 'CompoundStatement') return false
+      if (state.doc.sliceString(body.from, body.from + 1) !== '{') return false
+      const declaration = body.parent
+      if (declaration === null || declaration.name !== 'FunctionDefinition') return false
+      // The recovery point sits on the closing brace of the braced list.
+      if (node.from !== body.to - 1) return false
+      return !state.doc.sliceString(body.from + 1, body.to - 1).includes(';')
+    }
 
     /**
      * A missing closing token is often reported at the end of the enclosing
@@ -5462,6 +5654,9 @@ window.__ModuleLoader__.load({
           let from = node.from
           let to = node.to
           const blank = to <= from || /^\s*$/u.test(state.doc.sliceString(from, to))
+          // `Type name{a, b}` parses as a function definition in Lezer's C++
+          // grammar and leaves a phantom missing token before `}`.
+          if (blank && braceInitArtefact(state, node, path)) return
           let missing = false
           let unclosed = false
           if (!blank && extension === 'json') {
@@ -5600,37 +5795,176 @@ window.__ModuleLoader__.load({
       return dark
     }
 
-    /** Syntax palette for the light theme. */
-    const LIGHT_SYNTAX = HighlightStyle.define([
-      { tag: tags.comment, color: '#a0a1a7', fontStyle: 'italic' },
-      { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: '#a626a4' },
-      { tag: [tags.string, tags.special(tags.string), tags.regexp], color: '#50a14f' },
-      { tag: [tags.number, tags.bool, tags.null], color: '#986801' },
-      { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#4078f2' },
-      { tag: [tags.className, tags.typeName, tags.namespace], color: '#c18401' },
-      { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName), tags.propertyName, tags.attributeName], color: '#e45649' },
-      { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#0184bc' },
-      { tag: [tags.heading, tags.strong], fontWeight: '600' },
-      { tag: tags.emphasis, fontStyle: 'italic' },
-      { tag: [tags.link, tags.url, tags.escape], color: '#0184bc' },
-      { tag: tags.invalid, color: '#e5534b' },
-    ])
+    /**
+     * Palette roles of `syntax-palette.json` — the Cursor / VS Code "Default Dark
+     * Modern" and "Default Light Modern" token colours. Lezer tags are mapped
+     * onto these roles, so one table covers every language the plugin can read.
+     */
+    const SYNTAX_ROLES = {
+      dark: {
+        foreground: '#cccccc',
+        comment: '#6a9955',
+        string: '#ce9178',
+        escape: '#d7ba7d',
+        regexp: '#d16969',
+        number: '#b5cea8',
+        constant: '#569cd6',
+        userConstant: '#4fc1ff',
+        keyword: '#569cd6',
+        controlKeyword: '#c586c0',
+        operator: '#d4d4d4',
+        function: '#dcdcaa',
+        type: '#4ec9b0',
+        variable: '#9cdcfe',
+        property: '#9cdcfe',
+        propertyJson: '#9cdcfe',
+        tag: '#569cd6',
+        tagPunctuation: '#808080',
+        attribute: '#9cdcfe',
+        cssSelector: '#d7ba7d',
+        cssTag: '#d7ba7d',
+        cssProperty: '#9cdcfe',
+        unit: '#b5cea8',
+        preprocessor: '#569cd6',
+        label: '#c8c8c8',
+        invalid: '#f44747',
+        heading: '#569cd6',
+        strong: '#569cd6',
+        emphasis: '#cccccc',
+      },
+      light: {
+        foreground: '#3b3b3b',
+        comment: '#008000',
+        string: '#a31515',
+        escape: '#ee0000',
+        regexp: '#811f3f',
+        number: '#098658',
+        constant: '#0000ff',
+        userConstant: '#0070c1',
+        keyword: '#0000ff',
+        controlKeyword: '#af00db',
+        operator: '#000000',
+        function: '#795e26',
+        type: '#267f99',
+        variable: '#001080',
+        property: '#001080',
+        propertyJson: '#0451a5',
+        tag: '#800000',
+        tagPunctuation: '#800000',
+        attribute: '#e50000',
+        cssSelector: '#800000',
+        cssTag: '#800000',
+        cssProperty: '#e50000',
+        unit: '#098658',
+        preprocessor: '#0000ff',
+        label: '#000000',
+        invalid: '#cd3131',
+        heading: '#800000',
+        strong: '#000080',
+        emphasis: '#3b3b3b',
+      },
+    }
 
-    /** Syntax palette for the dark theme. */
-    const DARK_SYNTAX = HighlightStyle.define([
-      { tag: tags.comment, color: '#7f848e', fontStyle: 'italic' },
-      { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.operatorKeyword], color: '#c678dd' },
-      { tag: [tags.string, tags.special(tags.string), tags.regexp], color: '#98c379' },
-      { tag: [tags.number, tags.bool, tags.null], color: '#d19a66' },
-      { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#61afef' },
-      { tag: [tags.className, tags.typeName, tags.namespace], color: '#e5c07b' },
-      { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName), tags.propertyName, tags.attributeName], color: '#e06c75' },
-      { tag: [tags.operator, tags.punctuation, tags.bracket], color: '#56b6c2' },
-      { tag: [tags.heading, tags.strong], fontWeight: '600' },
-      { tag: tags.emphasis, fontStyle: 'italic' },
-      { tag: [tags.link, tags.url, tags.escape], color: '#61afef' },
-      { tag: tags.invalid, color: '#e5534b' },
-    ])
+    /** Lezer tag → role, one rule per role of the reference palette. */
+    function syntaxRoleRules(colors) {
+      return [
+        { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: colors.comment },
+        { tag: [tags.string, tags.special(tags.string)], color: colors.string },
+        { tag: tags.escape, color: colors.escape },
+        { tag: tags.regexp, color: colors.regexp },
+        { tag: tags.number, color: colors.number },
+        { tag: [tags.bool, tags.null, tags.self], color: colors.constant },
+        { tag: tags.constant(tags.variableName), color: colors.userConstant },
+        { tag: [tags.keyword, tags.modifier, tags.definitionKeyword, tags.operatorKeyword], color: colors.keyword },
+        { tag: tags.controlKeyword, color: colors.controlKeyword },
+        { tag: [tags.operator, tags.arithmeticOperator, tags.logicOperator, tags.bitwiseOperator, tags.compareOperator, tags.definitionOperator, tags.updateOperator], color: colors.operator },
+        { tag: [tags.function(tags.variableName), tags.function(tags.definition(tags.variableName)), tags.function(tags.propertyName)], color: colors.function },
+        { tag: [tags.typeName, tags.standard(tags.typeName), tags.className, tags.namespace], color: colors.type },
+        { tag: [tags.variableName, tags.propertyName, tags.definition(tags.variableName), tags.definition(tags.propertyName)], color: colors.variable },
+        { tag: tags.attributeName, color: colors.attribute },
+        { tag: tags.tagName, color: colors.tag },
+        { tag: tags.angleBracket, color: colors.tagPunctuation },
+        { tag: tags.unit, color: colors.unit },
+        { tag: [tags.meta, tags.processingInstruction], color: colors.preprocessor },
+        { tag: tags.labelName, color: colors.label },
+        { tag: tags.invalid, color: colors.invalid },
+        { tag: tags.heading, color: colors.heading, fontWeight: 'bold' },
+        { tag: tags.strong, color: colors.strong, fontWeight: 'bold' },
+        { tag: tags.emphasis, color: colors.emphasis, fontStyle: 'italic' },
+        { tag: [tags.link, tags.url], color: colors.function },
+        { tag: tags.character, color: colors.constant },
+      ]
+    }
+
+    /**
+     * Deliberate deltas where one Lezer tag covers two reference scopes: a CSS
+     * selector shares `tagName` with an HTML tag, and a JSON key is a
+     * `propertyName` whose light colour differs from a JavaScript property.
+     */
+    const SYNTAX_OVERRIDES = {
+      css: {
+        dark: [
+          { tag: [tags.tagName, tags.className, tags.labelName], color: '#d7ba7d' },
+          { tag: tags.propertyName, color: '#9cdcfe' },
+          { tag: tags.atom, color: '#dcdcaa' },
+          { tag: tags.color, color: '#ce9178' },
+          { tag: tags.variableName, color: '#9cdcfe' },
+        ],
+        light: [
+          { tag: [tags.tagName, tags.className, tags.labelName], color: '#800000' },
+          { tag: tags.propertyName, color: '#e50000' },
+          { tag: tags.atom, color: '#795e26' },
+          { tag: tags.color, color: '#0451a5' },
+          { tag: tags.variableName, color: '#e50000' },
+        ],
+      },
+      json: {
+        dark: [
+          { tag: tags.propertyName, color: '#9cdcfe' },
+        ],
+        light: [
+          { tag: tags.propertyName, color: '#0451a5' },
+        ],
+      },
+      batch: {
+        dark: [
+          { tag: tags.definition(tags.variableName), color: '#dcdcaa' },
+        ],
+        light: [
+          { tag: tags.definition(tags.variableName), color: '#795e26' },
+        ],
+      },
+    }
+
+    /** Palette family of a file, or null when the base roles suffice. */
+    function syntaxGroupOf(path) {
+      switch (extensionOf(path)) {
+        case 'json':
+        case 'jsonc': return 'json'
+        case 'css':
+        case 'scss':
+        case 'less': return 'css'
+        case 'bat':
+        case 'cmd': return 'batch'
+        default: return null
+      }
+    }
+
+    // A HighlightStyle allocates a style module, so each (family, theme) pair is
+    // built once and shared by every document that needs it.
+    const syntaxStyles = new Map()
+    function syntaxStyleFor(path, dark) {
+      const group = syntaxGroupOf(path)
+      const key = `${group ?? ''}|${dark ? 'dark' : 'light'}`
+      let style = syntaxStyles.get(key)
+      if (style === undefined) {
+        const colors = dark ? SYNTAX_ROLES.dark : SYNTAX_ROLES.light
+        const overrides = group === null ? [] : (SYNTAX_OVERRIDES[group]?.[dark ? 'dark' : 'light'] ?? [])
+        style = HighlightStyle.define([...syntaxRoleRules(colors), ...overrides])
+        syntaxStyles.set(key, style)
+      }
+      return style
+    }
 
     /** Columns of leading whitespace, with tabs expanded by `tabSize`. */
     function indentColumns(text, tabSize) {
@@ -5740,7 +6074,9 @@ window.__ModuleLoader__.load({
       const errorInk = dark ? '#ff7b72' : '#d1242f'
       const guideInk = dark ? 'rgba(255,255,255,.13)' : 'rgba(0,0,0,.13)'
       return EditorView.theme({
-        '&': { height: '100%', backgroundColor: 'transparent', color: 'inherit', fontSize: 'inherit' },
+        // The reference editor paints its own canvas: dark #1F1F1F on #CCCCCC,
+        // light #FFFFFF on #3B3B3B (editor.colors of the palette spec).
+        '&': { height: '100%', backgroundColor: dark ? '#1f1f1f' : '#ffffff', color: dark ? '#cccccc' : '#3b3b3b', fontSize: 'inherit' },
         '&.cm-focused': { outline: 'none' },
         '.cm-scroller': {
           fontFamily: "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
@@ -6797,7 +7133,7 @@ window.__ModuleLoader__.load({
         const themeCompartment = new Compartment()
         const themeExtensions = () => [
           editorTheme(isDarkTheme()),
-          syntaxHighlighting(isDarkTheme() ? DARK_SYNTAX : LIGHT_SYNTAX),
+          syntaxHighlighting(syntaxStyleFor(path, isDarkTheme())),
         ]
         const updateListener = EditorView.updateListener.of((update) => {
           if (update.docChanged) {
