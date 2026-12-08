@@ -746,9 +746,13 @@ window.__ModuleLoader__.load({
       if (settingsForm === undefined || pendingSettingsWrites > 0) return
       const snapshot = settingsForm.getSnapshot()
       if (snapshot.status !== 'ready' || snapshot.value === undefined) return
+      // Only values the user saved on the Host are authoritative. A key the user
+      // never set reads back as the schema default (now `vscode` for the icon
+      // theme), and adopting it would silently undo the local choice.
+      const saved = snapshot.user !== null && typeof snapshot.user === 'object' ? snapshot.user : {}
       if (!settingsMigrationDone && snapshot.writable) {
         settingsMigrationDone = true
-        const user = snapshot.user !== null && typeof snapshot.user === 'object' ? snapshot.user : {}
+        const user = saved
         const ops = []
         if (!('zoom' in user) && settingsValues.zoom !== SETTINGS_DEFAULTS.zoom) {
           ops.push({ op: 'set', path: ['zoom'], value: settingsValues.zoom })
@@ -782,6 +786,7 @@ window.__ModuleLoader__.load({
       let changed = false
       const next = { ...settingsValues }
       for (const key of SETTINGS_KEYS) {
+        if (!(key in saved)) continue
         const raw = snapshot.value[key]
         const value = key === 'iconTheme' && typeof raw === 'string' ? normalizeIconTheme(raw) : raw
         if (value !== undefined && next[key] !== value) {
