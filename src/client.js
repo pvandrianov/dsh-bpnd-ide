@@ -17,7 +17,7 @@ import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLi
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, selectAll, undoDepth, redoDepth } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { search, SearchQuery, setSearchQuery, openSearchPanel, closeSearchPanel, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
+import { search, SearchQuery, setSearchQuery, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
@@ -6722,7 +6722,6 @@ window.__ModuleLoader__.load({
       const applyFind = useCallback((selectFirst) => {
         const view = viewRef.current
         if (view === null) return
-        openSearchPanel(view)
         const query = makeFindQuery()
         view.dispatch({ effects: setSearchQuery.of(query) })
         if (selectFirst && query.valid && query.search !== '') {
@@ -6751,7 +6750,6 @@ window.__ModuleLoader__.load({
         if (view === null) return
         const query = makeFindQuery()
         if (!query.valid || query.search === '') return
-        openSearchPanel(view)
         view.dispatch({ effects: setSearchQuery.of(query) })
         const match = direction > 0 ? nextFindMatch(query) : prevFindMatch(query)
         if (match !== undefined) selectFindMatch(match)
@@ -6763,7 +6761,6 @@ window.__ModuleLoader__.load({
         if (view === null) return
         const query = makeFindQuery()
         if (!query.valid || query.search === '') return
-        openSearchPanel(view)
         view.dispatch({ effects: setSearchQuery.of(query) })
         if (all) replaceAll(view)
         else replaceNext(view)
@@ -6795,7 +6792,9 @@ window.__ModuleLoader__.load({
         setFindStats({ total: 0, index: 0, capped: false })
         const view = viewRef.current
         if (view !== null) {
-          closeSearchPanel(view)
+          // The built-in panel is never mounted, so the match highlighting is
+          // dropped by clearing the query instead of closing that panel.
+          view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: '' })) })
           view.focus()
         }
       }, [])
@@ -6914,7 +6913,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const view = viewRef.current
         if (!findOpen) {
-          if (view !== null) closeSearchPanel(view)
+          // No built-in panel is mounted: hiding it with CSS gave it a zero
+          // rectangle, and CodeMirror then treated that rectangle as a covered
+          // margin that clipped the scroll box to zero (runaway drag-scroll).
           setFindStats({ total: 0, index: 0, capped: false })
           return undefined
         }
@@ -7770,6 +7771,7 @@ window.__ModuleLoader__.load({
                 }
               },
             }),
+            h('div', { className: 'bpnd-find-controls' },
             h('span', { className: 'bpnd-find-count', 'aria-live': 'polite' }, findCountText),
             h('button', {
               type: 'button',
@@ -7816,6 +7818,7 @@ window.__ModuleLoader__.load({
               onMouseDown: (event) => event.preventDefault(),
               onClick: closeFind,
             }, h(FindCloseIcon, null)),
+            ),
           ),
           findReplaceOpen ? h('div', { className: 'bpnd-find-row' },
             h('span', { className: 'bpnd-find-gutter' }),
@@ -7839,6 +7842,7 @@ window.__ModuleLoader__.load({
                 }
               },
             }),
+            h('div', { className: 'bpnd-find-controls' },
             h('button', {
               type: 'button',
               className: 'bpnd-find-btn',
@@ -7857,6 +7861,7 @@ window.__ModuleLoader__.load({
               onMouseDown: (event) => event.preventDefault(),
               onClick: () => runReplace(true),
             }, h(ReplaceAllIcon, null)),
+            ),
           ) : null,
         )
         : null
@@ -8537,30 +8542,41 @@ window.__ModuleLoader__.load({
       .bpnd-layout-splitter.is-column { cursor: row-resize; }
       .bpnd-layout-splitter:hover, .bpnd-panel.is-resizing .bpnd-layout-splitter { background: rgba(112,168,255,.45); }
       .bpnd-group { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-      .bpnd-group.is-active { box-shadow: inset 0 0 0 1px rgba(112,168,255,.32); }
-      .bpnd-group.is-active .bpnd-doc-tabs { box-shadow: inset 0 -2px 0 rgba(112,168,255,.5); }
+      .bpnd-group.is-active { box-shadow: inset 0 0 0 1px rgba(127,127,127,.18); }
       .bpnd-group-tabs { height: 2.2em; min-height: 2.2em; box-sizing: border-box; }
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
-      .bpnd-group-actions { margin-left: auto; position: sticky; right: 0; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: rgba(127,127,127,.08); }
+      .bpnd-group-actions { margin-left: auto; position: sticky; right: 0; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; }
+      [data-ds-dark-theme] .bpnd-group-actions { background: #181818; }
       .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
       .bpnd-group-action:hover:not(:disabled) { opacity: 1; background: rgba(127,127,127,.18); }
       .bpnd-group-action:disabled { opacity: .25; cursor: default; }
       .bpnd-group-bodies { min-width: 0; }
       .bpnd-group-empty { padding: 1em .5em; }
-      .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.18); scrollbar-width: thin; }
-      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .35em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; opacity: .68; border-right: 1px solid rgba(127,127,127,.14); }
-      .bpnd-doc-tab:hover { background: rgba(127,127,127,.08); opacity: 1; }
-      .bpnd-doc-tab.is-active { background: rgba(127,127,127,.14); opacity: 1; box-shadow: inset 0 -2px 0 rgba(112,168,255,.8); }
+      /* Tab strip of the reference editor: a #181818 bar, the active tab painted
+         in the editor colour with a blue cap, no separators between tabs. */
+      .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; background: #f8f8f8; border-bottom: 1px solid #e5e5e5; scrollbar-width: thin; }
+      [data-ds-dark-theme] .bpnd-doc-tabs { background: #181818; border-bottom-color: #2b2b2b; }
+      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .3em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; color: #6e6e6e; }
+      [data-ds-dark-theme] .bpnd-doc-tab { color: #9d9d9d; }
+      .bpnd-doc-tab:hover { background: #e8e8e8; color: #000000; }
+      [data-ds-dark-theme] .bpnd-doc-tab:hover { background: #2a2d2e; color: #d4d4d4; }
+      .bpnd-doc-tab.is-active { background: #ffffff; color: #000000; box-shadow: inset 0 2px 0 #005fb8; }
+      [data-ds-dark-theme] .bpnd-doc-tab.is-active { background: #1f1f1f; color: #cccccc; box-shadow: inset 0 2px 0 #0078d4; }
+      .bpnd-doc-tab.is-active:hover { background: #ffffff; }
+      [data-ds-dark-theme] .bpnd-doc-tab.is-active:hover { background: #1f1f1f; }
       /* Tabs of a non-focused group fade together with their label, so the
          focused group's tab is obvious; the editor body keeps full contrast. */
-      .bpnd-group:not(.is-active) .bpnd-doc-tab { opacity: .45; }
-      .bpnd-group:not(.is-active) .bpnd-doc-tab.is-active { opacity: .6; }
-      .bpnd-group:not(.is-active) .bpnd-doc-tab:hover { opacity: .8; }
+      .bpnd-group:not(.is-active) .bpnd-doc-tab { opacity: .72; }
+      .bpnd-group:not(.is-active) .bpnd-doc-tab.is-active { opacity: .88; }
+      .bpnd-group:not(.is-active) .bpnd-doc-tab:hover { opacity: 1; }
       .bpnd-doc-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-doc-dirty { flex: 0 0 auto; color: #e5534b; font-size: .9em; line-height: 1; }
       .bpnd-doc-save { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: inherit; opacity: .62; cursor: pointer; font: inherit; line-height: 1; padding: .15em .22em; border-radius: 3px; }
       .bpnd-doc-save:hover { opacity: 1; background: rgba(127,127,127,.22); }
-      .bpnd-doc-close { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: .15em .25em; border-radius: 3px; }
+      /* Like the reference: the close mark belongs to the active tab, and shows
+         up on hover for the others. */
+      .bpnd-doc-close { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: 0; cursor: pointer; font: inherit; line-height: 1; padding: .15em .25em; border-radius: 3px; }
+      .bpnd-doc-tab:hover .bpnd-doc-close, .bpnd-doc-tab.is-active .bpnd-doc-close { opacity: .75; }
       .bpnd-doc-close:hover { opacity: 1; background: rgba(127,127,127,.22); }
       .bpnd-doc-bodies { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; font-size: var(--bpnd-content-zoom, 1em); }
       .bpnd-doc-body { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
@@ -8610,7 +8626,10 @@ window.__ModuleLoader__.load({
 
       /* File area: the editor fills the pane; the paged preview stays for big files. */
       .bpnd-editor-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
-      .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .35em; padding: .3em .8em; border-bottom: 1px solid rgba(127,127,127,.14); }
+      /* The strip above a document (search lens, Browser/Source switch) sits on
+         the editor canvas and shares its colour. */
+      .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .35em; padding: .3em .8em; border-bottom: 1px solid #e5e5e5; background: #ffffff; }
+      [data-ds-dark-theme] .bpnd-doc-toolbar { border-bottom-color: #2b2b2b; background: #1f1f1f; }
       .bpnd-doc-toolbar-left, .bpnd-doc-toolbar-actions { display: flex; align-items: center; gap: .35em; min-width: 0; }
       .bpnd-tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid rgba(127,127,127,.25); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 1em; line-height: 1; cursor: pointer; opacity: .75; }
       .bpnd-tool-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); opacity: 1; }
@@ -8655,13 +8674,20 @@ window.__ModuleLoader__.load({
       .bpnd-image-tool { background: transparent; border: 0; color: inherit; font: inherit; font-size: .8em; line-height: 1.7; padding: 0 .4em; border-radius: 4px; cursor: pointer; }
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
       .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
-      .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(34em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: flex; flex-direction: column; gap: .28em; padding: .35em; border: 1px solid rgba(127,127,127,.35); border-radius: 5px; background: #f6f7f9; color: #62666b; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); }
-      [data-ds-dark-theme] .bpnd-find { background: #141d2f; color: #cccccc; }
-      .bpnd-find-row { display: flex; align-items: center; gap: .25em; flex-wrap: wrap; }
-      .bpnd-find-input { flex: 1 1 7em; min-width: 5em; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid rgba(127,127,127,.35); border-radius: 3px; background: #fff; color: #62666b; font: inherit; }
-      [data-ds-dark-theme] .bpnd-find-input { background: #0f1726; color: #cccccc; }
-      .bpnd-find-count { flex: 0 0 auto; min-width: 4em; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
+      /* The find card shares the canvas with the code, so the strip around it is
+         painted in the editor colour instead of the panel colour. */
+      .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; background: #ffffff; }
+      [data-ds-dark-theme] .bpnd-cm-wrap { background: #1f1f1f; }
+      /* The find card is a normal block above the editor, so the code is pushed
+         down instead of being covered. The runaway drag-scroll it used to cause
+         came from the hidden built-in panel, not from this layout. */
+      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(38em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: grid; grid-template-columns: 1.9em minmax(0, 1fr) auto; align-items: center; gap: .28em .25em; padding: .35em; border: 1px solid #d4d4d4; border-radius: 5px; background: #ffffff; color: #3b3b3b; box-shadow: 0 .35em 1.2em rgba(0,0,0,.18); }
+      [data-ds-dark-theme] .bpnd-find { background: #1f1f1f; border-color: #3c3c3c; color: #cccccc; box-shadow: 0 .35em 1.2em rgba(0,0,0,.45); }
+      .bpnd-find-row { display: contents; }
+      .bpnd-find-controls { display: flex; align-items: center; gap: .2em; justify-self: start; }
+      .bpnd-find-input { min-width: 0; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid #d4d4d4; border-radius: 3px; background: #ffffff; color: #3b3b3b; font: inherit; }
+      [data-ds-dark-theme] .bpnd-find-input { background: #2a2a2a; border-color: #3c3c3c; color: #cccccc; }
+      .bpnd-find-count { flex: 0 0 auto; min-width: 0; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
       .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; font: inherit; font-size: 1em; cursor: pointer; opacity: .72; }
       .bpnd-find-gutter { flex: 0 0 auto; width: 1.9em; }
       .bpnd-find-btn:hover { background: rgba(127,127,127,.18); opacity: 1; }
