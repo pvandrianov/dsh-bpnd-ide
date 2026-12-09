@@ -3219,6 +3219,7 @@ window.__ModuleLoader__.load({
       const gotoSeq = useRef(0)
       const chatDrag = useRef(null)
       const tabDragBlocked = useRef(false)
+      const tabStrips = useRef(new Map())
       const insertChatRef = useRef(insertChatRefs)
       insertChatRef.current = insertChatRefs
 
@@ -4268,6 +4269,22 @@ window.__ModuleLoader__.load({
 
       const splitCounts = countSplits(layout)
 
+      // Keep the active tab in view. A strip that overflows scrolls horizontally,
+      // and a tab opened at the end used to land past the right edge, so the user
+      // had to drag the scrollbar to find the tab they had just opened.
+      useEffect(() => {
+        for (const strip of tabStrips.current.values()) {
+          const active = strip.querySelector('.bpnd-doc-tab.is-active')
+          if (active === null) continue
+          const left = active.offsetLeft
+          const right = left + active.offsetWidth
+          const viewLeft = strip.scrollLeft
+          const viewRight = viewLeft + strip.clientWidth
+          if (left < viewLeft) strip.scrollLeft = left
+          else if (right > viewRight) strip.scrollLeft = right - strip.clientWidth
+        }
+      }, [docs, groupActive])
+
       const renderGroup = (groupId) => {
         const group = groups.find((entry) => entry.id === groupId) ?? { id: groupId }
         const groupDocs = docs.filter((doc) => doc.group === groupId)
@@ -4277,7 +4294,15 @@ window.__ModuleLoader__.load({
           className: 'bpnd-group' + (group.id === activeGroupId ? ' is-active' : ''),
           onMouseDownCapture: () => setActiveGroupId(groupId),
         },
-              h('div', { className: 'bpnd-doc-tabs bpnd-group-tabs', role: 'tablist' },
+              h('div', { className: 'bpnd-group-header' },
+              h('div', {
+                className: 'bpnd-doc-tabs bpnd-group-tabs',
+                role: 'tablist',
+                ref: (node) => {
+                  if (node === null) tabStrips.current.delete(groupId)
+                  else tabStrips.current.set(groupId, node)
+                },
+              },
                 groupDocs.map((doc) => h('div', {
                   key: doc.id,
                   className: 'bpnd-doc-tab' + (doc.path === groupActivePath ? ' is-active' : ''),
@@ -4339,7 +4364,8 @@ window.__ModuleLoader__.load({
                     onClick: (event) => { event.stopPropagation(); close(doc.id) },
                   }, '×'),
                 )),
-                h('div', { className: 'bpnd-group-actions' },
+              ),
+              h('div', { className: 'bpnd-group-actions' },
                   h('button', {
                     type: 'button',
                     className: 'bpnd-group-action',
@@ -8544,8 +8570,12 @@ window.__ModuleLoader__.load({
       .bpnd-group { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
       .bpnd-group.is-active { box-shadow: inset 0 0 0 1px rgba(127,127,127,.18); }
       .bpnd-group-tabs { height: 2.2em; min-height: 2.2em; box-sizing: border-box; }
+      /* The split buttons live beside the scrolling strip, not over it: inside the
+         scroller they stuck to its right edge and covered the last tab. */
+      .bpnd-group-header { display: flex; align-items: stretch; flex: 0 0 auto; height: 2.2em; min-width: 0; background: #f8f8f8; border-bottom: 1px solid #e5e5e5; }
+      [data-ds-dark-theme] .bpnd-group-header { background: #181818; border-bottom-color: #2b2b2b; }
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
-      .bpnd-group-actions { margin-left: auto; position: sticky; right: 0; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; }
+      .bpnd-group-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; border-left: 1px solid rgba(127,127,127,.18); }
       [data-ds-dark-theme] .bpnd-group-actions { background: #181818; }
       .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
       .bpnd-group-action:hover:not(:disabled) { opacity: 1; background: rgba(127,127,127,.18); }
@@ -8554,8 +8584,8 @@ window.__ModuleLoader__.load({
       .bpnd-group-empty { padding: 1em .5em; }
       /* Tab strip of the reference editor: a #181818 bar, the active tab painted
          in the editor colour with a blue cap, no separators between tabs. */
-      .bpnd-doc-tabs { display: flex; flex: 0 0 auto; align-items: stretch; overflow-x: auto; overflow-y: hidden; background: #f8f8f8; border-bottom: 1px solid #e5e5e5; scrollbar-width: thin; }
-      [data-ds-dark-theme] .bpnd-doc-tabs { background: #181818; border-bottom-color: #2b2b2b; }
+      .bpnd-doc-tabs { display: flex; flex: 1 1 auto; min-width: 0; align-items: stretch; overflow-x: auto; overflow-y: hidden; background: #f8f8f8; scrollbar-width: thin; }
+      [data-ds-dark-theme] .bpnd-doc-tabs { background: #181818; }
       .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .3em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; color: #6e6e6e; }
       [data-ds-dark-theme] .bpnd-doc-tab { color: #9d9d9d; }
       .bpnd-doc-tab:hover { background: #e8e8e8; color: #000000; }
