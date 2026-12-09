@@ -42,8 +42,16 @@ const CREATE_COMMAND = 'bpnd-ide'
 /** Largest file the panel opens in the editor, in bytes. */
 const EDIT_LIMIT = 32 * 1024 * 1024
 
-/** Windows-reserved device names, with or without an extension. */
+/** Windows-only reserved device names, with or without an extension. */
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
+
+/** Characters the running platform forbids in one entry name. */
+const FORBIDDEN_NAME = process.platform === 'win32'
+  ? /[\\/:*?"<>|\u0000-\u001f]/u
+  : /[\\/\u0000]/u
+
+/** Whether the platform reserves device names and rejects trailing dots/spaces. */
+const WINDOWS_NAMES = process.platform === 'win32'
 
 /**
  * Validate one workspace-root entry name.
@@ -53,9 +61,9 @@ const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
 function entryNameError(name) {
   if (name.length === 0 || name.length > 255) return 'invalid-name'
   if (name === '.' || name === '..') return 'invalid-name'
-  if (/[\\/:*?"<>|\u0000-\u001f]/u.test(name)) return 'invalid-name'
-  if (/[. ]$/u.test(name)) return 'invalid-name'
-  if (RESERVED_NAME.test(name)) return 'invalid-name'
+  if (FORBIDDEN_NAME.test(name)) return 'invalid-name'
+  if (WINDOWS_NAMES && /[. ]$/u.test(name)) return 'invalid-name'
+  if (WINDOWS_NAMES && RESERVED_NAME.test(name)) return 'invalid-name'
   return undefined
 }
 
