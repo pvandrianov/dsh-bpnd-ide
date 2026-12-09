@@ -16,10 +16,11 @@
  * panel reads bytes through `workspaceFiles.readBytes` instead.
  */
 
-import { constants } from 'node:fs'
+import { constants, readFileSync } from 'node:fs'
 import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
 import {
   ALIAS_RE,
   ROOT_ID_RE,
@@ -73,21 +74,6 @@ function relativeDirError(dir) {
 }
 
 /**
- * Whether a canonical path is the workspace root or inside it.
- * @param parent - canonical path to test.
- * @param base - canonical workspace root.
- * @returns true for the root itself and its descendants.
- */
-function insideWorkspace(parent, base) {
-  if (process.platform === 'win32') {
-    const candidate = parent.toLowerCase()
-    const root = base.toLowerCase()
-    return candidate === root || candidate.startsWith(`${root}${sep}`)
-  }
-  return parent === base || parent.startsWith(`${base}${sep}`)
-}
-
-/**
  * Resolve the receiving Session's workspace root to its canonical form.
  * @param ctx - host context carrying the Session store.
  * @param invocation - command invocation with the receiving Agent.
@@ -130,6 +116,47 @@ async function resolveParent(baseReal, dir) {
 /** Attached folders of the profile (M9); the model-facing list is live. */
 let roots = []
 
+/**
+ * Path of the profile-owned roots file. The profile folder is the one place
+ * that survives restarts, port changes and a browser without local storage.
+ * `BPND_IDE_ROOTS_FILE` overrides it for the probe tests.
+ */
+function rootsStorePath() {
+  const override = process.env.BPND_IDE_ROOTS_FILE
+  if (typeof override === 'string' && override !== '') return override
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir !== '') {
+    return join(profileDir, 'bpnd-ide', 'roots.json')
+  }
+  const profile = process.env.DSH_PROFILE ?? 'desktop'
+  return join(homedir(), '.dsh', 'profiles', profile, 'bpnd-ide', 'roots.json')
+}
+
+/** Read the persisted roots; undefined means "no file yet". */
+function loadStoredRoots() {
+  let text
+  try {
+    text = readFileSync(rootsStorePath(), 'utf8')
+  } catch {
+    return undefined
+  }
+  return parseRoots(text)
+}
+
+/** Persist the current roots atomically in the profile. */
+async function saveRoots() {
+  const file = rootsStorePath()
+  const text = JSON.stringify(roots.map(({ id, alias, path, writable }) => ({ id, alias, path, writable })), null, 2)
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+    await writeFile(temporary, text, 'utf8')
+    await rename(temporary, file)
+  } catch (error) {
+    console.warn('[bpnd-ide] cannot persist attached folders:', error)
+  }
+}
+
 /** Cordis service used to grant write access to a live Session; optional. */
 let sandboxPolicy
 
@@ -138,6 +165,84 @@ let directoryPicker
 
 /** Live Session grants: `${agentId}\u0000${rootId}` → `{ path, dispose }`. */
 const writableGrants = new Map()
+
+/** Per-process token of the silent UI bridge; issued to the same origin only. */
+const bridgeToken = randomBytes(16).toString('hex')
+
+/**
+ * Same-origin guard of the UI bridge: the page fetches from the server that
+ * serves it, so a missing Origin (same-origin GET) or a matching Origin is
+ * accepted; anything else is refused.
+ */
+function sameOriginRequest(req) {
+  const origin = req.headers.origin
+  if (origin === undefined) return true
+  try {
+    return new URL(origin).host === req.headers.host
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Silent UI→Host bridge: one same-origin POST carries the JSON action and gets
+ * the same `{ kind, text }` result the slash command returns, so the panel does
+ * not record commands in the session log.
+ */
+function bridgeHandler(ctxOf) {
+  return async (req, res) => {
+    const ctx = ctxOf()
+    res.setHeader('cache-control', 'no-store')
+    if (!sameOriginRequest(req)) {
+      res.statusCode = 403
+      res.end()
+      return
+    }
+    if (req.method === 'GET') {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ token: bridgeToken }))
+      return
+    }
+    if (req.method !== 'POST' || req.headers['x-bpnd-token'] !== bridgeToken) {
+      res.statusCode = 403
+      res.end()
+      return
+    }
+    let body = ''
+    for await (const chunk of req) {
+      body += chunk
+      if (body.length > 4 * 1024 * 1024) {
+        res.statusCode = 413
+        res.end()
+        return
+      }
+    }
+    let request
+    try {
+      request = JSON.parse(body)
+    } catch {
+      res.statusCode = 400
+      res.end()
+      return
+    }
+    const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
+    const payload = request?.payload
+    if (sessionId === '' || payload === null || typeof payload !== 'object') {
+      res.statusCode = 400
+      res.end()
+      return
+    }
+    let result
+    try {
+      result = await handleCommand(ctx, { agent: { id: sessionId }, rawInput: JSON.stringify(payload) })
+    } catch (error) {
+      console.warn('[bpnd-ide] bridge action failed:', error)
+      result = { kind: 'error', text: 'request-failed' }
+    }
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ result }))
+  }
+}
 
 /** The public shape shared by the commands and persisted by the panel. */
 function publicRoot(root) {
@@ -213,6 +318,9 @@ async function attachRoot(ctx, invocation, request) {
 async function rootsInfo(ctx, invocation) {
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  // Reading the list is also the panel's mount call: refresh the writable
+  // grants of this live Session so the model can write without another action.
+  syncWritableGrants(ctx, invocation, roots)
   return {
     kind: 'success',
     text: JSON.stringify({ workspace: workspace.base, roots: roots.map(publicRoot) }),
@@ -266,6 +374,7 @@ async function syncRoots(ctx, invocation, request) {
   }
   roots = next
   syncWritableGrants(ctx, invocation, next)
+  await saveRoots()
   return {
     kind: 'success',
     text: JSON.stringify({ workspace: workspace.base, roots: next.map(publicRoot), errors }),
@@ -394,7 +503,58 @@ async function listDirectory(ctx, invocation, request) {
 }
 
 /**
- * Split one workspace-relative target into its parent folder and basename.
+ * One writable boundary of a Session: the workspace root or an attached folder.
+ * Attached boundaries carry their `writable` flag so mutations can be refused
+ * before they touch the disk.
+ */
+function boundariesOf(workspace) {
+  const list = [{
+    id: '',
+    base: workspace.base,
+    real: workspace.baseReal,
+    writable: true,
+    attached: false,
+  }]
+  for (const root of roots) {
+    if (root.available === false) continue
+    list.push({
+      id: root.id,
+      base: root.path,
+      real: root.path,
+      writable: root.writable === true,
+      attached: true,
+    })
+  }
+  return list
+}
+
+/**
+ * Split one panel path into its boundary and a `/`-joined relative path.
+ * Absolute paths address attached folders; relative paths keep the original
+ * workspace-only behaviour. The longest matching boundary wins.
+ */
+function splitBoundary(workspace, value) {
+  if (typeof value !== 'string' || value.includes('\u0000')) return undefined
+  const list = boundariesOf(workspace)
+  if (isAbsolute(value)) {
+    let found
+    for (const boundary of list) {
+      if (!insidePath(value, boundary.real)) continue
+      if (found === undefined || boundary.real.length > found.real.length) found = boundary
+    }
+    if (found === undefined) return undefined
+    return { boundary: found, rel: relative(found.real, value).split(sep).join('/') }
+  }
+  if (value.includes('\\') || /[\u0000-\u001f]/u.test(value)) return undefined
+  return { boundary: list[0], rel: value }
+}
+
+/** Whether two boundaries are the same root. */
+function sameBoundary(left, right) {
+  return left.attached === right.attached && samePath(left.base, right.base)
+}
+
+/** Split one workspace-relative target into its parent folder and basename.
  * @param path - `/`-joined path from the panel.
  * @returns the parent-relative folder and basename, or undefined when unusable.
  */
@@ -424,12 +584,18 @@ async function createEntry(ctx, invocation, request) {
   if ((kind !== 'file' && kind !== 'folder') || entryNameError(name) !== undefined) {
     return { kind: 'error', text: 'invalid-name' }
   }
-  if (relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const parentReal = await resolveParent(workspace.baseReal, dir)
+  const split = splitBoundary(workspace, dir)
+  if (split === undefined || relativeDirError(split.rel) !== undefined) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  if (split.boundary.attached && !split.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
+  const parentReal = await resolveParent(split.boundary.real, split.rel)
   if (parentReal === undefined) return { kind: 'error', text: 'invalid-path' }
-  if (!insideWorkspace(parentReal, workspace.baseReal)) return { kind: 'error', text: 'invalid-path' }
+  if (!insidePath(parentReal, split.boundary.real)) return { kind: 'error', text: 'invalid-path' }
   const target = join(parentReal, name)
   if (dirname(target) !== parentReal) return { kind: 'error', text: 'invalid-path' }
   try {
@@ -452,13 +618,18 @@ async function createEntry(ctx, invocation, request) {
  * @returns the command result rendered by the dispatching UI.
  */
 async function deleteEntry(ctx, invocation, request) {
-  const parts = relativePathParts(typeof request?.path === 'string' ? request.path : '')
-  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const parentReal = await resolveParent(workspace.baseReal, parts.dir)
+  const split = splitBoundary(workspace, typeof request?.path === 'string' ? request.path : '')
+  if (split === undefined) return { kind: 'error', text: 'invalid-path' }
+  const parts = relativePathParts(split.rel)
+  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
+  if (split.boundary.attached && !split.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
+  const parentReal = await resolveParent(split.boundary.real, parts.dir)
   if (parentReal === undefined) return { kind: 'error', text: 'invalid-path' }
-  if (!insideWorkspace(parentReal, workspace.baseReal)) return { kind: 'error', text: 'invalid-path' }
+  if (!insidePath(parentReal, split.boundary.real)) return { kind: 'error', text: 'invalid-path' }
   const target = join(parentReal, parts.name)
   if (dirname(target) !== parentReal) return { kind: 'error', text: 'invalid-path' }
   try {
@@ -483,14 +654,19 @@ async function deleteEntry(ctx, invocation, request) {
 async function renameEntry(ctx, invocation, request) {
   const oldPath = typeof request?.path === 'string' ? request.path : ''
   const name = typeof request?.name === 'string' ? request.name : ''
-  const parts = relativePathParts(oldPath)
-  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
   if (entryNameError(name) !== undefined) return { kind: 'error', text: 'invalid-name' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const parentReal = await resolveParent(workspace.baseReal, parts.dir)
+  const split = splitBoundary(workspace, oldPath)
+  if (split === undefined) return { kind: 'error', text: 'invalid-path' }
+  const parts = relativePathParts(split.rel)
+  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
+  if (split.boundary.attached && !split.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
+  const parentReal = await resolveParent(split.boundary.real, parts.dir)
   if (parentReal === undefined) return { kind: 'error', text: 'invalid-path' }
-  if (!insideWorkspace(parentReal, workspace.baseReal)) return { kind: 'error', text: 'invalid-path' }
+  if (!insidePath(parentReal, split.boundary.real)) return { kind: 'error', text: 'invalid-path' }
   const source = join(parentReal, parts.name)
   if (dirname(source) !== parentReal) return { kind: 'error', text: 'invalid-path' }
   const destination = join(parentReal, name)
@@ -532,20 +708,22 @@ async function renameEntry(ctx, invocation, request) {
  * @returns the command result carrying the absolute path as its text.
  */
 async function pathEntry(ctx, invocation, request) {
-  const parts = relativePathParts(typeof request?.path === 'string' ? request.path : '')
-  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const parentReal = await resolveParent(workspace.baseReal, parts.dir)
+  const split = splitBoundary(workspace, typeof request?.path === 'string' ? request.path : '')
+  if (split === undefined) return { kind: 'error', text: 'invalid-path' }
+  const parts = relativePathParts(split.rel)
+  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
+  const parentReal = await resolveParent(split.boundary.real, parts.dir)
   if (parentReal === undefined) return { kind: 'error', text: 'invalid-path' }
-  if (!insideWorkspace(parentReal, workspace.baseReal)) return { kind: 'error', text: 'invalid-path' }
+  if (!insidePath(parentReal, split.boundary.real)) return { kind: 'error', text: 'invalid-path' }
   const targetReal = join(parentReal, parts.name)
   try {
     await lstat(targetReal)
   } catch (error) {
     return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'path-failed' }
   }
-  return { kind: 'success', text: join(workspace.base, parts.dir, parts.name) }
+  return { kind: 'success', text: join(split.boundary.base, parts.dir, parts.name) }
 }
 
 /** Reduce CRLF and lone CR to LF, the form the editor exchanges with the Host. */
@@ -648,13 +826,15 @@ function encodeFile(text, encoding, bom) {
  * @returns `{ error }` or `{ target, info }` for a regular file.
  */
 async function resolveFile(ctx, invocation, path) {
-  const parts = relativePathParts(path)
-  if (parts === undefined) return { error: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { error: 'no-workspace' }
-  const parentReal = await resolveParent(workspace.baseReal, parts.dir)
+  const split = splitBoundary(workspace, path)
+  if (split === undefined) return { error: 'invalid-path' }
+  const parts = relativePathParts(split.rel)
+  if (parts === undefined) return { error: 'invalid-path' }
+  const parentReal = await resolveParent(split.boundary.real, parts.dir)
   if (parentReal === undefined) return { error: 'invalid-path' }
-  if (!insideWorkspace(parentReal, workspace.baseReal)) return { error: 'invalid-path' }
+  if (!insidePath(parentReal, split.boundary.real)) return { error: 'invalid-path' }
   const target = join(parentReal, parts.name)
   if (dirname(target) !== parentReal) return { error: 'invalid-path' }
   let info
@@ -670,7 +850,7 @@ async function resolveFile(ctx, invocation, path) {
     } catch {
       return { error: 'read-failed' }
     }
-    if (!insideWorkspace(actual, workspace.baseReal)) return { error: 'invalid-path' }
+    if (!insidePath(actual, split.boundary.real)) return { error: 'invalid-path' }
     try {
       info = await stat(actual)
     } catch {
@@ -678,7 +858,7 @@ async function resolveFile(ctx, invocation, path) {
     }
   }
   if (!info.isFile()) return { error: 'not-regular-file' }
-  return { target: actual, info }
+  return { target: actual, info, boundary: split.boundary }
 }
 
 /**
@@ -696,6 +876,9 @@ async function writeEntry(ctx, invocation, request) {
   if (Buffer.byteLength(content, 'utf8') > EDIT_LIMIT * 2) return { kind: 'error', text: 'too-large' }
   const found = await resolveFile(ctx, invocation, typeof request?.path === 'string' ? request.path : '')
   if (found.error !== undefined) return { kind: 'error', text: found.error }
+  if (found.boundary.attached && !found.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
   let buffer
   try {
     buffer = await readFile(found.target)
@@ -747,12 +930,24 @@ async function writeEntry(ctx, invocation, request) {
 async function moveEntry(ctx, invocation, request) {
   const path = typeof request?.path === 'string' ? request.path : ''
   const dir = typeof request?.dir === 'string' ? request.dir : ''
-  const parts = relativePathParts(path)
-  if (parts === undefined || relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const sourceParent = await resolveParent(workspace.baseReal, parts.dir)
-  if (sourceParent === undefined || !insideWorkspace(sourceParent, workspace.baseReal)) {
+  const sourceSplit = splitBoundary(workspace, path)
+  const targetSplit = splitBoundary(workspace, dir)
+  if (sourceSplit === undefined || targetSplit === undefined) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  if (relativeDirError(targetSplit.rel) !== undefined) return { kind: 'error', text: 'invalid-path' }
+  if (!sameBoundary(sourceSplit.boundary, targetSplit.boundary)) {
+    return { kind: 'error', text: 'cross-root' }
+  }
+  if (sourceSplit.boundary.attached && !sourceSplit.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
+  const parts = relativePathParts(sourceSplit.rel)
+  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
+  const sourceParent = await resolveParent(sourceSplit.boundary.real, parts.dir)
+  if (sourceParent === undefined || !insidePath(sourceParent, sourceSplit.boundary.real)) {
     return { kind: 'error', text: 'invalid-path' }
   }
   const source = join(sourceParent, parts.name)
@@ -762,9 +957,9 @@ async function moveEntry(ctx, invocation, request) {
   } catch (error) {
     return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'move-failed' }
   }
-  if (parts.dir === dir) return { kind: 'success', text: 'moved' }
-  const targetParent = await resolveParent(workspace.baseReal, dir)
-  if (targetParent === undefined || !insideWorkspace(targetParent, workspace.baseReal)) {
+  if (parts.dir === targetSplit.rel) return { kind: 'success', text: 'moved' }
+  const targetParent = await resolveParent(targetSplit.boundary.real, targetSplit.rel)
+  if (targetParent === undefined || !insidePath(targetParent, targetSplit.boundary.real)) {
     return { kind: 'error', text: 'invalid-path' }
   }
   // Refuse to move an entry into itself or below itself. The canonical source
@@ -865,12 +1060,24 @@ async function pasteEntry(ctx, invocation, request) {
   const onExists = request?.onExists === 'replace' ? 'replace' : request?.onExists === 'rename' ? 'rename' : undefined
   const copySuffix = sanitizeCopySuffix(typeof request?.copySuffix === 'string' ? request.copySuffix : '')
   if (mode === undefined) return { kind: 'error', text: 'invalid-request' }
-  const parts = relativePathParts(path)
-  if (parts === undefined || relativeDirError(dir) !== undefined) return { kind: 'error', text: 'invalid-path' }
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const sourceParent = await resolveParent(workspace.baseReal, parts.dir)
-  if (sourceParent === undefined || !insideWorkspace(sourceParent, workspace.baseReal)) {
+  const sourceSplit = splitBoundary(workspace, path)
+  const targetSplit = splitBoundary(workspace, dir)
+  if (sourceSplit === undefined || targetSplit === undefined) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  if (relativeDirError(targetSplit.rel) !== undefined) return { kind: 'error', text: 'invalid-path' }
+  if (!sameBoundary(sourceSplit.boundary, targetSplit.boundary)) {
+    return { kind: 'error', text: 'cross-root' }
+  }
+  if (sourceSplit.boundary.attached && !sourceSplit.boundary.writable) {
+    return { kind: 'error', text: 'read-only' }
+  }
+  const parts = relativePathParts(sourceSplit.rel)
+  if (parts === undefined) return { kind: 'error', text: 'invalid-path' }
+  const sourceParent = await resolveParent(sourceSplit.boundary.real, parts.dir)
+  if (sourceParent === undefined || !insidePath(sourceParent, sourceSplit.boundary.real)) {
     return { kind: 'error', text: 'invalid-path' }
   }
   const source = join(sourceParent, parts.name)
@@ -880,12 +1087,12 @@ async function pasteEntry(ctx, invocation, request) {
   } catch (error) {
     return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'paste-failed' }
   }
-  if (parts.dir === dir) {
+  if (parts.dir === targetSplit.rel) {
     if (mode === 'cut') return { kind: 'error', text: 'same-location' }
     // A copy into its own parent collides with the source; let the caller choose.
   }
-  const targetParent = await resolveParent(workspace.baseReal, dir)
-  if (targetParent === undefined || !insideWorkspace(targetParent, workspace.baseReal)) {
+  const targetParent = await resolveParent(targetSplit.boundary.real, targetSplit.rel)
+  if (targetParent === undefined || !insidePath(targetParent, targetSplit.boundary.real)) {
     return { kind: 'error', text: 'invalid-path' }
   }
   let sourceCanonical
@@ -952,7 +1159,11 @@ async function pasteEntry(ctx, invocation, request) {
     console.warn('[bpnd-ide] paste failed:', error)
     return { kind: 'error', text: mode === 'copy' ? 'copy-failed' : 'move-failed' }
   }
-  return { kind: 'success', text: dir === '' ? name : `${dir}/${name}` }
+  const relPath = targetSplit.rel === '' ? name : `${targetSplit.rel}/${name}`
+  return {
+    kind: 'success',
+    text: targetSplit.boundary.attached ? join(targetSplit.boundary.base, relPath) : relPath,
+  }
 }
 
 /**
@@ -1046,7 +1257,11 @@ const REFERENCE_SECTION = [
  * @param ctx - host context owning the prompt registry and settings service.
  */
 export function apply(ctx, config) {
-  roots = parseRoots(config?.roots)
+  const stored = loadStoredRoots()
+  roots = stored === undefined ? parseRoots(config?.roots) : stored
+  // A profile from before the file store keeps its list in the settings form;
+  // move it into the profile file once.
+  if (stored === undefined && roots.length > 0) void saveRoots()
 
   ctx.effect(() => {
     ctx.systemPrompt.section({
@@ -1078,14 +1293,24 @@ export function apply(ctx, config) {
     child.effect(() => () => { directoryPicker = undefined })
   })
 
+  ctx.inject(['webServer'], (child) => {
+    child.effect(() => child.webServer.register({
+      kind: 'exact',
+      path: '/bpnd-ide',
+      handler: bridgeHandler(() => commandCtx ?? ctx),
+    }), 'bpnd-ide: silent UI bridge')
+  })
+
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
   })
 
   // The panel calls this command with a JSON payload for file actions, reads
   // and saves included. It is a normal slash command, so a user can also run it
-  // by hand.
+  // by hand. It stays as the fallback for deployments without the HTTP bridge.
+  let commandCtx
   ctx.inject(['commands', 'sessions'], (child) => {
+    commandCtx = child
     child.effect(() => child.commands.register({
       name: CREATE_COMMAND,
       description: 'BPND IDE: workspace file actions (create, edit, move, delete)',
@@ -1101,6 +1326,7 @@ export function apply(ctx, config) {
  */
 export const __internals = {
   attachRoot,
+  handleCommand,
   listDirectory,
   rootsInfo,
   syncRoots,

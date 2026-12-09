@@ -327,6 +327,9 @@ window.__ModuleLoader__.load({
         attachPlaceholder: 'Absolute path, Enter to attach',
         attachEmpty: 'No attached folders',
         attachWritable: 'read-write',
+        attachAllowWrite: 'Allow writing',
+        attachReadOnlyHint: 'Read-only. Right-click the folder and choose “Allow writing”.',
+        attachWritableHint: 'Writing is allowed for this folder.',
         attachDetach: 'Detach folder',
         detachTitle: 'Detach folder?',
         detachConfirm: 'Detach',
@@ -497,6 +500,9 @@ window.__ModuleLoader__.load({
         attachPlaceholder: 'Абсолютный путь, Enter — подключить',
         attachEmpty: 'Нет подключённых папок',
         attachWritable: 'запись',
+        attachAllowWrite: 'Разрешить запись',
+        attachReadOnlyHint: 'Только чтение. Правый клик по папке — «Разрешить запись».',
+        attachWritableHint: 'Запись в эту папку разрешена.',
         attachDetach: 'Отсоединить папку',
         detachTitle: 'Отсоединить папку?',
         detachConfirm: 'Отсоединить',
@@ -705,9 +711,8 @@ window.__ModuleLoader__.load({
       menuZoom: 1,
       showHidden: false,
       iconTheme: ICON_THEME_VSCODE,
-      roots: '',
     })
-    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme', 'roots']
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -735,7 +740,6 @@ window.__ModuleLoader__.load({
           if (typeof raw.iconTheme === 'string') {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
           }
-          if (typeof raw.roots === 'string') local.roots = raw.roots
         }
       } catch { /* ignore broken or unavailable storage */ }
       return local
@@ -2365,20 +2369,25 @@ window.__ModuleLoader__.load({
       return `${String(dir).replace(/[\\/]+$/u, '')}/${name}`
     }
 
-    /** Parse the persisted `roots` setting; a broken value means no folders. */
-    function parseAttachedRoots(text) {
-      if (typeof text !== 'string' || text.trim() === '') return []
-      let data
-      try {
-        data = JSON.parse(text)
-      } catch {
-        return []
+    /** Keep only the fields the Host returns for one attached root. */
+    function rootEntry(item) {
+      return {
+        id: item.id,
+        alias: item.alias,
+        path: item.path,
+        writable: item.writable === true,
+        available: item.available !== false,
       }
-      if (!Array.isArray(data)) return []
-      return data
-        .filter((item) => item !== null && typeof item === 'object'
-          && typeof item.id === 'string' && typeof item.alias === 'string' && typeof item.path === 'string')
-        .map((item) => ({ id: item.id, alias: item.alias, path: item.path, writable: item.writable === true }))
+    }
+
+    /** Whether two listings look the same (names and kinds). */
+    function sameEntries(left, right) {
+      if (left === undefined || right === undefined) return false
+      if (left.length !== right.length) return false
+      for (let index = 0; index < left.length; index += 1) {
+        if (left[index].name !== right[index].name || left[index].kind !== right[index].kind) return false
+      }
+      return true
     }
 
     /** Localized reason for a refused attach or list call. */
@@ -2401,8 +2410,7 @@ window.__ModuleLoader__.load({
      * so this component only renders and reads folders through the Host command.
      */
     function AttachedFolders({ sessionId, remote, t, dark, iconTheme, attachSerial }) {
-      const stored = useSettingsValue('roots')
-      const roots = useMemo(() => parseAttachedRoots(stored), [stored])
+      const [roots, setRoots] = useState([])
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [attaching, setAttaching] = useState(false)
@@ -2419,6 +2427,21 @@ window.__ModuleLoader__.load({
         alive.current = true
         return () => { alive.current = false }
       }, [])
+
+      // The Host owns the list in a profile file, so a restart and a new port
+      // keep the attached folders. This call also refreshes writable grants.
+      useEffect(() => {
+        let cancelled = false
+        void (async () => {
+          const result = await runFileAction(remote, sessionId, { action: 'roots' }, ATTACH_TIMEOUT)
+          if (cancelled || !alive.current || !result?.ok) return
+          try {
+            const data = JSON.parse(result.text)
+            if (Array.isArray(data.roots)) setRoots(data.roots.map(rootEntry))
+          } catch { /* keep the empty list */ }
+        })()
+        return () => { cancelled = true }
+      }, [remote, sessionId])
 
       // Drop cached listings of folders that are no longer attached, so a
       // detached and re-attached folder is always read fresh.
@@ -2459,30 +2482,40 @@ window.__ModuleLoader__.load({
         } else {
           setError('')
         }
-        settingsSet('roots', JSON.stringify(data.roots.map(({ id, alias, path, writable }) => ({ id, alias, path, writable }))))
+        setRoots(data.roots.map(rootEntry))
         return true
       }, [remote, sessionId, t])
 
-      const loadDir = useCallback(async (dir) => {
+      const fetchDir = useCallback(async (dir) => {
         const result = await runFileAction(remote, sessionId, { action: 'list', path: dir }, ATTACH_TIMEOUT)
-        if (!result?.ok) {
-          if (alive.current) setError(attachErrorText(result?.code, t))
-          return
-        }
-        let entries = []
+        if (!result?.ok) return undefined
         try {
           const data = JSON.parse(result.text)
-          if (Array.isArray(data.entries)) entries = data.entries
+          return Array.isArray(data.entries) ? data.entries : []
         } catch {
-          entries = []
+          return undefined
         }
-        if (!alive.current) return
+      }, [remote, sessionId])
+
+      const applyDir = useCallback((dir, entries) => {
         setChildren((prev) => {
+          const before = prev.get(dir)
+          if (before !== undefined && sameEntries(before, entries)) return prev
           const next = new Map(prev)
           next.set(dir, entries)
           return next
         })
-      }, [remote, sessionId, t])
+      }, [])
+
+      const loadDir = useCallback(async (dir) => {
+        const entries = await fetchDir(dir)
+        if (!alive.current) return
+        if (entries === undefined) {
+          setError(t('error'))
+          return
+        }
+        applyDir(dir, entries)
+      }, [fetchDir, applyDir, t])
 
       const toggle = (dir) => {
         setExpanded((prev) => {
@@ -2490,11 +2523,69 @@ window.__ModuleLoader__.load({
           if (next.has(dir)) next.delete(dir)
           else {
             next.add(dir)
-            if (!children.has(dir)) void loadDir(dir)
+            // Always re-read on expand: external folders have no change feed,
+            // so the cached listing may be stale (new files, other programs).
+            void loadDir(dir)
           }
           return next
         })
       }
+
+      /** Drop cached listings under one root and re-read its visible head. */
+      const refreshRoot = (root) => {
+        setRootMenu(null)
+        setChildren((prev) => {
+          const next = new Map(prev)
+          for (const dir of [...next.keys()]) {
+            if (dir === root.path || dir.startsWith(`${root.path}/`) || dir.startsWith(`${root.path}\\`)) {
+              next.delete(dir)
+            }
+          }
+          return next
+        })
+        if (expanded.has(root.path)) void loadDir(root.path)
+      }
+
+      // Live updates for attached folders: the HTTP bridge keeps these reads
+      // out of the session log, so a short poll is cheap and silent. Skip it
+      // entirely when the bridge is unavailable (the command fallback logs).
+      useEffect(() => {
+        if (expanded.size === 0) return undefined
+        let cancelled = false
+        let timer
+        const schedule = () => {
+          if (!cancelled) timer = setTimeout(() => { void tick() }, 800)
+        }
+        const tick = async () => {
+          if (cancelled) return
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            schedule()
+            return
+          }
+          const token = await bridgeTokenValue()
+          if (token === undefined) {
+            schedule()
+            return
+          }
+          for (const dir of [...expanded].slice(0, 40)) {
+            if (cancelled) return
+            const entries = await bridgeAction(sessionId, { action: 'list', path: dir }, ATTACH_TIMEOUT)
+            if (cancelled) return
+            if (entries?.ok === true) {
+              try {
+                const data = JSON.parse(entries.text)
+                if (Array.isArray(data.entries)) applyDir(dir, data.entries)
+              } catch { /* keep the previous listing */ }
+            }
+          }
+          schedule()
+        }
+        schedule()
+        return () => {
+          cancelled = true
+          clearTimeout(timer)
+        }
+      }, [expanded, sessionId, applyDir])
 
       const attach = async (value) => {
         const path = String(value ?? draft).trim().replace(/^"(.*)"$/u, '$1')
@@ -2557,6 +2648,15 @@ window.__ModuleLoader__.load({
 
       const detach = async (id) => {
         await persist(roots.filter((root) => root.id !== id))
+      }
+
+      /** Flip the write permission of one root and mirror it to the Host. */
+      const toggleWritable = async (id) => {
+        setRootMenu(null)
+        const next = roots.map((root) => (
+          root.id === id ? { ...root, writable: !root.writable } : root
+        ))
+        await persist(next)
       }
 
       // The tree menu asks for a chooser by bumping this serial; the picker
@@ -2671,7 +2771,7 @@ window.__ModuleLoader__.load({
               onContextMenu: (event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                setRootMenu({ id: root.id, alias: root.alias, x: event.clientX, y: event.clientY })
+                setRootMenu({ id: root.id, alias: root.alias, writable: root.writable, x: event.clientX, y: event.clientY })
               },
             },
               chevronFor(true, isOpen),
@@ -2679,6 +2779,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'bpnd-att-name' }, root.alias),
               h('span', {
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
+                title: root.writable ? t('attachWritableHint') : t('attachReadOnlyHint'),
               }, root.writable ? t('attachWritable') : t('readOnly')),
             ),
             isOpen ? renderEntries(root.path, 1) : null,
@@ -2716,6 +2817,27 @@ window.__ModuleLoader__.load({
           role: 'menu',
           style: { left: `${rootMenu.x}px`, top: `${rootMenu.y}px` },
         },
+          h('button', {
+            type: 'button', role: 'menuitemcheckbox',
+            'aria-checked': rootMenu.writable === true,
+            className: 'bpnd-menu-item',
+            onClick: () => { void toggleWritable(rootMenu.id) },
+          },
+            h('span', { className: 'bpnd-menu-check' }, rootMenu.writable ? '✓' : ''),
+            h('span', null, t('attachAllowWrite')),
+          ),
+          h('button', {
+            type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+            onClick: () => {
+              const root = roots.find((entry) => entry.id === rootMenu.id)
+              if (root === undefined) setRootMenu(null)
+              else refreshRoot(root)
+            },
+          },
+            h('span', { className: 'bpnd-menu-check' }),
+            h('span', null, t('refresh')),
+          ),
+          h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
           h('button', {
             type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
             onClick: () => {
@@ -5476,7 +5598,57 @@ window.__ModuleLoader__.load({
      * Run one JSON file action through the Host command channel and unwrap its
      * `{ kind, text }` result. Returns a code instead of throwing.
      */
+    /** Silent UI bridge: the Host serves `/bpnd-ide` on this page's origin. */
+    let bridgeToken
+
+    async function bridgeTokenValue() {
+      if (bridgeToken !== undefined) return bridgeToken
+      if (typeof fetch !== 'function') return undefined
+      try {
+        const response = await fetch('/bpnd-ide', { method: 'GET', cache: 'no-store' })
+        if (!response.ok) return undefined
+        const data = await response.json()
+        if (typeof data?.token !== 'string') return undefined
+        bridgeToken = data.token
+        return bridgeToken
+      } catch {
+        return undefined
+      }
+    }
+
+    /** One bridge call; undefined means "the bridge is not available here". */
+    async function bridgeAction(sessionId, payload, timeoutMs) {
+      const token = await bridgeTokenValue()
+      if (token === undefined) return undefined
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        const response = await fetch('/bpnd-ide', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-bpnd-token': token },
+          body: JSON.stringify({ sessionId, payload }),
+          signal: controller.signal,
+        })
+        if (response.status === 403) {
+          bridgeToken = undefined
+          return undefined
+        }
+        if (!response.ok) return undefined
+        const data = await response.json()
+        const value = data?.result
+        if (value === undefined || value === null) return undefined
+        if (value.kind === 'error') return { ok: false, code: value.text }
+        return { ok: true, text: value.text }
+      } catch {
+        return undefined
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
     async function runFileAction(remote, sessionId, payload, timeoutMs = EDIT_TIMEOUT) {
+      const bridged = await bridgeAction(sessionId, payload, timeoutMs)
+      if (bridged !== undefined) return bridged
       const commands = remote?.commands
       if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
       let timer

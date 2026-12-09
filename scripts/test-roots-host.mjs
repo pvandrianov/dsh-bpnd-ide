@@ -7,12 +7,16 @@
  * returns one Session whose cwd is a temporary workspace.
  */
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { __internals } from '../index.js'
 
-const { attachRoot, listDirectory, rootsInfo, syncRoots } = __internals
+const { attachRoot, handleCommand, listDirectory, rootsInfo, syncRoots } = __internals
+
+// Keep the test away from the real profile: the roots file is overridden.
+const rootsFile = join(tmpdir(), `bpnd-roots-${process.pid}.json`)
+process.env.BPND_IDE_ROOTS_FILE = rootsFile
 
 let checks = 0
 const check = async (label, fn) => {
@@ -155,10 +159,99 @@ try {
     assert.equal(data.roots.length, 1)
     assert.equal(data.roots[0].alias, 'game')
   })
+
+  const command = (payload) => handleCommand(ctx, {
+    agent: { id: 'agent-1' },
+    rawInput: JSON.stringify(payload),
+  })
+  const fileExists = async (path) => {
+    try {
+      await stat(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  await check('writable attached folder accepts create, write, rename and delete', async () => {
+    await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: true }],
+    })
+    const created = await command({ action: 'create', kind: 'file', dir: root, name: 'made.txt' })
+    assert.deepEqual([created.kind, created.text], ['success', 'created'])
+    assert.equal(await fileExists(join(root, 'made.txt')), true)
+    const written = await command({ action: 'write', path: join(root, 'made.txt'), content: 'hello', force: true })
+    assert.equal(written.kind, 'success')
+    const renamed = await command({ action: 'rename', path: join(root, 'made.txt'), name: 'renamed.txt' })
+    assert.equal(renamed.kind, 'success')
+    assert.equal(await fileExists(join(root, 'renamed.txt')), true)
+    const deleted = await command({ action: 'delete', path: join(root, 'renamed.txt') })
+    assert.deepEqual([deleted.kind, deleted.text], ['success', 'deleted'])
+    assert.equal(await fileExists(join(root, 'renamed.txt')), false)
+  })
+
+  await check('read-only attached folder refuses mutations', async () => {
+    await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: false }],
+    })
+    const created = await command({ action: 'create', kind: 'file', dir: root, name: 'nope.txt' })
+    assert.deepEqual([created.kind, created.text], ['error', 'read-only'])
+    const written = await command({ action: 'write', path: filePath, content: 'x', force: true })
+    assert.deepEqual([written.kind, written.text], ['error', 'read-only'])
+  })
+
+  await check('workspace-relative actions still work', async () => {
+    const created = await command({ action: 'create', kind: 'folder', dir: '', name: 'sub2' })
+    assert.deepEqual([created.kind, created.text], ['success', 'created'])
+    const deleted = await command({ action: 'delete', path: 'sub2' })
+    assert.deepEqual([deleted.kind, deleted.text], ['success', 'deleted'])
+  })
+
+  await check('path reports the absolute path inside an attached folder', async () => {
+    await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: true }],
+    })
+    const result = await command({ action: 'path', path: filePath })
+    assert.deepEqual([result.kind, result.text], ['success', await resolve(filePath)])
+  })
+
+  await check('move inside an attached folder works', async () => {
+    await writeFile(join(root, 'movable.txt'), 'x')
+    const moved = await command({ action: 'move', path: join(root, 'movable.txt'), dir: join(root, 'sub') })
+    assert.equal(moved.kind, 'success')
+    assert.equal(await fileExists(join(root, 'sub', 'movable.txt')), true)
+  })
+
+  await check('the roots list is persisted in the profile file', async () => {
+    await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: true }],
+    })
+    const data = JSON.parse(await readFile(rootsFile, 'utf8'))
+    assert.equal(data.length, 1)
+    assert.equal(data[0].path, await resolve(root))
+    assert.equal(data[0].writable, true)
+  })
+
+  await check('cross-root move and paste are refused', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'bpnd-root2-'))
+    await writeFile(join(other, 'to.txt'), 'x')
+    await syncRoots(ctx, invocation, {
+      roots: [
+        { id: 'r1', alias: 'game', path: root, writable: true },
+        { id: 'r2', alias: 'other', path: other, writable: true },
+      ],
+    })
+    const moved = await command({ action: 'move', path: filePath, dir: other })
+    assert.deepEqual([moved.kind, moved.text], ['error', 'cross-root'])
+    const pasted = await command({ action: 'paste', mode: 'copy', path: filePath, dir: other })
+    assert.deepEqual([pasted.kind, pasted.text], ['error', 'cross-root'])
+    await rm(other, { recursive: true, force: true })
+  })
 } finally {
   await syncRoots(ctx, invocation, { roots: [] })
   await rm(workspace, { recursive: true, force: true })
   await rm(root, { recursive: true, force: true })
+  await rm(rootsFile, { force: true })
 }
 
 console.log(`\nall checks passed (${checks})`)
