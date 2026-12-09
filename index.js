@@ -1,10 +1,11 @@
 /**
  * Host half of dsh-bpnd-ide.
  *
- * Two duties: the model contract for reference tokens (the core file-reference
+ * Three duties: the model contract for reference tokens (the core file-reference
  * grammar treats everything up to whitespace as a path, so `@path#L10:5-L12:3`
- * needs its own explanation), and the user-settings schema the panel reads and
- * writes through the Host settings service.
+ * needs its own explanation), the attached-folder registry with its writable-root
+ * grants for the model, and the user-settings schema the panel reads and writes
+ * through the Host settings service.
  *
  * File actions and the editor's saves ride the human-command registry: the
  * browser has no generic Host-call channel for a plugin, while a command
@@ -19,6 +20,17 @@ import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import {
+  ALIAS_RE,
+  ROOT_ID_RE,
+  aliasFromName,
+  insidePath,
+  MAX_ROOTS,
+  parseRoots,
+  rootsPrompt,
+  samePath,
+  uniqueAlias,
+} from './src/roots.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -113,6 +125,272 @@ async function resolveParent(baseReal, dir) {
   } catch {
     return undefined
   }
+}
+
+/** Attached folders of the profile (M9); the model-facing list is live. */
+let roots = []
+
+/** Cordis service used to grant write access to a live Session; optional. */
+let sandboxPolicy
+
+/** Native directory chooser of the GUI host; optional, absent in web-only setups. */
+let directoryPicker
+
+/** Live Session grants: `${agentId}\u0000${rootId}` → `{ path, dispose }`. */
+const writableGrants = new Map()
+
+/** The public shape shared by the commands and persisted by the panel. */
+function publicRoot(root) {
+  return {
+    id: root.id,
+    alias: root.alias,
+    path: root.path,
+    writable: root.writable === true,
+    available: root.available !== false,
+  }
+}
+
+/** Canonical path of an existing directory, or undefined when it is not one. */
+async function existingDirectory(path) {
+  try {
+    const real = await realpath(path)
+    const info = await stat(real)
+    return info.isDirectory() ? real : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Validate one folder the user picked for attachment. The path must be an
+ * absolute existing directory that does not overlap the workspace or another
+ * attached root; the returned entry is not persisted until the panel syncs.
+ */
+async function attachRoot(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const raw = typeof request?.path === 'string' ? request.path : ''
+  if (raw === '' || raw.includes('\u0000') || !isAbsolute(raw)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  let real
+  try {
+    real = await realpath(raw)
+  } catch (error) {
+    return { kind: 'error', text: error?.code === 'ENOENT' ? 'not-found' : 'invalid-path' }
+  }
+  let info
+  try {
+    info = await stat(real)
+  } catch {
+    return { kind: 'error', text: 'not-found' }
+  }
+  if (!info.isDirectory()) return { kind: 'error', text: 'not-directory' }
+  if (insidePath(real, workspace.baseReal) || insidePath(workspace.baseReal, real)) {
+    return { kind: 'error', text: 'nested' }
+  }
+  for (const root of roots) {
+    if (samePath(real, root.path)) return { kind: 'error', text: 'duplicate' }
+    if (insidePath(real, root.path) || insidePath(root.path, real)) {
+      return { kind: 'error', text: 'nested' }
+    }
+  }
+  const used = new Set(roots.map((root) => root.alias))
+  const requested = typeof request?.alias === 'string' ? request.alias : ''
+  const alias = ALIAS_RE.test(requested) ? requested : uniqueAlias(aliasFromName(basename(real)), used)
+  if (used.has(alias)) return { kind: 'error', text: 'duplicate-alias' }
+  const root = {
+    id: `r${randomBytes(4).toString('hex')}`,
+    alias,
+    path: real,
+    writable: request?.writable === true,
+    available: true,
+  }
+  return { kind: 'success', text: JSON.stringify({ root: publicRoot(root) }) }
+}
+
+/** Return the workspace and the attached roots of this Session's panel. */
+async function rootsInfo(ctx, invocation) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  return {
+    kind: 'success',
+    text: JSON.stringify({ workspace: workspace.base, roots: roots.map(publicRoot) }),
+  }
+}
+
+/**
+ * Replace the attached-folder list, resolve what is reachable on disk and
+ * (re)register writable grants for the calling Session. Unavailable folders are
+ * kept, so a disconnected drive does not silently disappear from the profile.
+ */
+async function syncRoots(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const rawList = Array.isArray(request?.roots) ? request.roots.slice(0, MAX_ROOTS) : []
+  const next = []
+  const errors = []
+  const ids = new Set()
+  const aliases = new Set()
+  for (const raw of rawList) {
+    if (raw === null || typeof raw !== 'object') {
+      errors.push('invalid-entry')
+      continue
+    }
+    const id = typeof raw.id === 'string' && ROOT_ID_RE.test(raw.id) ? raw.id : ''
+    const alias = typeof raw.alias === 'string' && ALIAS_RE.test(raw.alias) ? raw.alias : ''
+    const path = typeof raw.path === 'string' && !raw.path.includes('\u0000') && isAbsolute(raw.path)
+      ? raw.path
+      : ''
+    if (id === '' || alias === '' || path === '' || ids.has(id) || aliases.has(alias)) {
+      errors.push('invalid-entry')
+      continue
+    }
+    const real = await existingDirectory(path)
+    const available = real !== undefined
+    if (available) {
+      if (insidePath(real, workspace.baseReal) || insidePath(workspace.baseReal, real)) {
+        errors.push('nested')
+        continue
+      }
+      const overlap = next.some((root) => root.available
+        && (samePath(real, root.path) || insidePath(real, root.path) || insidePath(root.path, real)))
+      if (overlap) {
+        errors.push('nested')
+        continue
+      }
+    }
+    ids.add(id)
+    aliases.add(alias)
+    next.push({ id, alias, path: available ? real : path, writable: raw.writable === true, available })
+  }
+  roots = next
+  syncWritableGrants(ctx, invocation, next)
+  return {
+    kind: 'success',
+    text: JSON.stringify({ workspace: workspace.base, roots: next.map(publicRoot), errors }),
+  }
+}
+
+/** Dispose stale grants and register the writable roots of this Session. */
+function syncWritableGrants(ctx, invocation, list) {
+  const agentId = invocation.agent?.id ?? ''
+  const writable = list.filter((root) => root.writable && root.available !== false)
+  const wanted = new Set(writable.map((root) => root.id))
+  for (const [key, grant] of writableGrants) {
+    if (!key.startsWith(`${agentId}\u0000`)) continue
+    const rootId = key.slice(agentId.length + 1)
+    const current = writable.find((root) => root.id === rootId)
+    if (current !== undefined && samePath(current.path, grant.path)) {
+      wanted.delete(rootId)
+      continue
+    }
+    try {
+      grant.dispose()
+    } catch (error) {
+      console.warn('[bpnd-ide] writable-root disposal failed:', error)
+    }
+    writableGrants.delete(key)
+  }
+  if (wanted.size === 0) return
+  if (sandboxPolicy === undefined) {
+    console.warn('[bpnd-ide] sandboxPolicy is unavailable; attached folders stay read-only for the model')
+    return
+  }
+  let session
+  try {
+    session = ctx.sessions.get(invocation.agent.id)
+  } catch {
+    return
+  }
+  if (session === undefined) return
+  for (const root of writable) {
+    const key = `${agentId}\u0000${root.id}`
+    if (!wanted.has(root.id)) continue
+    try {
+      writableGrants.set(key, {
+        path: root.path,
+        dispose: sandboxPolicy.registerWritableRoot(session, root.path),
+      })
+    } catch (error) {
+      console.warn('[bpnd-ide] writable root refused:', root.path, error)
+    }
+  }
+}
+
+/**
+ * Open the Host's native folder chooser and return the picked absolute path, or
+ * `{ path: null }` when the operator cancels. A browse-only backend reports
+ * `unsupported`, and the panel falls back to the manual path field.
+ */
+async function pickDirectory(ctx, invocation) {
+  if (directoryPicker === undefined) return { kind: 'error', text: 'unsupported' }
+  let capability
+  try {
+    capability = directoryPicker.capability()
+  } catch (error) {
+    console.warn('[bpnd-ide] directory picker unavailable:', error)
+    return { kind: 'error', text: 'unsupported' }
+  }
+  if (capability?.kind !== 'native' || typeof capability.pick !== 'function') {
+    return { kind: 'error', text: 'unsupported' }
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 120000)
+  try {
+    const path = await capability.pick(controller.signal)
+    return { kind: 'success', text: JSON.stringify({ path: typeof path === 'string' ? path : null }) }
+  } catch (error) {
+    if (controller.signal.aborted) return { kind: 'error', text: 'pick-cancelled' }
+    console.warn('[bpnd-ide] native folder chooser failed:', error)
+    return { kind: 'error', text: 'pick-failed' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * List one directory of the workspace or of an attached folder. The core
+ * `workspaceFiles.list` is workspace-scoped, so the panel reads attached
+ * folders through this action.
+ */
+async function listDirectory(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const raw = typeof request?.path === 'string' ? request.path : ''
+  if (raw === '' || raw.includes('\u0000') || !isAbsolute(raw)) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  let real
+  try {
+    real = await realpath(raw)
+  } catch {
+    return { kind: 'error', text: 'not-found' }
+  }
+  let info
+  try {
+    info = await stat(real)
+  } catch {
+    return { kind: 'error', text: 'not-found' }
+  }
+  if (!info.isDirectory()) return { kind: 'error', text: 'not-directory' }
+  const allowed = insidePath(real, workspace.baseReal)
+    || roots.some((root) => root.available !== false && insidePath(real, root.path))
+  if (!allowed) return { kind: 'error', text: 'invalid-path' }
+  let entries
+  try {
+    entries = await readdir(real, { withFileTypes: true })
+  } catch {
+    return { kind: 'error', text: 'read-failed' }
+  }
+  const rows = entries.map((entry) => ({
+    name: entry.name,
+    kind: entry.isDirectory() ? 'folder' : entry.isSymbolicLink() ? 'symlink' : entry.isFile() ? 'file' : 'other',
+    hidden: entry.name.startsWith('.'),
+  }))
+  rows.sort((left, right) => (left.kind === 'folder' ? 0 : 1) - (right.kind === 'folder' ? 0 : 1)
+    || left.name.localeCompare(right.name))
+  return { kind: 'success', text: JSON.stringify({ path: real, entries: rows }) }
 }
 
 /**
@@ -690,6 +968,11 @@ async function handleCommand(ctx, invocation) {
   } catch {
     return { kind: 'error', text: 'invalid-request' }
   }
+  if (request?.action === 'roots') return rootsInfo(ctx, invocation)
+  if (request?.action === 'pick') return pickDirectory(ctx, invocation)
+  if (request?.action === 'attach') return attachRoot(ctx, invocation, request)
+  if (request?.action === 'roots-sync') return syncRoots(ctx, invocation, request)
+  if (request?.action === 'list') return listDirectory(ctx, invocation, request)
   if (request?.action === 'delete') return deleteEntry(ctx, invocation, request)
   if (request?.action === 'rename') return renameEntry(ctx, invocation, request)
   if (request?.action === 'move') return moveEntry(ctx, invocation, request)
@@ -736,6 +1019,11 @@ export const Config = schema === undefined ? undefined : schema.object({
    * their scroll positions, keyed by Session. The panel owns the shape.
    */
   state: schema.string().default('').volatile(),
+  /**
+   * Attached folders as JSON: `[{ id, alias, path, writable }]`. The panel keeps
+   * the list; the host validates it and grants write access on every sync.
+   */
+  roots: schema.string().default('').volatile(),
 })
 
 /** Prompt text explaining the reference token grammar. */
@@ -757,14 +1045,38 @@ const REFERENCE_SECTION = [
  * auto-generated settings form: the panel's own menu edits these settings.
  * @param ctx - host context owning the prompt registry and settings service.
  */
-export function apply(ctx) {
+export function apply(ctx, config) {
+  roots = parseRoots(config?.roots)
+
   ctx.effect(() => {
     ctx.systemPrompt.section({
       name: 'bpnd-ide:references',
       order: 900,
       text: REFERENCE_SECTION,
     })
-  }, 'bpnd-ide: reference grammar section')
+    ctx.systemPrompt.variable('bpnd_ide_roots', () => rootsPrompt(roots))
+    ctx.systemPrompt.section({
+      name: 'bpnd-ide:attached-roots',
+      order: 901,
+      text: '{{bpnd_ide_roots}}',
+    })
+  }, 'bpnd-ide: prompt sections')
+
+  ctx.inject(['sandboxPolicy'], (child) => {
+    sandboxPolicy = child.sandboxPolicy
+    child.effect(() => () => {
+      sandboxPolicy = undefined
+      for (const grant of writableGrants.values()) {
+        try { grant.dispose() } catch { /* the grant may already be gone */ }
+      }
+      writableGrants.clear()
+    })
+  })
+
+  ctx.inject(['directoryPicker'], (child) => {
+    directoryPicker = child.directoryPicker
+    child.effect(() => () => { directoryPicker = undefined })
+  })
 
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
@@ -781,4 +1093,15 @@ export function apply(ctx) {
       handler: (invocation) => handleCommand(child, invocation),
     }), 'bpnd-ide: create command')
   })
+}
+
+/**
+ * Command handlers exported for the local probe tests; not part of the plugin
+ * contract and not read by the loader.
+ */
+export const __internals = {
+  attachRoot,
+  listDirectory,
+  rootsInfo,
+  syncRoots,
 }

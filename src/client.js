@@ -321,6 +321,26 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Tree settings',
         hiddenEntries: 'Hidden files and folders',
+        attachedFolders: 'Attached folders',
+        attachFolder: 'Attach folder…',
+        attachManual: 'Enter the path manually',
+        attachPlaceholder: 'Absolute path, Enter to attach',
+        attachEmpty: 'No attached folders',
+        attachWritable: 'read-write',
+        attachDetach: 'Detach folder',
+        detachTitle: 'Detach folder?',
+        detachConfirm: 'Detach',
+        detachWarning: 'The folder is removed from the panel list. Files on disk are not affected.',
+        attachInvalidPath: 'Enter an absolute folder path',
+        attachNotFound: 'Folder not found',
+        attachNotDirectory: 'This path is not a folder',
+        attachNested: 'The folder overlaps the project or another attached folder',
+        attachDuplicate: 'The folder is already attached',
+        attachDuplicateAlias: 'The alias is already in use',
+        attachFailed: 'Cannot attach the folder',
+        attachPickerUnavailable: 'The system folder dialog is unavailable here; type the path below.',
+        attachPickerFailed: 'The system folder dialog did not open; type the path below.',
+        attachUnavailable: 'Folder actions are unavailable',
         appZoomTitle: 'App zoom',
         contentZoomTitle: 'Content zoom',
         menuZoomTitle: 'Menu zoom',
@@ -471,6 +491,26 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Настройки дерева',
         hiddenEntries: 'Скрытые файлы и папки',
+        attachedFolders: 'Подключённые папки',
+        attachFolder: 'Подключить папку…',
+        attachManual: 'Ввести путь вручную',
+        attachPlaceholder: 'Абсолютный путь, Enter — подключить',
+        attachEmpty: 'Нет подключённых папок',
+        attachWritable: 'запись',
+        attachDetach: 'Отсоединить папку',
+        detachTitle: 'Отсоединить папку?',
+        detachConfirm: 'Отсоединить',
+        detachWarning: 'Папка будет убрана из списка панели. Файлы на диске не изменятся.',
+        attachInvalidPath: 'Введите абсолютный путь к папке',
+        attachNotFound: 'Папка не найдена',
+        attachNotDirectory: 'Это не папка',
+        attachNested: 'Папка пересекается с проектом или другой подключённой папкой',
+        attachDuplicate: 'Папка уже подключена',
+        attachDuplicateAlias: 'Псевдоним уже занят',
+        attachFailed: 'Не удалось подключить папку',
+        attachPickerUnavailable: 'Системный диалог выбора папки здесь недоступен — введите путь ниже.',
+        attachPickerFailed: 'Системный диалог не открылся — введите путь ниже.',
+        attachUnavailable: 'Файловые действия недоступны',
         appZoomTitle: 'Масштаб приложения',
         contentZoomTitle: 'Масштаб содержимого',
         menuZoomTitle: 'Масштаб меню',
@@ -665,8 +705,9 @@ window.__ModuleLoader__.load({
       menuZoom: 1,
       showHidden: false,
       iconTheme: ICON_THEME_VSCODE,
+      roots: '',
     })
-    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme']
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme', 'roots']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -694,6 +735,7 @@ window.__ModuleLoader__.load({
           if (typeof raw.iconTheme === 'string') {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
           }
+          if (typeof raw.roots === 'string') local.roots = raw.roots
         }
       } catch { /* ignore broken or unavailable storage */ }
       return local
@@ -2315,7 +2357,404 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace tree: lazy listings plus one change watch per expanded folder. */
-    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark }) {
+    /** Timeout for the attached-folder host calls: listing one folder. */
+    const ATTACH_TIMEOUT = 15000
+
+    /** Join a directory and a child name the way the Host reads it. */
+    function joinFsPath(dir, name) {
+      return `${String(dir).replace(/[\\/]+$/u, '')}/${name}`
+    }
+
+    /** Parse the persisted `roots` setting; a broken value means no folders. */
+    function parseAttachedRoots(text) {
+      if (typeof text !== 'string' || text.trim() === '') return []
+      let data
+      try {
+        data = JSON.parse(text)
+      } catch {
+        return []
+      }
+      if (!Array.isArray(data)) return []
+      return data
+        .filter((item) => item !== null && typeof item === 'object'
+          && typeof item.id === 'string' && typeof item.alias === 'string' && typeof item.path === 'string')
+        .map((item) => ({ id: item.id, alias: item.alias, path: item.path, writable: item.writable === true }))
+    }
+
+    /** Localized reason for a refused attach or list call. */
+    function attachErrorText(code, t) {
+      switch (code) {
+        case 'invalid-path': return t('attachInvalidPath')
+        case 'not-found': return t('attachNotFound')
+        case 'not-directory': return t('attachNotDirectory')
+        case 'nested': return t('attachNested')
+        case 'duplicate': return t('attachDuplicate')
+        case 'duplicate-alias': return t('attachDuplicateAlias')
+        case 'unavailable': return t('attachUnavailable')
+        default: return t('attachFailed')
+      }
+    }
+
+    /**
+     * Attached folders under the workspace tree (M9). The list lives in the
+     * `roots` setting; the Host validates it and mirrors the canonical paths,
+     * so this component only renders and reads folders through the Host command.
+     */
+    function AttachedFolders({ sessionId, remote, t, dark, iconTheme, attachSerial }) {
+      const stored = useSettingsValue('roots')
+      const roots = useMemo(() => parseAttachedRoots(stored), [stored])
+      const [expanded, setExpanded] = useState(() => new Set())
+      const [children, setChildren] = useState(() => new Map())
+      const [attaching, setAttaching] = useState(false)
+      const [draft, setDraft] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const [hint, setHint] = useState('')
+      const [rootMenu, setRootMenu] = useState(null)
+      const rootMenuRef = useRef(null)
+      const [detachDialog, setDetachDialog] = useState(null)
+      const alive = useRef(true)
+
+      useEffect(() => {
+        alive.current = true
+        return () => { alive.current = false }
+      }, [])
+
+      // Drop cached listings of folders that are no longer attached, so a
+      // detached and re-attached folder is always read fresh.
+      useEffect(() => {
+        const paths = roots.map((root) => root.path)
+        if (paths.length === 0) return
+        for (const dir of [...children.keys()]) {
+          if (!paths.some((path) => dir === path || dir.startsWith(`${path}/`) || dir.startsWith(`${path}\\`))) {
+            setChildren((prev) => {
+              const next = new Map(prev)
+              next.delete(dir)
+              return next
+            })
+          }
+        }
+      }, [roots, children])
+
+      /** Persist the list through the Host and mirror what it accepted. */
+      const persist = useCallback(async (list) => {
+        const payload = list.map(({ id, alias, path, writable }) => ({ id, alias, path, writable }))
+        const result = await runFileAction(remote, sessionId, { action: 'roots-sync', roots: payload }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          setError(attachErrorText(result?.code, t))
+          return false
+        }
+        let data
+        try {
+          data = JSON.parse(result.text)
+        } catch {
+          data = null
+        }
+        if (data === null || !Array.isArray(data.roots)) {
+          setError(t('attachFailed'))
+          return false
+        }
+        if (Array.isArray(data.errors) && data.errors.length > 0) {
+          setError(t('attachNested'))
+        } else {
+          setError('')
+        }
+        settingsSet('roots', JSON.stringify(data.roots.map(({ id, alias, path, writable }) => ({ id, alias, path, writable }))))
+        return true
+      }, [remote, sessionId, t])
+
+      const loadDir = useCallback(async (dir) => {
+        const result = await runFileAction(remote, sessionId, { action: 'list', path: dir }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          if (alive.current) setError(attachErrorText(result?.code, t))
+          return
+        }
+        let entries = []
+        try {
+          const data = JSON.parse(result.text)
+          if (Array.isArray(data.entries)) entries = data.entries
+        } catch {
+          entries = []
+        }
+        if (!alive.current) return
+        setChildren((prev) => {
+          const next = new Map(prev)
+          next.set(dir, entries)
+          return next
+        })
+      }, [remote, sessionId, t])
+
+      const toggle = (dir) => {
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          if (next.has(dir)) next.delete(dir)
+          else {
+            next.add(dir)
+            if (!children.has(dir)) void loadDir(dir)
+          }
+          return next
+        })
+      }
+
+      const attach = async (value) => {
+        const path = String(value ?? draft).trim().replace(/^"(.*)"$/u, '$1')
+        if (path === '') {
+          setAttaching(false)
+          return
+        }
+        setHint('')
+        setError('')
+        setBusy(true)
+        const result = await runFileAction(remote, sessionId, { action: 'attach', path }, ATTACH_TIMEOUT)
+        setBusy(false)
+        if (!alive.current) return
+        if (!result?.ok) {
+          setError(attachErrorText(result?.code, t))
+          return
+        }
+        let entry
+        try {
+          entry = JSON.parse(result.text).root
+        } catch {
+          entry = undefined
+        }
+        if (entry === undefined) {
+          setError(t('attachFailed'))
+          return
+        }
+        setDraft('')
+        setAttaching(false)
+        await persist([...roots, entry])
+      }
+
+      /** Ask the Host for its native folder chooser; fall back to the field. */
+      const pickFolder = async () => {
+        setError('')
+        setHint('')
+        setBusy(true)
+        const result = await runFileAction(remote, sessionId, { action: 'pick' }, 130000)
+        if (!alive.current) return
+        setBusy(false)
+        if (!result?.ok) {
+          if (result?.code === 'pick-cancelled') return
+          // Any other refusal (an old Host without the action, a browse-only
+          // backend, or a broken dialog) leaves the manual field, never a dead end.
+          setAttaching(true)
+          const code = result?.code
+          const unavailable = code === 'unsupported' || code === 'unavailable'
+            || code === 'invalid-name' || code === 'invalid-request' || code === 'request-failed'
+          setHint(t(unavailable ? 'attachPickerUnavailable' : 'attachPickerFailed'))
+          return
+        }
+        let path = null
+        try {
+          path = JSON.parse(result.text).path
+        } catch {
+          path = null
+        }
+        if (typeof path === 'string' && path !== '') await attach(path)
+      }
+
+      const detach = async (id) => {
+        await persist(roots.filter((root) => root.id !== id))
+      }
+
+      // The tree menu asks for a chooser by bumping this serial; the picker
+      // itself lives here because the chosen folder is attached by this block.
+      useEffect(() => {
+        if (attachSerial > 0) void pickFolder()
+      }, [attachSerial])
+
+      // Right-click menu of one attached folder: only "detach", deliberately
+      // not a permanent × button on the row.
+      useEffect(() => {
+        if (rootMenu === null) return undefined
+        const onMouseDown = (event) => {
+          if (rootMenuRef.current !== null && !rootMenuRef.current.contains(event.target)) setRootMenu(null)
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setRootMenu(null)
+        }
+        document.addEventListener('mousedown', onMouseDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('mousedown', onMouseDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [rootMenu])
+
+      // Detaching is confirmed first: the folder can be restored only by
+      // attaching it again, so a stray click must not do it.
+      useEffect(() => {
+        if (detachDialog === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setDetachDialog(null)
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => { document.removeEventListener('keydown', onKeyDown) }
+      }, [detachDialog])
+
+      // The workspace tree owns the theme rules: VS Code draws files with Seti
+      // glyphs and folders without a glyph, the other themes draw both.
+      // Attached rows follow the same rules so the two lists never diverge.
+      const chevronFor = (isDir, isOpen) => {
+        if (!isDir) {
+          return iconTheme === ICON_THEME_VSCODE
+            ? null
+            : h('span', { className: 'bpnd-att-chev is-empty' })
+        }
+        return h('span', { className: 'bpnd-att-chev' }, h(Chevron, { open: isOpen, theme: iconTheme, dark }))
+      }
+
+      const iconFor = (name, isDir) => {
+        const node = isDir
+          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { theme: iconTheme, dark }))
+          : h(PageIcon, { name, theme: iconTheme, dark })
+        return node === null ? null : h('span', { className: 'bpnd-att-icon' }, node)
+      }
+
+      const renderEntries = (dir, depth) => {
+        const entries = children.get(dir)
+        if (entries === undefined) return null
+        const indent = (level) => pxEm(10 + level * (iconTheme === ICON_THEME_VSCODE ? 11 : 14))
+        if (entries.length === 0) {
+          return h('div', {
+            key: `${dir}::empty`,
+            className: 'bpnd-att-note',
+            style: { paddingLeft: indent(depth) },
+          }, t('emptyFolder'))
+        }
+        return entries.map((entry) => {
+          const path = joinFsPath(dir, entry.name)
+          const isDir = entry.kind === 'folder'
+          const isOpen = expanded.has(path)
+          return h(React.Fragment, { key: path },
+            h('div', {
+              className: 'bpnd-att-row',
+              style: { paddingLeft: indent(depth) },
+              title: path,
+              role: isDir ? 'treeitem' : undefined,
+              'aria-expanded': isDir ? isOpen : undefined,
+              onClick: isDir ? () => toggle(path) : undefined,
+            },
+              chevronFor(isDir, isOpen),
+              iconFor(entry.name, isDir),
+              h('span', { className: 'bpnd-att-name' }, entry.name),
+            ),
+            isDir && isOpen ? renderEntries(path, depth + 1) : null,
+          )
+        })
+      }
+
+      const hasContent = roots.length > 0 || attaching || error !== '' || hint !== ''
+      if (!hasContent) return null
+
+      return h('div', {
+        className: 'bpnd-attached',
+        onContextMenu: (event) => event.stopPropagation(),
+        onMouseDown: (event) => event.stopPropagation(),
+        onDragOver: (event) => event.stopPropagation(),
+        onDragLeave: (event) => event.stopPropagation(),
+        onDrop: (event) => event.stopPropagation(),
+      },
+        roots.map((root) => {
+          const isOpen = expanded.has(root.path)
+          return h(React.Fragment, { key: root.id },
+            h('div', { className: 'bpnd-att-sep', role: 'separator' }),
+            h('div', {
+              className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : ''),
+              style: { paddingLeft: pxEm(10) },
+              title: root.path,
+              role: 'treeitem',
+              'aria-expanded': isOpen,
+              onClick: () => toggle(root.path),
+              onContextMenu: (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                setRootMenu({ id: root.id, alias: root.alias, x: event.clientX, y: event.clientY })
+              },
+            },
+              chevronFor(true, isOpen),
+              iconFor(root.alias, true),
+              h('span', { className: 'bpnd-att-name' }, root.alias),
+              h('span', {
+                className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
+              }, root.writable ? t('attachWritable') : t('readOnly')),
+            ),
+            isOpen ? renderEntries(root.path, 1) : null,
+          )
+        }),
+        attaching || error !== '' || hint !== '' ? h(React.Fragment, null,
+          h('div', { className: 'bpnd-att-sep', role: 'separator' }),
+          attaching ? h('div', { className: 'bpnd-att-form' },
+            h('input', {
+              className: 'bpnd-att-input',
+              autoFocus: true,
+              spellCheck: false,
+              placeholder: t('attachPlaceholder'),
+              value: draft,
+              disabled: busy,
+              onChange: (event) => setDraft(event.currentTarget.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void attach()
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setDraft('')
+                  setAttaching(false)
+                }
+              },
+            }),
+          ) : null,
+          error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
+          hint === '' ? null : h('div', { className: 'bpnd-att-hint' }, hint),
+        ) : null,
+        rootMenu === null ? null : h('div', {
+          ref: rootMenuRef,
+          className: 'bpnd-menu bpnd-ctx-menu',
+          role: 'menu',
+          style: { left: `${rootMenu.x}px`, top: `${rootMenu.y}px` },
+        },
+          h('button', {
+            type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+            onClick: () => {
+              const menu = rootMenu
+              setRootMenu(null)
+              setDetachDialog({ id: menu.id, alias: menu.alias })
+            },
+          }, t('attachDetach')),
+        ),
+        detachDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setDetachDialog(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('detachTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, detachDialog.alias),
+            h('div', { className: 'bpnd-dialog-warning' }, t('detachWarning')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-danger',
+                onClick: () => {
+                  const id = detachDialog.id
+                  setDetachDialog(null)
+                  void detach(id)
+                },
+              }, t('detachConfirm')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => setDetachDialog(null),
+              }, t('cancel')),
+            ),
+          ),
+        ),
+      )
+    }
+
+    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -2982,6 +3421,17 @@ window.__ModuleLoader__.load({
               onClick: () => setThemeMenu((value) => !value),
             }, '⋯'),
             themeMenu ? h('div', { className: 'bpnd-menu bpnd-theme-menu', role: 'menu' },
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setThemeMenu(false)
+                  onAttachFolder?.()
+                },
+              },
+                h('span', { className: 'bpnd-menu-check' }),
+                h('span', null, t('attachFolder')),
+              ),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('div', { className: 'bpnd-menu-title' }, t('treeZoomTitle')),
               h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: treeZoom, setZoom: onTreeZoom, t })),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
@@ -3019,7 +3469,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-rows',
           role: 'tree',
           style: { fontSize: `${BASE_PX * treeZoom * BASE_SCALE}px` },
-        }, rows),
+        }, footer === undefined ? rows : [...rows, h(React.Fragment, { key: 'bpnd-attached' }, footer)]),
         marquee === null ? null : h('div', {
           className: 'bpnd-marquee',
           style: {
@@ -3191,6 +3641,7 @@ window.__ModuleLoader__.load({
       const [resizing, setResizing] = useState(false)
       const drag = useRef({ x: 0, width: treeWidth })
       const [refreshSerial, setRefreshSerial] = useState(0)
+      const [attachSerial, setAttachSerial] = useState(0)
       const [menuOpen, setMenuOpen] = useState(false)
       const menuRef = useRef(null)
       const [treeMenu, setTreeMenu] = useState(null)
@@ -4592,6 +5043,8 @@ window.__ModuleLoader__.load({
               treeZoom,
               onTreeZoom: setTreeZoom,
               dark,
+              footer: h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
+              onAttachFolder: () => setAttachSerial((value) => value + 1),
             }),
           ),
           h('div', {
@@ -8515,8 +8968,8 @@ window.__ModuleLoader__.load({
       .bpnd-menu-item:disabled { opacity: .45; cursor: default; }
       .bpnd-menu-item:disabled:hover { background: transparent; }
       .bpnd-ctx-menu { position: fixed; right: auto; min-width: 12em; z-index: 60; max-height: calc(100vh - 8px); overflow-y: auto; font-size: var(--bpnd-menu-zoom, 1em); }
-      .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; align-items: flex-start; justify-content: center; padding: 18% 1em 1em; background: rgba(0,0,0,.35); }
-      .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); font-size: var(--bpnd-menu-zoom, 1em); }
+      .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; overflow: auto; padding: 1em; background: rgba(0,0,0,.35); }
+      .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; margin: auto; padding: .9em; border-radius: 8px; border: 1px solid rgba(0,0,0,.12); background: #fff; box-shadow: 0 12px 32px rgba(0,0,0,.25); font-size: var(--bpnd-menu-zoom, 1em); }
       body[data-ds-dark-theme] .bpnd-dialog { background: #232327; border-color: rgba(255,255,255,.12); box-shadow: 0 12px 32px rgba(0,0,0,.55); }
       .bpnd-dialog-title { font-size: 1em; font-weight: 600; margin-bottom: .6em; }
       .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; opacity: .6; word-break: break-all; }
@@ -8618,6 +9071,25 @@ window.__ModuleLoader__.load({
       .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
       .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
+      .bpnd-attached { display: block; padding-bottom: .4em; }
+      .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
+      .bpnd-att-form { padding: .1em .9em .45em; }
+      .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
+      .bpnd-att-input:focus { border-color: rgba(112,168,255,.85); }
+      .bpnd-att-error { padding: .1em .9em .45em; color: #e5534b; font-size: .85em; }
+      .bpnd-att-hint { padding: .1em .9em .45em; font-size: .85em; opacity: .7; }
+      .bpnd-att-note { padding: .1em .9em .5em; font-size: .85em; opacity: .55; }
+      .bpnd-att-row { display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .45em; cursor: default; user-select: none; }
+      .bpnd-att-row:hover { background: rgba(127,127,127,.12); }
+      .bpnd-att-row.is-root { cursor: pointer; }
+      .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: rgba(0,0,0,.42); }
+      .bpnd-att-chev.is-empty { visibility: hidden; }
+      body[data-ds-dark-theme] .bpnd-att-chev { color: rgba(255,255,255,.5); }
+      .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
+      .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; opacity: .5; }
+      .bpnd-att-badge.is-writable { color: #3f8b44; opacity: .95; }
+      body[data-ds-dark-theme] .bpnd-att-badge.is-writable { color: #7ccf8a; }
       @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }
       .bpnd-seti { display: inline-flex; align-items: center; justify-content: center; width: ${pxEm(11.05)}; height: 1.25em; flex: 0 0 auto; font-family: bpnd-seti; font-size: 1.45em; line-height: 1; transform: translateY(.07em); }
       .bpnd-row-drag.is-seti { gap: ${pxEm(7.15)}; }

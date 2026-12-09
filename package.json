@@ -1,11 +1,11 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.43.2",
+  "version": "0.44.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/test-migrations.mjs"
+    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -15,6 +15,7 @@
   },
   "files": [
     "index.js",
+    "src/roots.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

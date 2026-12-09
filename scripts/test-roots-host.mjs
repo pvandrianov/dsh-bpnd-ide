@@ -1,0 +1,164 @@
+/**
+ * Probe test for the host-side attached-folder commands (M9, R1).
+ * Run with the bundled Node from the project root:
+ *   node .probe/test-roots-host.mjs
+ *
+ * The handlers read the Session through `ctx.sessions.get`, so the fake context
+ * returns one Session whose cwd is a temporary workspace.
+ */
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { __internals } from '../index.js'
+
+const { attachRoot, listDirectory, rootsInfo, syncRoots } = __internals
+
+let checks = 0
+const check = async (label, fn) => {
+  await fn()
+  checks += 1
+  console.log('ok', label)
+}
+
+const workspace = await mkdtemp(join(tmpdir(), 'bpnd-ws-'))
+const root = await mkdtemp(join(tmpdir(), 'bpnd-root-'))
+await mkdir(join(root, 'sub'))
+await writeFile(join(root, 'file.txt'), 'hello')
+await writeFile(join(workspace, 'inside.txt'), 'x')
+const filePath = join(root, 'file.txt')
+
+const ctx = {
+  sessions: {
+    get: () => ({ header: { cwd: workspace } }),
+  },
+}
+const invocation = { agent: { id: 'agent-1' } }
+const parse = (result) => JSON.parse(result.text)
+
+try {
+  await check('attach validates and canonicalizes a folder', async () => {
+    const result = await attachRoot(ctx, invocation, { path: root })
+    assert.equal(result.kind, 'success')
+    const { root: entry } = parse(result)
+    assert.equal(entry.path, await resolve(root))
+    assert.match(entry.alias, /^[a-z0-9][a-z0-9_-]{0,31}$/u)
+    assert.equal(entry.writable, false)
+    assert.equal(entry.available, true)
+  })
+
+  await check('attach rejects a relative path', async () => {
+    const result = await attachRoot(ctx, invocation, { path: 'relative/folder' })
+    assert.deepEqual([result.kind, result.text], ['error', 'invalid-path'])
+  })
+
+  await check('attach rejects a file', async () => {
+    const result = await attachRoot(ctx, invocation, { path: join(workspace, 'inside.txt') })
+    assert.deepEqual([result.kind, result.text], ['error', 'not-directory'])
+  })
+
+  await check('attach rejects the workspace itself', async () => {
+    const result = await attachRoot(ctx, invocation, { path: workspace })
+    assert.deepEqual([result.kind, result.text], ['error', 'nested'])
+  })
+
+  await check('sync stores a reachable folder', async () => {
+    const result = await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: false }],
+    })
+    assert.equal(result.kind, 'success')
+    const data = parse(result)
+    assert.equal(data.errors.length, 0)
+    assert.equal(data.roots.length, 1)
+    assert.equal(data.roots[0].available, true)
+    assert.equal(data.workspace, await resolve(workspace))
+  })
+
+  await check('attach then rejects a duplicate of a synced folder', async () => {
+    const result = await attachRoot(ctx, invocation, { path: root })
+    assert.deepEqual([result.kind, result.text], ['error', 'duplicate'])
+  })
+
+  await check('sync reports an alias clash', async () => {
+    const result = await syncRoots(ctx, invocation, {
+      roots: [
+        { id: 'r1', alias: 'game', path: root, writable: false },
+        { id: 'r2', alias: 'game', path: join(root, 'sub'), writable: false },
+      ],
+    })
+    assert.deepEqual(parse(result).errors, ['invalid-entry'])
+  })
+
+  await check('sync keeps a missing folder as unavailable', async () => {
+    const missing = join(tmpdir(), `bpnd-missing-${Date.now()}`)
+    const result = await syncRoots(ctx, invocation, {
+      roots: [
+        { id: 'r1', alias: 'game', path: root, writable: false },
+        { id: 'r2', alias: 'gone', path: missing, writable: true },
+      ],
+    })
+    const data = parse(result)
+    assert.equal(data.roots.length, 2)
+    const gone = data.roots.find((entry) => entry.alias === 'gone')
+    assert.equal(gone.available, false)
+    assert.equal(gone.path, missing)
+  })
+
+  await check('sync rejects a root nested inside the workspace', async () => {
+    const result = await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'ws', path: workspace, writable: false }],
+    })
+    assert.deepEqual(parse(result).errors, ['nested'])
+    assert.equal(parse(result).roots.length, 0)
+  })
+
+  await check('list returns folder first, then files', async () => {
+    await syncRoots(ctx, invocation, {
+      roots: [{ id: 'r1', alias: 'game', path: root, writable: false }],
+    })
+    const result = await listDirectory(ctx, invocation, { path: root })
+    assert.equal(result.kind, 'success')
+    const data = parse(result)
+    assert.deepEqual(data.entries.map((entry) => entry.name), ['sub', 'file.txt'])
+    assert.equal(data.entries[0].kind, 'folder')
+    assert.equal(data.entries[1].kind, 'file')
+  })
+
+  await check('list honours the workspace root too', async () => {
+    const result = await listDirectory(ctx, invocation, { path: workspace })
+    assert.equal(result.kind, 'success')
+    assert.deepEqual(parse(result).entries.map((entry) => entry.name), ['inside.txt'])
+  })
+
+  await check('list refuses a path outside every root', async () => {
+    const result = await listDirectory(ctx, invocation, { path: tmpdir() })
+    assert.deepEqual([result.kind, result.text], ['error', 'invalid-path'])
+  })
+
+  await check('list refuses a relative path and a missing folder', async () => {
+    const relative = await listDirectory(ctx, invocation, { path: 'sub' })
+    assert.deepEqual([relative.kind, relative.text], ['error', 'invalid-path'])
+    const missing = await listDirectory(ctx, invocation, { path: join(root, 'nope') })
+    assert.deepEqual([missing.kind, missing.text], ['error', 'not-found'])
+  })
+
+  await check('list refuses a file', async () => {
+    const result = await listDirectory(ctx, invocation, { path: filePath })
+    assert.deepEqual([result.kind, result.text], ['error', 'not-directory'])
+  })
+
+  await check('roots info returns the workspace and the current roots', async () => {
+    const result = await rootsInfo(ctx, invocation)
+    assert.equal(result.kind, 'success')
+    const data = parse(result)
+    assert.equal(data.workspace, await resolve(workspace))
+    assert.equal(data.roots.length, 1)
+    assert.equal(data.roots[0].alias, 'game')
+  })
+} finally {
+  await syncRoots(ctx, invocation, { roots: [] })
+  await rm(workspace, { recursive: true, force: true })
+  await rm(root, { recursive: true, force: true })
+}
+
+console.log(`\nall checks passed (${checks})`)
