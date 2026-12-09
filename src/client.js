@@ -2380,6 +2380,12 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Display name of an attached root: its real last segment, case preserved. */
+    function displayNameOf(path) {
+      const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
+      return parts.length > 0 ? parts[parts.length - 1] : String(path)
+    }
+
     /** Whether two listings look the same (names and kinds). */
     function sameEntries(left, right) {
       if (left === undefined || right === undefined) return false
@@ -2771,12 +2777,12 @@ window.__ModuleLoader__.load({
               onContextMenu: (event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                setRootMenu({ id: root.id, alias: root.alias, writable: root.writable, x: event.clientX, y: event.clientY })
+                setRootMenu({ id: root.id, alias: root.alias, name: displayNameOf(root.path), writable: root.writable, x: event.clientX, y: event.clientY })
               },
             },
               chevronFor(true, isOpen),
               iconFor(root.alias, true),
-              h('span', { className: 'bpnd-att-name' }, root.alias),
+              h('span', { className: 'bpnd-att-name' }, displayNameOf(root.path)),
               h('span', {
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
                 title: root.writable ? t('attachWritableHint') : t('attachReadOnlyHint'),
@@ -2843,7 +2849,7 @@ window.__ModuleLoader__.load({
             onClick: () => {
               const menu = rootMenu
               setRootMenu(null)
-              setDetachDialog({ id: menu.id, alias: menu.alias })
+              setDetachDialog({ id: menu.id, name: menu.name })
             },
           }, t('attachDetach')),
         ),
@@ -2855,7 +2861,7 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('detachTitle')),
-            h('div', { className: 'bpnd-dialog-sub' }, detachDialog.alias),
+            h('div', { className: 'bpnd-dialog-sub' }, detachDialog.name),
             h('div', { className: 'bpnd-dialog-warning' }, t('detachWarning')),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
