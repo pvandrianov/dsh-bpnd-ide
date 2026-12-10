@@ -2956,19 +2956,34 @@ window.__ModuleLoader__.load({
         if (!silent || current === undefined || current.status !== 'ready') {
           setNodes((prev) => new Map(prev).set(path, { status: 'loading' }))
         }
-        let next
-        try {
-          // The remote rejects an empty path; `.` resolves to the workspace root.
-          const result = await remote.workspaceFiles.list(sessionId, path === '' ? '.' : path)
-          if (result && result.ok === true) {
-            next = { status: 'ready', entries: sorted(result.value.entries ?? []), truncated: result.value.truncated === true }
-          } else {
-            next = { status: 'error', error: result?.error?.message ?? t('error') }
+        const read = async () => {
+          try {
+            // The remote rejects an empty path; `.` resolves to the workspace root.
+            const result = await remote.workspaceFiles.list(sessionId, path === '' ? '.' : path)
+            if (result && result.ok === true) {
+              return { status: 'ready', entries: sorted(result.value.entries ?? []), truncated: result.value.truncated === true }
+            }
+            return {
+              status: 'error',
+              code: result?.error?.code,
+              error: result?.error?.message ?? t('error'),
+            }
+          } catch (error) {
+            return { status: 'error', error: String(error?.message ?? error) }
           }
-        } catch (error) {
-          next = { status: 'error', error: String(error?.message ?? error) }
+        }
+        let next = await read()
+        // A folder that was deleted and created again moments ago can still be
+        // missing in the Host resolve cache; retry briefly before reporting it.
+        for (let attempt = 0; attempt < 2 && next.status === 'error' && next.code === 'workspace-file/not-found'; attempt += 1) {
+          await new Promise((resolve) => { setTimeout(resolve, 150 * (attempt + 1)) })
+          if (!alive.current) return
+          next = await read()
         }
         if (!alive.current) return
+        if (next.status === 'error' && next.code === 'workspace-file/not-found') {
+          next = { status: 'error', error: t('notFound') }
+        }
         setNodes((prev) => new Map(prev).set(path, next))
       }, [remote, sessionId, t])
 
@@ -4431,27 +4446,9 @@ window.__ModuleLoader__.load({
       // Right-click target: a folder row creates inside it; empty space creates
       // in the workspace root.
       const lookupFullPath = useCallback(async (path) => {
-        const commands = remote?.commands
-        if (commands === undefined || typeof commands.execute !== 'function') return null
-        let timer
-        const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('timeout')), 10000)
-        })
-        try {
-          const result = await Promise.race([
-            commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'path', path })}`, []),
-            timeout,
-          ])
-          if (!result || result.ok !== true) return null
-          if (result.value === undefined || result.value === null) return null
-          if (result.value.result.kind === 'error') return null
-          const full = result.value.result.text
-          return typeof full === 'string' && full !== '' ? full : null
-        } catch {
-          return null
-        } finally {
-          clearTimeout(timer)
-        }
+        const result = await runFileAction(remote, sessionId, { action: 'path', path }, 10000)
+        if (!result.ok) return null
+        return typeof result.text === 'string' && result.text !== '' ? result.text : null
       }, [remote, sessionId])
 
       const showTreeMenu = useCallback((event, target) => {
@@ -4503,39 +4500,15 @@ window.__ModuleLoader__.load({
           return
         }
         try {
-          const commands = remote?.commands
-          if (commands === undefined || typeof commands.execute !== 'function') {
-            setCreating({ ...current, busy: false, error: t('fileActionsUnavailable') })
-            return
-          }
           setCreating({ ...current, busy: true, error: '' })
-          let timer
-          const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error(t('createError'))), 10000)
-          })
-          let result
-          try {
-            result = await Promise.race([
-              commands.execute(
-                sessionId,
-                `/${CREATE_COMMAND} ${JSON.stringify({ kind: current.kind, name: nextName, dir: current.dir })}`,
-                [],
-              ),
-              timeout,
-            ])
-          } finally {
-            clearTimeout(timer)
-          }
-          if (!result || result.ok !== true) {
-            setCreating({ ...current, busy: false, error: result?.error?.message || t('createError') })
-            return
-          }
-          if (result.value === undefined || result.value === null) {
-            setCreating({ ...current, busy: false, error: t('fileActionsUnavailable') })
-            return
-          }
-          if (result.value.result.kind === 'error') {
-            setCreating({ ...current, busy: false, error: createErrorText(result.value.result.text, t) })
+          const result = await runFileAction(
+            remote,
+            sessionId,
+            { kind: current.kind, name: nextName, dir: current.dir },
+            10000,
+          )
+          if (!result.ok) {
+            setCreating({ ...current, busy: false, error: createErrorText(result.code, t) })
             return
           }
           setCreating(null)
@@ -4550,25 +4523,8 @@ window.__ModuleLoader__.load({
 
       const runDelete = async (path) => {
         try {
-          const commands = remote?.commands
-          if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
-          let timer
-          const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error(t('deleteError'))), 60000)
-          })
-          let result
-          try {
-            result = await Promise.race([
-              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'delete', path })}`, []),
-              timeout,
-            ])
-          } finally {
-            clearTimeout(timer)
-          }
-          if (!result || result.ok !== true) return { ok: false, code: result?.error?.message ?? 'failed' }
-          if (result.value === undefined || result.value === null) return { ok: false, code: 'unavailable' }
-          if (result.value.result.kind === 'error') return { ok: false, code: result.value.result.text }
-          return { ok: true }
+          const result = await runFileAction(remote, sessionId, { action: 'delete', path }, 60000)
+          return result.ok ? { ok: true } : { ok: false, code: result.code ?? 'failed' }
         } catch (error) {
           console.error('[bpnd-ide] delete failed:', error)
           return { ok: false, code: String(error?.message ?? error) || 'failed' }
@@ -4604,39 +4560,15 @@ window.__ModuleLoader__.load({
           return
         }
         try {
-          const commands = remote?.commands
-          if (commands === undefined || typeof commands.execute !== 'function') {
-            setRenaming({ ...current, busy: false, error: t('fileActionsUnavailable') })
-            return
-          }
           setRenaming({ ...current, busy: true, error: '' })
-          let timer
-          const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error(t('renameError'))), 10000)
-          })
-          let result
-          try {
-            result = await Promise.race([
-              commands.execute(
-                sessionId,
-                `/${CREATE_COMMAND} ${JSON.stringify({ action: 'rename', path: current.path, name: nextName })}`,
-                [],
-              ),
-              timeout,
-            ])
-          } finally {
-            clearTimeout(timer)
-          }
-          if (!result || result.ok !== true) {
-            setRenaming({ ...current, busy: false, error: result?.error?.message || t('renameError') })
-            return
-          }
-          if (result.value === undefined || result.value === null) {
-            setRenaming({ ...current, busy: false, error: t('fileActionsUnavailable') })
-            return
-          }
-          if (result.value.result.kind === 'error') {
-            setRenaming({ ...current, busy: false, error: renameErrorText(result.value.result.text, t) })
+          const result = await runFileAction(
+            remote,
+            sessionId,
+            { action: 'rename', path: current.path, name: nextName },
+            10000,
+          )
+          if (!result.ok) {
+            setRenaming({ ...current, busy: false, error: renameErrorText(result.code, t) })
             return
           }
           setRenaming(null)
@@ -4657,26 +4589,15 @@ window.__ModuleLoader__.load({
 
       const runPaste = async (request) => {
         try {
-          const commands = remote?.commands
-          if (commands === undefined || typeof commands.execute !== 'function') return { ok: false, code: 'unavailable' }
           setPasteBusy(request.mode === 'cut' ? t('moving') : t('copying'))
-          let timer
-          const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error(t('pasteError'))), 120000)
-          })
-          let result
-          try {
-            result = await Promise.race([
-              commands.execute(sessionId, `/${CREATE_COMMAND} ${JSON.stringify({ action: 'paste', copySuffix: t('copySuffix'), ...request })}`, []),
-              timeout,
-            ])
-          } finally {
-            clearTimeout(timer)
-          }
-          if (!result || result.ok !== true) return { ok: false, code: result?.error?.message ?? 'failed' }
-          if (result.value === undefined || result.value === null) return { ok: false, code: 'unavailable' }
-          if (result.value.result.kind === 'error') return { ok: false, code: result.value.result.text }
-          return { ok: true, text: result.value.result.text }
+          const result = await runFileAction(
+            remote,
+            sessionId,
+            { action: 'paste', copySuffix: t('copySuffix'), ...request },
+            120000,
+          )
+          if (!result.ok) return { ok: false, code: result.code ?? 'failed' }
+          return { ok: true, text: result.text }
         } catch (error) {
           console.error('[bpnd-ide] paste failed:', error)
           return { ok: false, code: String(error?.message ?? error) || 'failed' }
@@ -7244,6 +7165,8 @@ window.__ModuleLoader__.load({
       const dragRef = useRef(null)
       const lintActiveRef = useRef(-1)
       const problemsRef = useRef(null)
+      /** Sequence of the chat link this document already jumped to. */
+      const gotoHandledRef = useRef(-1)
       const problemsPanelRef = useRef(null)
       const findInputRef = useRef(null)
       const findOpenRef = useRef(false)
@@ -8033,10 +7956,15 @@ window.__ModuleLoader__.load({
 
       // A `#L` target from the chat: once this document is loaded and visible,
       // put the caret on the line and scroll it into view. A Markdown/HTML file
-      // that opened in Preview switches to Source, or the line would be hidden.
+      // that opened in Preview switches to Source only for a real line target,
+      // or the line would be hidden. The target is handled once: `effectiveMode`
+      // is a dependency, so re-running the effect made every later switch back
+      // to Preview flip the document to Source again.
       useEffect(() => {
         if (!active || gotoRequest === undefined) return
-        if (canPreview && effectiveMode !== 'source') {
+        const seq = gotoRequest.seq ?? -1
+        if (gotoHandledRef.current === seq) return
+        if (canPreview && effectiveMode !== 'source' && gotoRequest.line > 1) {
           setMode('source')
           return
         }
@@ -8047,6 +7975,7 @@ window.__ModuleLoader__.load({
         const line = view.state.doc.line(lineNumber)
         const column = Math.min(Math.max(1, gotoRequest.column ?? 1), line.length + 1)
         const pos = line.from + column - 1
+        gotoHandledRef.current = seq
         view.dispatch({
           selection: { anchor: pos },
           effects: EditorView.scrollIntoView(pos, { y: 'center' }),
