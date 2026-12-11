@@ -22,6 +22,9 @@ import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@co
 import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { XTERM_CSS } from './xterm-css.data.js'
 import { cpp as cppLanguage } from '@codemirror/lang-cpp'
 import { javascript as javascriptLanguage } from '@codemirror/lang-javascript'
 import { json as jsonLanguage } from '@codemirror/lang-json'
@@ -572,6 +575,12 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Nothing to copy',
         close: 'Close',
         sshRootSwitchTo: 'Switch to',
+        sshOpenTerminal: 'Open terminal',
+        terminalTitle: 'Terminal',
+        terminalNew: 'New terminal',
+        terminalClose: 'Close terminal',
+        terminalOpenFailed: 'Could not open the terminal',
+        terminalClosed: 'Session closed',
         createAction: 'Create',
         sshEntryDeleteTitle: 'Delete this object?',
         sshEntryDeleteText: 'The object will be removed permanently.',
@@ -852,6 +861,12 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Нечего копировать',
         close: 'Закрыть',
         sshRootSwitchTo: 'Переключить на',
+        sshOpenTerminal: 'Открыть терминал',
+        terminalTitle: 'Терминал',
+        terminalNew: 'Новый терминал',
+        terminalClose: 'Закрыть терминал',
+        terminalOpenFailed: 'Не удалось открыть терминал',
+        terminalClosed: 'Сессия закрыта',
         createAction: 'Создать',
         sshEntryDeleteTitle: 'Удалить объект?',
         sshEntryDeleteText: 'Объект будет удалён безвозвратно.',
@@ -2590,6 +2605,16 @@ window.__ModuleLoader__.load({
       return `${String(dir).replace(/[\\/]+$/u, '')}/${name}`
     }
 
+    /** UTF-8 text as base64 for the terminal input bridge. */
+    function base64OfText(value) {
+      const bytes = new TextEncoder().encode(String(value))
+      let binary = ''
+      for (let index = 0; index < bytes.length; index += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+      }
+      return btoa(binary)
+    }
+
     /** Keep only the fields the Host returns for one attached root. */
     function rootEntry(item) {
       return {
@@ -3162,7 +3187,7 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root, read from the workspace binding. The
      * tree knows nothing about other active SSH sessions.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal }) {
       const [binding, setBinding] = useState(null)
       const [connection, setConnection] = useState(null)
       const [expanded, setExpanded] = useState(() => new Set())
@@ -3692,6 +3717,13 @@ window.__ModuleLoader__.load({
                 void toggleRoot()
               },
             }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+            connected && typeof onOpenTerminal === 'function' ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                onOpenTerminal({ id, title: connection?.title ?? title })
+              },
+            }, t('sshOpenTerminal')) : null,
             h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -3725,6 +3757,13 @@ window.__ModuleLoader__.load({
                   void toggleRoot()
                 },
               }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+              connected && typeof onOpenTerminal === 'function' ? h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  onOpenTerminal({ id, title: connection?.title ?? title })
+                },
+              }, t('sshOpenTerminal')) : null,
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -4710,6 +4749,135 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * One SSH shell tab: xterm.js in the browser, a PTY-backed shell channel on
+     * the Host. Output is polled in small windows so the existing request bridge
+     * works without a second streaming endpoint.
+     */
+    function TerminalPane({ connectionId, t, dark, active }) {
+      const hostRef = useRef(null)
+      const termRef = useRef(null)
+      const fitRef = useRef(null)
+
+      useEffect(() => {
+        const host = hostRef.current
+        if (host === null) return undefined
+        const terminal = new Terminal({
+          cursorBlink: true,
+          fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
+          fontSize: 12,
+          scrollback: 4000,
+          theme: dark
+            ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
+            : { background: '#ffffff', foreground: '#333333', cursor: '#333333' },
+        })
+        const fit = new FitAddon()
+        terminal.loadAddon(fit)
+        terminal.open(host)
+        termRef.current = terminal
+        fitRef.current = fit
+        let disposed = false
+        let terminalId
+        let cursor = 0
+        let timer
+        const fitNow = () => {
+          try { fit.fit() } catch { /* hidden pane */ }
+        }
+        const frame = requestAnimationFrame(fitNow)
+        const observer = typeof ResizeObserver === 'function'
+          ? new ResizeObserver(() => fitNow())
+          : undefined
+        observer?.observe(host)
+
+        const poll = async () => {
+          if (disposed || terminalId === undefined) return
+          const result = await sshBridge('terminal-read', { terminalId, cursor })
+          if (disposed) return
+          if (!result?.ok) {
+            terminal.write(`\r\n${t('terminalClosed')}\r\n`)
+            return
+          }
+          let data
+          try { data = JSON.parse(result.text) } catch { return }
+          if (data.reset === true) terminal.reset()
+          for (const chunk of Array.isArray(data.chunks) ? data.chunks : []) {
+            try {
+              const raw = atob(chunk.data)
+              const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0))
+              terminal.write(bytes)
+            } catch { /* malformed chunk */ }
+          }
+          cursor = typeof data.cursor === 'number' ? data.cursor : cursor
+          if (data.closed === true) {
+            terminal.write(`\r\n${t('terminalClosed')}\r\n`)
+            return
+          }
+          timer = setTimeout(() => { void poll() }, 80)
+        }
+
+        const open = async () => {
+          const result = await sshBridge('terminal-open', {
+            id: connectionId,
+            cols: terminal.cols,
+            rows: terminal.rows,
+          })
+          if (disposed) return
+          if (!result?.ok) {
+            terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
+            return
+          }
+          try {
+            terminalId = JSON.parse(result.text).terminalId
+          } catch {
+            terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
+            return
+          }
+          void poll()
+        }
+
+        const inputDisposable = terminal.onData((data) => {
+          if (terminalId === undefined) return
+          void sshBridge('terminal-input', { terminalId, data: base64OfText(data) })
+        })
+        const resizeDisposable = terminal.onResize(({ cols, rows }) => {
+          if (terminalId === undefined) return
+          void sshBridge('terminal-resize', { terminalId, cols, rows })
+        })
+        void open()
+
+        return () => {
+          disposed = true
+          clearTimeout(timer)
+          cancelAnimationFrame(frame)
+          observer?.disconnect()
+          inputDisposable.dispose()
+          resizeDisposable.dispose()
+          if (terminalId !== undefined) void sshBridge('terminal-close', { terminalId })
+          termRef.current = null
+          fitRef.current = null
+          terminal.dispose()
+        }
+      }, [connectionId, t])
+
+      useEffect(() => {
+        if (termRef.current !== null) {
+          termRef.current.options.theme = dark
+            ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
+            : { background: '#ffffff', foreground: '#333333', cursor: '#333333' }
+        }
+      }, [dark])
+
+      useEffect(() => {
+        if (!active) return
+        const frame = requestAnimationFrame(() => {
+          try { fitRef.current?.fit() } catch { /* hidden pane */ }
+        })
+        return () => cancelAnimationFrame(frame)
+      }, [active])
+
+      return h('div', { className: 'bpnd-term-host', ref: hostRef })
+    }
+
+    /**
      * The IDE page: a resizable tree column on the left and open documents on
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
@@ -4728,6 +4896,11 @@ window.__ModuleLoader__.load({
       const [copyConfirm, setCopyConfirm] = useState(null)
       const [copyProgress, setCopyProgress] = useState(null)
       const copyStopRef = useRef(false)
+      const [terminals, setTerminals] = useState([])
+      const [activeTerminal, setActiveTerminal] = useState('')
+      const [terminalHeight, setTerminalHeight] = useState(230)
+      const [terminalResizing, setTerminalResizing] = useState(false)
+      const terminalSeq = useRef(0)
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
@@ -5345,6 +5518,25 @@ window.__ModuleLoader__.load({
         setResizing(true)
       }, [treeWidth])
 
+      const startTerminalResize = useCallback((event) => {
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = terminalHeight
+        setTerminalResizing(true)
+        const move = (moveEvent) => {
+          const max = Math.max(120, window.innerHeight * 0.72)
+          const next = Math.min(max, Math.max(100, startHeight + (startY - moveEvent.clientY)))
+          setTerminalHeight(next)
+        }
+        const stop = () => {
+          setTerminalResizing(false)
+          document.removeEventListener('mousemove', move)
+          document.removeEventListener('mouseup', stop)
+        }
+        document.addEventListener('mousemove', move)
+        document.addEventListener('mouseup', stop)
+      }, [terminalHeight])
+
       /** Duplicate the active document of `groupId` into a new leaf: right or down. */
       const splitGroup = useCallback((groupId, direction) => {
         const counts = countSplits(layoutRef.current)
@@ -5741,6 +5933,34 @@ window.__ModuleLoader__.load({
         setSshRefreshSerial((value) => value + 1)
       }
 
+      const openTerminal = (connection) => {
+        if (connection === null || connection === undefined || typeof connection.id !== 'string') return
+        terminalSeq.current += 1
+        const key = `term-${terminalSeq.current}`
+        setTerminals((prev) => [...prev, {
+          key,
+          connectionId: connection.id,
+          title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
+        }])
+        setActiveTerminal(key)
+      }
+
+      const closeTerminal = (key) => {
+        const index = terminals.findIndex((item) => item.key === key)
+        if (index < 0) return
+        const next = terminals.filter((item) => item.key !== key)
+        setTerminals(next)
+        if (activeTerminal === key) {
+          const fallback = next[Math.min(index, next.length - 1)]
+          setActiveTerminal(fallback === undefined ? '' : fallback.key)
+        }
+      }
+
+      const newTerminal = () => {
+        const source = terminals.find((item) => item.key === activeTerminal) ?? terminals[terminals.length - 1]
+        if (source !== undefined) openTerminal({ id: source.connectionId, title: source.title })
+      }
+
       const startCrossCopy = async (payload, target) => {
         if (payload === null || typeof payload !== 'object') return
         const source = payload.kind === 'local'
@@ -6104,7 +6324,7 @@ window.__ModuleLoader__.load({
           : ''
 
       return h('div', {
-        className: 'bpnd-panel' + resizeClass,
+        className: 'bpnd-panel' + resizeClass + (terminalResizing ? ' is-terminal-resizing' : ''),
         'data-bpnd-ide': 'panel',
         // One neutral ink for every theme. The base is the app zoom; the tree
         // list overrides it with its own zoom, and the two CSS variables scale
@@ -6116,7 +6336,7 @@ window.__ModuleLoader__.load({
           '--bpnd-menu-zoom': `${menuZoom}em`,
         },
       },
-        h('style', null, CSS),
+        h('style', null, CSS + XTERM_CSS),
         h('div', {
           className: 'bpnd-head',
           onDragOver: (event) => {
@@ -6227,6 +6447,7 @@ window.__ModuleLoader__.load({
             refreshSerial: sshRefreshSerial,
             onOpen: open,
             onCrossDrop: startCrossCopy,
+            onOpenTerminal: openTerminal,
           }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
@@ -6238,7 +6459,59 @@ window.__ModuleLoader__.load({
             'aria-orientation': 'vertical',
             onMouseDown: startResize,
           }),
-          h('section', { className: 'bpnd-editor-pane' }, editor),
+          h('section', { className: 'bpnd-editor-column' },
+            h('section', { className: 'bpnd-editor-pane' }, editor),
+            terminals.length === 0 ? null : h('div', {
+              className: 'bpnd-terminal-splitter',
+              role: 'separator',
+              'aria-orientation': 'horizontal',
+              onMouseDown: startTerminalResize,
+            }),
+            terminals.length === 0 ? null : h('section', {
+              className: 'bpnd-terminal-pane',
+              style: { height: `${terminalHeight}px` },
+            },
+              h('div', { className: 'bpnd-terminal-tabs' },
+                terminals.map((term) => h('div', {
+                  key: term.key,
+                  className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
+                },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-label',
+                    onClick: () => setActiveTerminal(term.key),
+                  }, `${t('terminalTitle')} · ${term.title}`),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-close',
+                    title: t('terminalClose'),
+                    'aria-label': t('terminalClose'),
+                    onClick: () => closeTerminal(term.key),
+                  }, '\u00d7'),
+                )),
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-terminal-new',
+                  title: t('terminalNew'),
+                  'aria-label': t('terminalNew'),
+                  onClick: newTerminal,
+                }, '+'),
+              ),
+              h('div', { className: 'bpnd-terminal-body' },
+                terminals.map((term) => h('div', {
+                  key: term.key,
+                  className: 'bpnd-term-slot' + (term.key === activeTerminal ? ' is-active' : ''),
+                },
+                  h(TerminalPane, {
+                    connectionId: term.connectionId,
+                    t,
+                    dark,
+                    active: term.key === activeTerminal,
+                  }),
+                )),
+              ),
+            ),
+          ),
         ),
         h('div', {
           className: 'bpnd-statusbar',
@@ -10490,6 +10763,20 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-btn.is-danger:hover:not(:disabled) { background: rgb(229,83,75); }
       .bpnd-dialog-btn:disabled { opacity: .5; cursor: default; }
       .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
+      .bpnd-terminal-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow: auto; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: inherit; opacity: .72; }
+      .bpnd-terminal-tab.is-active { opacity: 1; background: rgba(127,127,127,.16); }
+      .bpnd-terminal-tab-label { border: 0; background: transparent; color: inherit; font: inherit; font-size: .8em; padding: .2em .4em; cursor: pointer; white-space: nowrap; }
+      .bpnd-terminal-tab-close { border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; padding: 0 .25em; cursor: pointer; opacity: .7; }
+      .bpnd-terminal-tab-close:hover { opacity: 1; }
+      .bpnd-terminal-new { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font: inherit; font-size: .95em; padding: 0 .4em; cursor: pointer; opacity: .7; }
+      .bpnd-terminal-new:hover { opacity: 1; }
+      .bpnd-terminal-body { flex: 1 1 auto; position: relative; min-height: 0; }
+      .bpnd-term-slot { position: absolute; inset: 0; padding: 3px 4px; display: none; }
+      .bpnd-term-slot.is-active { display: block; }
+      .bpnd-term-host { width: 100%; height: 100%; }
+      .bpnd-term-host .xterm { height: 100%; }
       .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2.2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; }
       .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .bpnd-status-action { flex: 0 0 auto; margin-left: .6em; border: 0; border-radius: .3em; background: transparent; color: #70a8ff; font: inherit; padding: .08em .45em; cursor: pointer; }
@@ -10509,7 +10796,11 @@ window.__ModuleLoader__.load({
       .bpnd-panel.is-resizing { user-select: none; }
       .bpnd-panel.is-resizing.is-cols { cursor: col-resize; }
       .bpnd-panel.is-resizing.is-rows { cursor: row-resize; }
+      .bpnd-editor-column { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-terminal-splitter { flex: 0 0 5px; cursor: row-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
+      .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter { background: rgba(127,127,127,.35); }
+      .bpnd-panel.is-terminal-resizing { user-select: none; cursor: row-resize; }
       .bpnd-layout-root { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout-root > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }

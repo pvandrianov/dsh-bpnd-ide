@@ -39,6 +39,9 @@ const README_TEXT = [
 
 /** id -> live connection record */
 const records = new Map()
+const terminals = new Map()
+const TERMINAL_LIMIT = 1024 * 1024
+const TERMINAL_MAX = 8
 
 /** Every open or opening ssh2 Client; closed when the plugin unloads. */
 const liveClients = new Set()
@@ -51,6 +54,10 @@ const liveClients = new Set()
  * sockets owned by a host process that no longer shows them.
  */
 export function closeAllSshSessions() {
+  for (const terminal of terminals.values()) {
+    try { terminal.stream.end() } catch { /* already closed */ }
+  }
+  terminals.clear()
   for (const client of liveClients) {
     try { client.end() } catch { /* already closed */ }
   }
@@ -465,7 +472,16 @@ async function connect(id, body) {
   })
 }
 
+function closeTerminalsOf(id) {
+  for (const terminal of [...terminals.values()]) {
+    if (terminal.connectionId !== id) continue
+    try { terminal.stream.end() } catch { /* already closed */ }
+    terminals.delete(terminal.id)
+  }
+}
+
 async function disconnect(id) {
+  closeTerminalsOf(id)
   const record = recordFor(id)
   if (record.client) {
     try { record.client.end() } catch { /* already closed */ }
@@ -976,6 +992,95 @@ function sameOrigin(req) {
   }
 }
 
+function appendTerminal(terminal, chunk) {
+  const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+  if (data.length === 0) return
+  terminal.seq += 1
+  terminal.chunks.push({ seq: terminal.seq, data: data.toString('base64') })
+  terminal.bytes += data.length
+  while (terminal.bytes > TERMINAL_LIMIT && terminal.chunks.length > 1) {
+    const old = terminal.chunks.shift()
+    terminal.bytes -= Buffer.byteLength(old.data, 'base64')
+    terminal.base = old.seq
+  }
+}
+
+async function openTerminal(id, cols, rows) {
+  const record = records.get(id)
+  if (!record || !record.client) throw Object.assign(new Error('not connected'), { code: 'not-connected' })
+  const count = [...terminals.values()].filter((item) => item.connectionId === id && !item.closed).length
+  if (count >= TERMINAL_MAX) throw Object.assign(new Error('too many terminals'), { code: 'too-many-terminals' })
+  const width = Math.min(500, Math.max(20, Number(cols) || 80))
+  const height = Math.min(200, Math.max(5, Number(rows) || 24))
+  return await new Promise((resolve, reject) => {
+    record.client.shell({ term: 'xterm-256color', cols: width, rows: height }, (error, stream) => {
+      if (error) {
+        reject(Object.assign(new Error('shell failed'), { code: 'shell-failed' }))
+        return
+      }
+      const terminal = {
+        id: randomUUID(),
+        connectionId: id,
+        stream,
+        chunks: [],
+        seq: 0,
+        base: 0,
+        bytes: 0,
+        closed: false,
+      }
+      stream.on('data', (data) => appendTerminal(terminal, data))
+      stream.stderr?.on('data', (data) => appendTerminal(terminal, data))
+      stream.on('close', () => {
+        terminal.closed = true
+        appendTerminal(terminal, Buffer.from('\r\n[ssh] session closed\r\n'))
+      })
+      stream.on('error', () => {
+        terminal.closed = true
+      })
+      terminals.set(terminal.id, terminal)
+      resolve(terminal)
+    })
+  })
+}
+
+function readTerminal(terminalId, cursor) {
+  const terminal = terminals.get(terminalId)
+  if (terminal === undefined) return { ok: false, code: 'not-found' }
+  const after = Number.isFinite(Number(cursor)) ? Math.max(0, Number(cursor)) : 0
+  const reset = after < terminal.base
+  const chunks = reset ? terminal.chunks : terminal.chunks.filter((item) => item.seq > after)
+  return {
+    ok: true,
+    text: JSON.stringify({ cursor: terminal.seq, chunks, closed: terminal.closed, reset }),
+  }
+}
+
+function writeTerminal(terminalId, data) {
+  const terminal = terminals.get(terminalId)
+  if (terminal === undefined) return { ok: false, code: 'not-found' }
+  if (terminal.closed) return { ok: false, code: 'closed' }
+  const bytes = Buffer.from(typeof data === 'string' ? data : '', 'base64')
+  if (bytes.length > 0) terminal.stream.write(bytes)
+  return { ok: true, text: JSON.stringify({ ok: true }) }
+}
+
+function resizeTerminal(terminalId, cols, rows) {
+  const terminal = terminals.get(terminalId)
+  if (terminal === undefined) return { ok: false, code: 'not-found' }
+  const width = Math.min(500, Math.max(20, Number(cols) || 80))
+  const height = Math.min(200, Math.max(5, Number(rows) || 24))
+  try { terminal.stream.setWindow(height, width, 0, 0) } catch { /* channel may be closed */ }
+  return { ok: true, text: JSON.stringify({ ok: true }) }
+}
+
+function closeTerminal(terminalId) {
+  const terminal = terminals.get(terminalId)
+  if (terminal === undefined) return { ok: true, text: JSON.stringify({ ok: true }) }
+  terminals.delete(terminalId)
+  try { terminal.stream.end() } catch { /* already closed */ }
+  return { ok: true, text: JSON.stringify({ ok: true }) }
+}
+
 async function handle(action, body) {
   switch (action) {
     case 'list': return await list()
@@ -1014,6 +1119,30 @@ async function handle(action, body) {
     case 'fs': {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
       return await fsAction(body.id, body)
+    }
+    case 'terminal-open': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      try {
+        const terminal = await openTerminal(body.id, body.cols, body.rows)
+        return { ok: true, text: JSON.stringify({ terminalId: terminal.id }) }
+      } catch (error) {
+        return { ok: false, error: error?.code ?? 'shell-failed', message: error?.message }
+      }
+    }
+    case 'terminal-read': {
+      const result = readTerminal(body.terminalId, body.cursor)
+      return result.ok ? result : { ok: false, error: result.code }
+    }
+    case 'terminal-input': {
+      const result = writeTerminal(body.terminalId, body.data)
+      return result.ok ? result : { ok: false, error: result.code }
+    }
+    case 'terminal-resize': {
+      const result = resizeTerminal(body.terminalId, body.cols, body.rows)
+      return result.ok ? result : { ok: false, error: result.code }
+    }
+    case 'terminal-close': {
+      return closeTerminal(body.terminalId)
     }
     default:
       return { ok: false, error: 'unknown-action', message: 'Неизвестная операция' }
