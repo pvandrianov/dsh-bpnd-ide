@@ -122,7 +122,7 @@ foreach ($name in $checks) {
 }
 
 if (-not $SkipTests) {
-  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ssh-unload.mjs')) {
+  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ssh-unload.mjs', 'test-ssh-paths.mjs', 'test-ssh-binding.mjs')) {
     & $node (Join-Path $repoRoot ('scripts\' + $test))
     if ($LASTEXITCODE -ne 0) {
       Restore-Build

@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
     const HIDDEN_ICON_OPACITY = 0.4
 
     /** Names never listed, whatever the hidden toggle says. */
-    const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode'])
+    const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode', '.bpnd-ide'])
 
     /**
      * Whether a workspace path is filtered out of the tree: `'filtered'` means
@@ -547,6 +547,16 @@ window.__ModuleLoader__.load({
         sshErrDuplicateTitle: 'A connection with this name already exists.',
         sshErrPort: 'The port must be a number from 1 to 65535.',
         sshErrKeyFile: 'Choose a private key file.',
+        sshAttach: 'Attach SSH session…',
+        sshAttachTitle: 'Attach an SSH session',
+        sshAttachEmpty: 'No active SSH sessions. Connect one in the SSH sessions block first.',
+        sshAttachFailed: 'Could not attach the SSH session',
+        sshDetach: 'Detach SSH session',
+        sshDetachTitle: 'Detach the SSH session?',
+        sshDetachText: 'The session is removed from this project. The SSH connection stays active and can be attached to another workspace.',
+        sshDetachConfirm: 'Detach',
+        sshAttachedElsewhere: 'attached to another workspace',
+        sshMissingConnection: 'SSH connection not found',
       },
       ru: {
         title: 'BPND IDE',
@@ -792,6 +802,16 @@ window.__ModuleLoader__.load({
         sshErrDuplicateTitle: 'Подключение с таким названием уже существует.',
         sshErrPort: 'Порт должен быть числом от 1 до 65535.',
         sshErrKeyFile: 'Выберите файл приватного ключа.',
+        sshAttach: 'Добавить SSH-сессию…',
+        sshAttachTitle: 'Добавить SSH-сессию',
+        sshAttachEmpty: 'Нет активных SSH-сессий. Сначала подключитесь в блоке SSH-сессий.',
+        sshAttachFailed: 'Не удалось прикрепить SSH-сессию',
+        sshDetach: 'Отсоединить SSH-сессию',
+        sshDetachTitle: 'Отсоединить SSH-сессию?',
+        sshDetachText: 'Сессия будет откреплена от этого проекта. SSH-соединение останется активным, и её можно будет прикрепить к другому workspace.',
+        sshDetachConfirm: 'Отсоединить',
+        sshAttachedElsewhere: 'привязана к другому workspace',
+        sshMissingConnection: 'SSH-подключение не найдено',
       },
     }
 
@@ -2525,6 +2545,13 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Compare a workspace path, case-insensitively only for Windows drives. */
+    function sameWorkspacePath(left, right) {
+      const a = String(left).replace(/\\/gu, '/').replace(/\/+$/u, '')
+      const b = String(right).replace(/\\/gu, '/').replace(/\/+$/u, '')
+      return /^[A-Za-z]:\//u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
+    }
+
     /** Display name of an attached root: its real last segment, case preserved. */
     function displayNameOf(path) {
       const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
@@ -3024,6 +3051,256 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+      )
+    }
+
+    /**
+     * One explicitly attached SSH root, read from the workspace binding. The
+     * tree knows nothing about other active SSH sessions.
+     */
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial }) {
+      const [binding, setBinding] = useState(null)
+      const [connection, setConnection] = useState(null)
+      const [expanded, setExpanded] = useState(() => new Set())
+      const [children, setChildren] = useState(() => new Map())
+      const [rootPath, setRootPath] = useState('')
+      const [error, setError] = useState('')
+      const [detachOpen, setDetachOpen] = useState(false)
+      const alive = useRef(true)
+
+      const keyOf = (id, path) => `${id}\u0000${path}`
+
+      const refreshBinding = useCallback(async () => {
+        const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
+        if (!alive.current) return
+        let ssh = null
+        if (result?.ok) {
+          try {
+            ssh = JSON.parse(result.text)?.ssh ?? null
+          } catch {
+            ssh = null
+          }
+        }
+        if (ssh === null || typeof ssh.connectionId !== 'string') {
+          setBinding(null)
+          setConnection(null)
+          return
+        }
+        setBinding(ssh)
+        const listed = await sshBridge('list')
+        if (!alive.current) return
+        const found = listed?.ok === true && Array.isArray(listed.connections)
+          ? listed.connections.find((item) => item.id === ssh.connectionId) ?? null
+          : null
+        setConnection(found)
+      }, [remote, sessionId])
+
+      useEffect(() => {
+        alive.current = true
+        let cancelled = false
+        let timer
+        const tick = async () => {
+          if (cancelled) return
+          await refreshBinding()
+          if (!cancelled) timer = setTimeout(tick, 3000)
+        }
+        void tick()
+        return () => {
+          cancelled = true
+          alive.current = false
+          clearTimeout(timer)
+        }
+      }, [refreshBinding, sshAttachSerial])
+
+      // Replacing the bound session must not leave the previous tree behind.
+      useEffect(() => {
+        setExpanded(new Set())
+        setChildren(new Map())
+        setRootPath('')
+      }, [binding?.connectionId])
+
+      const load = useCallback(async (id, path) => {
+        const result = await sshBridge('fs', { id, sub: 'list', path })
+        if (!alive.current) return
+        if (!result?.ok) {
+          setError(t('error'))
+          return
+        }
+        let data
+        try {
+          data = JSON.parse(result.text)
+        } catch {
+          setError(t('error'))
+          return
+        }
+        setError('')
+        // The root request is '' (or the saved root), but the Host resolves it
+        // to the real home/drive path. Store and render the listing under that
+        // resolved path, otherwise the root looks empty.
+        const resolved = typeof data.path === 'string' && data.path !== '' ? data.path : path
+        setChildren((prev) => new Map(prev).set(keyOf(id, resolved), Array.isArray(data.entries) ? data.entries : []))
+        if (binding !== null && path === (binding.root || '')) {
+          setRootPath(resolved)
+        }
+      }, [binding, t])
+
+      const toggle = (id, path) => {
+        const key = keyOf(id, path)
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          if (next.has(key)) next.delete(key)
+          else {
+            next.add(key)
+            void load(id, path)
+          }
+          return next
+        })
+      }
+
+      const detach = async () => {
+        if (binding === null) return
+        const result = await runFileAction(remote, sessionId, {
+          action: 'ssh-binding',
+          op: 'clear',
+          connectionId: binding.connectionId,
+        }, 10000)
+        if (!result?.ok) {
+          setError(t('sshAttachFailed'))
+          return
+        }
+        setDetachOpen(false)
+        setBinding(null)
+        setConnection(null)
+        setExpanded(new Set())
+        setChildren(new Map())
+        setRootPath('')
+        setError('')
+      }
+
+      const chevronFor = (isDir, isOpen) => {
+        if (!isDir) {
+          return iconTheme === ICON_THEME_VSCODE
+            ? null
+            : h('span', { className: 'bpnd-att-chev is-empty' })
+        }
+        return h('span', { className: 'bpnd-att-chev' }, h(Chevron, { open: isOpen, theme: iconTheme, dark }))
+      }
+
+      const iconFor = (name, isDir) => {
+        const node = isDir
+          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { theme: iconTheme, dark }))
+          : h(PageIcon, { name, theme: iconTheme, dark })
+        return node === null ? null : h('span', { className: 'bpnd-att-icon' }, node)
+      }
+
+      const renderEntries = (id, dir, depth) => {
+        const entries = children.get(keyOf(id, dir))
+        if (entries === undefined) return null
+        const indent = (level) => pxEm(10 + level * (iconTheme === ICON_THEME_VSCODE ? 11 : 14))
+        if (entries.length === 0) {
+          return h('div', {
+            key: `${id}::${dir}::empty`,
+            className: 'bpnd-att-note',
+            style: { paddingLeft: indent(depth) },
+          }, t('emptyFolder'))
+        }
+        return entries.map((entry) => {
+          const path = joinFsPath(dir, entry.name)
+          const isDir = entry.kind === 'folder'
+          const isOpen = expanded.has(keyOf(id, path))
+          return h(React.Fragment, { key: `${id}:${path}` },
+            h('div', {
+              className: 'bpnd-att-row',
+              style: { paddingLeft: indent(depth) },
+              title: path,
+              role: isDir ? 'treeitem' : undefined,
+              'aria-expanded': isDir ? isOpen : undefined,
+              onClick: isDir ? () => toggle(id, path) : undefined,
+            },
+              chevronFor(isDir, isOpen),
+              iconFor(entry.name, isDir),
+              h('span', { className: 'bpnd-att-name' }, entry.name),
+            ),
+            isDir && isOpen ? renderEntries(id, path, depth + 1) : null,
+          )
+        })
+      }
+
+      if (binding === null) return null
+
+      const id = binding.connectionId
+      const connected = connection !== null && connection.state === 'connected'
+      const key = keyOf(id, binding.root || '')
+      const isOpen = connected && expanded.has(key)
+      const title = connection === null
+        ? t('sshMissingConnection')
+        : connection.title
+      const note = connection === null
+        ? t('sshMissingConnection')
+        : connected
+          ? ''
+          : t('sshIdle')
+
+      return h('div', {
+        className: 'bpnd-attached',
+        onContextMenu: (event) => event.stopPropagation(),
+        onMouseDown: (event) => event.stopPropagation(),
+      },
+        h('div', { className: 'bpnd-att-sep', role: 'separator' }),
+        h('div', {
+          className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : ''),
+          style: { paddingLeft: pxEm(10) },
+          title: connection === null ? binding.connectionId : `${connection.user}@${connection.host}`,
+          role: 'treeitem',
+          'aria-expanded': connected ? isOpen : undefined,
+          onClick: connected ? () => toggle(id, binding.root || '') : undefined,
+        },
+          connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
+          iconFor(title, true),
+          h('span', { className: 'bpnd-att-name' }, title),
+          h('span', { className: 'bpnd-att-badge' }, 'SSH'),
+          h('button', {
+            type: 'button',
+            className: 'bpnd-att-detach',
+            title: t('sshDetach'),
+            'aria-label': t('sshDetach'),
+            style: {
+              appearance: 'none', border: 0, background: 'transparent', color: 'inherit',
+              cursor: 'pointer', opacity: 0.55, fontSize: '13px', lineHeight: '18px',
+              width: '18px', height: '18px', padding: 0, marginLeft: '2px', flex: '0 0 auto',
+            },
+            onClick: (event) => {
+              event.stopPropagation()
+              setDetachOpen(true)
+            },
+          }, '\u00d7'),
+        ),
+        note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
+        isOpen ? renderEntries(id, rootPath || binding.root || '', 1) : null,
+        error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
+        detachOpen ? h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setDetachOpen(false)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('sshDetachTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, t('sshDetachText')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setDetachOpen(false),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-danger',
+                onClick: () => { void detach() },
+              }, t('sshDetachConfirm')),
+            ),
+          ),
+        ) : null,
       )
     }
 
@@ -3886,6 +4163,8 @@ window.__ModuleLoader__.load({
       const showHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
       const dark = useDarkTheme()
+      const [sshAttach, setSshAttach] = useState(null)
+      const [sshAttachSerial, setSshAttachSerial] = useState(0)
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
@@ -3987,6 +4266,40 @@ window.__ModuleLoader__.load({
         for (const key of ['zoom', 'treeZoom', 'contentZoom', 'menuZoom']) settingsSet(key, 1)
         setMenuOpen(false)
       }, [])
+
+      /** Open the attach dialog: only active SSH sessions are listed. */
+      const openSshAttach = useCallback(async () => {
+        setMenuOpen(false)
+        setSshAttach({ loading: true, sessions: [], error: '' })
+        const result = await sshBridge('list')
+        if (!result?.ok) {
+          setSshAttach({ loading: false, sessions: [], error: t('sshAttachFailed') })
+          return
+        }
+        const sessions = Array.isArray(result.connections)
+          ? result.connections.filter((item) => item.state === 'connected')
+          : []
+        setSshAttach({ loading: false, sessions, error: '' })
+      }, [t])
+
+      /** Persist the chosen session in the workspace binding. */
+      const attachSshSession = useCallback(async (connection) => {
+        if (connection.attachedWorkspace !== ''
+          && !sameWorkspacePath(connection.attachedWorkspace, workspacePath)) return
+        const result = await runFileAction(remote, sessionId, {
+          action: 'ssh-binding',
+          op: 'set',
+          connectionId: connection.id,
+          root: '',
+        }, 10000)
+        if (!result?.ok) {
+          const message = result?.code === 'attached-elsewhere' ? t('sshAttachedElsewhere') : t('sshAttachFailed')
+          setSshAttach((current) => current === null ? current : { ...current, error: message })
+          return
+        }
+        setSshAttach(null)
+        setSshAttachSerial((value) => value + 1)
+      }, [remote, sessionId, t, workspacePath])
 
       const updateSelection = useCallback((paths, anchor) => {
         setSelected(new Set(paths))
@@ -5194,6 +5507,11 @@ window.__ModuleLoader__.load({
                   setRefreshSerial((value) => value + 1)
                 },
               }, t('refresh')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => { void openSshAttach() },
+              }, t('sshAttach')),
             ) : null,
           ),
         ),
@@ -5237,7 +5555,10 @@ window.__ModuleLoader__.load({
               treeZoom,
               onTreeZoom: setTreeZoom,
               dark,
-              footer: h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
+              footer: h(React.Fragment, null,
+          h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
+          h(SshFolders, { sessionId, remote, t, dark, iconTheme, sshAttachSerial }),
+        ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
             }),
           ),
@@ -5268,6 +5589,45 @@ window.__ModuleLoader__.load({
         dropHint ? h('div', {
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
+        sshAttach === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setSshAttach(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('sshAttachTitle')),
+            sshAttach.loading ? h('div', { className: 'bpnd-dialog-sub' }, t('loading')) : null,
+            sshAttach.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, sshAttach.error),
+            !sshAttach.loading && sshAttach.error === '' && sshAttach.sessions.length === 0
+              ? h('div', { className: 'bpnd-dialog-sub' }, t('sshAttachEmpty'))
+              : null,
+            sshAttach.sessions.length === 0 ? null : h('div', {
+              style: { display: 'flex', flexDirection: 'column', gap: '6px', margin: '10px 0' },
+            },
+              sshAttach.sessions.map((connection) => {
+                const elsewhere = connection.attachedWorkspace !== ''
+                  && !sameWorkspacePath(connection.attachedWorkspace, workspacePath)
+                return h('button', {
+                  key: connection.id,
+                  type: 'button',
+                  className: 'bpnd-dialog-btn',
+                  disabled: elsewhere,
+                  style: elsewhere ? { opacity: 0.55, cursor: 'default' } : undefined,
+                  onClick: elsewhere ? undefined : () => { void attachSshSession(connection) },
+                }, connection.title + ' · ' + connection.user + '@' + connection.host
+                  + (elsewhere ? ' · ' + t('sshAttachedElsewhere') : ''))
+              }),
+            ),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setSshAttach(null),
+              }, t('cancel')),
+            ),
+          ),
+        ),
         treeMenu === null ? null : h('div', {
           ref: treeMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu',
@@ -5715,6 +6075,26 @@ window.__ModuleLoader__.load({
         return undefined
       } finally {
         clearTimeout(timer)
+      }
+    }
+
+    /** One SSH host call: `list`, `connect`, `fs`, etc. */
+    async function sshBridge(action, payload) {
+      const token = await bridgeTokenValue()
+      if (token === undefined) return { ok: false, code: 'bridge-unavailable' }
+      try {
+        const response = await fetch('/bpnd-ide/ssh', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-bpnd-token': token },
+          body: JSON.stringify({ action, ...(payload === undefined ? {} : payload) }),
+        })
+        if (response.status === 403) return { ok: false, code: 'forbidden' }
+        const text = await response.text()
+        if (text === '') return { ok: false, code: 'invalid-response' }
+        const data = JSON.parse(text)
+        return data && typeof data === 'object' ? data : { ok: false, code: 'invalid-response' }
+      } catch {
+        return { ok: false, code: 'network' }
       }
     }
 

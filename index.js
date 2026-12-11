@@ -32,7 +32,14 @@ import {
   samePath,
   uniqueAlias,
 } from './src/roots.js'
-import { createSshHost, closeAllSshSessions } from './src/ssh-host.js'
+import {
+  bindConnectionToWorkspace,
+  closeAllSshSessions,
+  createSshHost,
+  getConnection,
+  sameWorkspace,
+  unbindConnectionFromWorkspace,
+} from './src/ssh-host.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -120,6 +127,100 @@ async function resolveParent(baseReal, dir) {
   } catch {
     return undefined
   }
+}
+
+/** Project-local SSH binding: `<workspace>/.bpnd-ide/workspace.json`. */
+const SSH_BINDING_DIR = '.bpnd-ide'
+const SSH_BINDING_FILE = 'workspace.json'
+const SSH_BINDING_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
+
+/**
+ * Read or write the SSH binding of the receiving Session's workspace. The file
+ * holds only the connection id, the chosen root and a timestamp: profiles and
+ * keys stay in the user's `~/.dsh/bpnd-ide/ssh`.
+ */
+async function sshBinding(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const dir = join(workspace.baseReal, SSH_BINDING_DIR)
+  const file = join(dir, SSH_BINDING_FILE)
+
+  const read = async () => {
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'))
+      const value = parsed && typeof parsed === 'object' ? parsed : {}
+      const ssh = value.ssh && typeof value.ssh === 'object' ? value.ssh : null
+      const connectionId = ssh && typeof ssh.connectionId === 'string' && SSH_BINDING_ID_RE.test(ssh.connectionId)
+        ? ssh.connectionId
+        : ''
+      return {
+        version: 1,
+        ssh: connectionId === ''
+          ? null
+          : {
+              connectionId,
+              root: typeof ssh.root === 'string' ? ssh.root.slice(0, 1024) : '',
+              attachedAt: typeof ssh.attachedAt === 'string' ? ssh.attachedAt : '',
+            },
+      }
+    } catch {
+      return { version: 1, ssh: null }
+    }
+  }
+
+  if (request?.op === 'get') {
+    const value = await read()
+    if (value.ssh !== null) {
+      const connection = await getConnection(value.ssh.connectionId)
+      if (connection && connection.attachedWorkspace !== ''
+        && !sameWorkspace(connection.attachedWorkspace, workspace.baseReal)) {
+        // The project file is stale: the session belongs to another workspace.
+        return { kind: 'ok', text: JSON.stringify({ version: 1, ssh: null }) }
+      }
+    }
+    return { kind: 'ok', text: JSON.stringify(value) }
+  }
+
+  if (request?.op === 'clear') {
+    const current = await read()
+    const requested = typeof request.connectionId === 'string' ? request.connectionId : ''
+    const connectionId = requested !== '' ? requested : (current.ssh?.connectionId ?? '')
+    if (connectionId !== '') await unbindConnectionFromWorkspace(connectionId, workspace.baseReal)
+    await mkdir(dir, { recursive: true })
+    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+    await writeFile(temporary, JSON.stringify({ version: 1, ssh: null }, null, 2) + '\n', 'utf8')
+    await rename(temporary, file)
+    return { kind: 'ok', text: JSON.stringify({ version: 1, ssh: null }) }
+  }
+
+  if (request?.op === 'set') {
+    const connectionId = typeof request.connectionId === 'string' && SSH_BINDING_ID_RE.test(request.connectionId)
+      ? request.connectionId
+      : ''
+    if (connectionId === '') return { kind: 'error', text: 'invalid-connection' }
+    const value = {
+      version: 1,
+      ssh: {
+        connectionId,
+        root: typeof request.root === 'string' ? request.root.slice(0, 1024) : '',
+        attachedAt: new Date().toISOString(),
+      },
+    }
+    const bound = await bindConnectionToWorkspace(connectionId, workspace.baseReal)
+    if (!bound.ok) return { kind: 'error', text: bound.error === 'attached-elsewhere' ? 'attached-elsewhere' : bound.error }
+    try {
+      await mkdir(dir, { recursive: true })
+      const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+      await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', 'utf8')
+      await rename(temporary, file)
+    } catch (error) {
+      await unbindConnectionFromWorkspace(connectionId, workspace.baseReal).catch(() => {})
+      throw error
+    }
+    return { kind: 'ok', text: JSON.stringify(value) }
+  }
+
+  return { kind: 'error', text: 'invalid-request' }
 }
 
 /** Attached folders of the profile (M9); the model-facing list is live. */
@@ -1192,6 +1293,7 @@ async function handleCommand(ctx, invocation) {
     return { kind: 'error', text: 'invalid-request' }
   }
   if (request?.action === 'roots') return rootsInfo(ctx, invocation)
+  if (request?.action === 'ssh-binding') return sshBinding(ctx, invocation, request)
   if (request?.action === 'pick') return pickDirectory(ctx, invocation)
   if (request?.action === 'attach') return attachRoot(ctx, invocation, request)
   if (request?.action === 'roots-sync') return syncRoots(ctx, invocation, request)
@@ -1352,4 +1454,5 @@ export const __internals = {
   listDirectory,
   rootsInfo,
   syncRoots,
+  sshBinding,
 }

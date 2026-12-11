@@ -158,6 +158,8 @@ function sanitizeConnection(value) {
     user: user.slice(0, 255),
     auth,
     encrypted: value.encrypted === true,
+    attachedWorkspace: typeof value.attachedWorkspace === 'string' ? value.attachedWorkspace : '',
+    attachedAt: typeof value.attachedAt === 'string' ? value.attachedAt : '',
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
   }
@@ -177,6 +179,53 @@ async function saveConnections(doc) {
   const temporary = CONNECTIONS + '.' + randomUUID().slice(0, 8) + '.tmp'
   await writeFile(temporary, JSON.stringify(doc, null, 2) + '\n', 'utf8')
   await rename(temporary, CONNECTIONS)
+}
+
+export function sameWorkspace(left, right) {
+  const a = String(left).replace(/\\/gu, '/').replace(/\/+$/u, '')
+  const b = String(right).replace(/\\/gu, '/').replace(/\/+$/u, '')
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** Read one connection profile without exposing secrets. */
+export async function getConnection(id) {
+  if (!validId(id)) return undefined
+  const doc = await loadConnections()
+  return doc.connections.find((item) => item.id === id)
+}
+
+/**
+ * Claim a connection for one workspace. A connection can be attached to only
+ * one workspace at a time; the UI removes the previous binding before moving.
+ */
+export async function bindConnectionToWorkspace(id, workspace) {
+  if (!validId(id)) return { ok: false, error: 'invalid' }
+  const doc = await loadConnections()
+  const connection = doc.connections.find((item) => item.id === id)
+  if (connection === undefined) return { ok: false, error: 'not-found' }
+  if (connection.attachedWorkspace !== '' && !sameWorkspace(connection.attachedWorkspace, workspace)) {
+    return { ok: false, error: 'attached-elsewhere', workspace: connection.attachedWorkspace }
+  }
+  connection.attachedWorkspace = workspace
+  connection.attachedAt = new Date().toISOString()
+  connection.updatedAt = connection.attachedAt
+  await saveConnections(doc)
+  return { ok: true, connection }
+}
+
+/** Release a connection from one workspace; other workspaces are left alone. */
+export async function unbindConnectionFromWorkspace(id, workspace) {
+  if (!validId(id)) return { ok: false, error: 'invalid' }
+  const doc = await loadConnections()
+  const connection = doc.connections.find((item) => item.id === id)
+  if (connection === undefined) return { ok: true }
+  if (connection.attachedWorkspace !== '' && sameWorkspace(connection.attachedWorkspace, workspace)) {
+    connection.attachedWorkspace = ''
+    connection.attachedAt = ''
+    connection.updatedAt = new Date().toISOString()
+    await saveConnections(doc)
+  }
+  return { ok: true }
 }
 
 async function hasKey(id) {
@@ -286,6 +335,8 @@ async function publicConnection(connection) {
     encrypted: connection.encrypted === true,
     hasKey: await hasKey(connection.id),
     publicKey: await readPublicKey(connection.id),
+    attachedWorkspace: connection.attachedWorkspace || '',
+    attachedAt: connection.attachedAt || '',
     state: record ? record.state : 'idle',
     message: record ? record.message : '',
     reason: record ? record.reason : '',
@@ -424,6 +475,135 @@ async function disconnect(id) {
   record.message = ''
   record.reason = ''
   return { ok: true, state: 'idle' }
+}
+
+function openSftp(record) {
+  return new Promise((resolve, reject) => {
+    if (!record.client) {
+      reject(Object.assign(new Error('not connected'), { code: 'not-connected' }))
+      return
+    }
+    record.client.sftp((error, sftp) => {
+      if (error) reject(error)
+      else resolve(sftp)
+    })
+  })
+}
+
+function sftpCall(sftp, method, ...args) {
+  return new Promise((resolve, reject) => {
+    sftp[method](...args, (error, value) => {
+      if (error) reject(error)
+      else resolve(value)
+    })
+  })
+}
+
+function entryKind(attrs) {
+  if (attrs && typeof attrs.isDirectory === 'function' && attrs.isDirectory()) return 'folder'
+  if (attrs && typeof attrs.isSymbolicLink === 'function' && attrs.isSymbolicLink()) return 'symlink'
+  const mode = attrs && typeof attrs.mode === 'number' ? attrs.mode : 0
+  const kind = mode & 0o170000
+  if (kind === 0o040000) return 'folder'
+  if (kind === 0o120000) return 'symlink'
+  return 'file'
+}
+
+function mapFsError(error) {
+  const message = error && typeof error.message === 'string' ? error.message : String(error)
+  if (error && error.code === 2) return 'not-found'
+  if (/no such file/i.test(message)) return 'not-found'
+  if (error && error.code === 3) return 'permission-denied'
+  if (/permission denied/i.test(message)) return 'permission-denied'
+  if (error && error.code === 4) return 'failed'
+  if (/already exists/i.test(message)) return 'exists'
+  if (/not connected/i.test(message)) return 'not-connected'
+  return 'failed'
+}
+
+function normalizeRemotePath(value) {
+  return String(value).replace(/\\/gu, '/')
+}
+
+function stripDriveSlash(value) {
+  return /^\/[A-Za-z]:\//u.test(value) ? value.slice(1) : value
+}
+
+function homePlatform(home) {
+  return /^[A-Za-z]:\//u.test(home) ? 'windows' : 'posix'
+}
+
+function resolveRemotePath(home, platform, value) {
+  let path = normalizeRemotePath(value === undefined || value === null ? '' : value)
+  if (platform === 'windows') path = stripDriveSlash(path)
+  if (path === '') return home
+  if (path.startsWith('/') || /^[A-Za-z]:\//u.test(path)) {
+    if (path === '/' || /^[A-Za-z]:\/$/u.test(path)) return path
+    return path.replace(/\/+$/u, '')
+  }
+  return home.replace(/\/+$/u, '') + '/' + path.replace(/^\.?\//u, '')
+}
+
+async function remoteHome(record, sftp) {
+  if (typeof record.home === 'string' && record.home !== '') return record.home
+  const value = await sftpCall(sftp, 'realpath', '.')
+  const home = stripDriveSlash(normalizeRemotePath(value !== '' ? value : '/'))
+  record.home = home
+  return home
+}
+
+async function fsAction(id, payload) {
+  const record = records.get(id)
+  if (!record || !record.client) {
+    return { ok: false, code: 'not-connected', message: 'Нет активного SSH-соединения' }
+  }
+  let sftp
+  try {
+    sftp = await openSftp(record)
+    const home = await remoteHome(record, sftp)
+    const platform = homePlatform(home)
+    const sub = typeof payload.sub === 'string' ? payload.sub : ''
+
+    if (sub === 'home') {
+      return { ok: true, text: JSON.stringify({ home, platform }) }
+    }
+
+    if (sub === 'list') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      const entries = await sftpCall(sftp, 'readdir', path)
+      const value = entries.map((entry) => ({
+        name: entry.filename,
+        kind: entryKind(entry.attrs),
+        size: entry.attrs && typeof entry.attrs.size === 'number' ? entry.attrs.size : 0,
+        mtime: entry.attrs && typeof entry.attrs.mtime === 'number' ? entry.attrs.mtime * 1000 : 0,
+      }))
+      return { ok: true, text: JSON.stringify({ home, platform, path, entries: value }) }
+    }
+
+    if (sub === 'stat') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      const info = await sftpCall(sftp, 'lstat', path)
+      return {
+        ok: true,
+        text: JSON.stringify({
+          home,
+          platform,
+          path,
+          kind: entryKind(info),
+          size: info && typeof info.size === 'number' ? info.size : 0,
+          mtime: info && typeof info.mtime === 'number' ? info.mtime * 1000 : 0,
+        }),
+      }
+    }
+
+    return { ok: false, code: 'unavailable', message: 'Операция не поддержана' }
+  } catch (error) {
+    return { ok: false, code: mapFsError(error), message: error && error.message ? error.message : String(error) }
+  } finally {
+    if (sftp) {
+      try { sftp.end() } catch { /* already closed */ }
+    }
+  }
 }
 
 async function acceptHostKey(id, value, replace) {
@@ -610,6 +790,10 @@ async function handle(action, body) {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
       return await removeConnection(body.id, body.confirm === true)
     }
+    case 'fs': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await fsAction(body.id, body)
+    }
     default:
       return { ok: false, error: 'unknown-action', message: 'Неизвестная операция' }
   }
@@ -656,4 +840,7 @@ export const __internals = {
   handle,
   liveClients,
   closeAllSshSessions,
+  fsAction,
+  resolveRemotePath,
+  homePlatform,
 }
