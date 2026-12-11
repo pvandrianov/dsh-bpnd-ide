@@ -40,6 +40,30 @@ const README_TEXT = [
 /** id -> live connection record */
 const records = new Map()
 
+/** Every open or opening ssh2 Client; closed when the plugin unloads. */
+const liveClients = new Set()
+
+/**
+ * Close every SSH client and forget the live records.
+ *
+ * The plugin calls this from its unload effect, so disabling, removing or
+ * reloading the plugin terminates its SSH sessions instead of leaving the
+ * sockets owned by a host process that no longer shows them.
+ */
+export function closeAllSshSessions() {
+  for (const client of liveClients) {
+    try { client.end() } catch { /* already closed */ }
+  }
+  liveClients.clear()
+  for (const record of records.values()) {
+    record.client = undefined
+    record.state = 'idle'
+    record.message = ''
+    record.reason = ''
+  }
+  records.clear()
+}
+
 function recordFor(id) {
   let record = records.get(id)
   if (record === undefined) {
@@ -300,6 +324,7 @@ async function connect(id, body) {
   record.pendingFingerprint = ''
 
   const client = new Client()
+  liveClients.add(client)
   const password = typeof body.password === 'string' ? body.password : ''
   const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
   const config = {
@@ -365,6 +390,7 @@ async function connect(id, body) {
       try { client.end() } catch { /* already closed */ }
     })
     client.on('close', () => {
+      liveClients.delete(client)
       if (record.client === client) {
         record.client = undefined
         if (record.state === 'connected') {
@@ -377,6 +403,8 @@ async function connect(id, body) {
     try {
       client.connect(config)
     } catch (error) {
+      liveClients.delete(client)
+      try { client.end() } catch { /* never opened */ }
       const friendly = friendlyError(error)
       record.state = 'error'
       record.reason = friendly.code
@@ -626,4 +654,6 @@ export const __internals = {
   removeConnection,
   list,
   handle,
+  liveClients,
+  closeAllSshSessions,
 }

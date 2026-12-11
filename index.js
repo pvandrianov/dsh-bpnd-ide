@@ -32,7 +32,7 @@ import {
   samePath,
   uniqueAlias,
 } from './src/roots.js'
-import { createSshHost } from './src/ssh-host.js'
+import { createSshHost, closeAllSshSessions } from './src/ssh-host.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -1288,6 +1288,11 @@ export function apply(ctx, config) {
       text: '{{bpnd_ide_roots}}',
     })
   }, 'bpnd-ide: prompt sections')
+
+  // Disabling, removing or reloading the plugin unloads this effect. SSH
+  // clients belong to the Host process, so without this cleanup their sockets
+  // would outlive the panel that shows them.
+  ctx.effect(() => () => closeAllSshSessions(), 'bpnd-ide: close SSH sessions on unload')
 
   ctx.inject(['sandboxPolicy'], (child) => {
     sandboxPolicy = child.sandboxPolicy
