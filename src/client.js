@@ -6666,6 +6666,9 @@ window.__ModuleLoader__.load({
         '.cm-gutters': {
           backgroundColor: 'transparent',
           border: 'none',
+          // Gutters are chrome, not text: a drag that starts on a fold chevron
+          // used to select the line numbers below it.
+          userSelect: 'none',
           color: dark ? 'rgba(255,255,255,.38)' : 'rgba(0,0,0,.38)',
         },
         '.cm-lineNumbers .cm-gutterElement': { padding: '0 .25em 0 .9em' },
