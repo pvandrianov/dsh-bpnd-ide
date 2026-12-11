@@ -33,17 +33,19 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;')
 }
 
-function statusInfo(connection) {
+function statusInfo(connection, t) {
   const name = connection && typeof connection.state === 'string' ? connection.state : 'idle'
-  if (name === 'connected') return { dot: 'on', text: 'Подключено', action: 'disconnect', label: 'Отключиться' }
-  if (name === 'connecting') return { dot: 'busy', text: 'Подключение…', action: 'disconnect', label: 'Отмена' }
-  if (name === 'hostkey') return { dot: 'warn', text: 'Нужно подтверждение', action: 'connect', label: 'Подключиться' }
-  if (name === 'error') return { dot: 'err', text: 'Ошибка', action: 'connect', label: 'Повторить' }
-  return { dot: '', text: 'Не подключено', action: 'connect', label: 'Подключиться' }
+  if (name === 'connected') return { dot: 'on', text: t('sshConnected'), action: 'disconnect', label: t('sshDisconnect') }
+  if (name === 'connecting') return { dot: 'busy', text: t('sshConnecting'), action: 'disconnect', label: t('sshCancel') }
+  if (name === 'hostkey') return { dot: 'warn', text: t('sshHostKeyNeeded'), action: 'connect', label: t('sshConnect') }
+  if (name === 'error') return { dot: 'err', text: t('sshError'), action: 'connect', label: t('sshRetry') }
+  return { dot: '', text: t('sshIdle'), action: 'connect', label: t('sshConnect') }
 }
 
-export function startSshSessions(ctx) {
+export function startSshSessions(ctx, translate) {
   if (typeof document === 'undefined' || !document.body) return undefined
+  const t = typeof translate === 'function' ? translate : (key) => key
+  const fmt = (text, values) => String(text).replace(/\{(\w+)\}/g, (_, name) => (values[name] === undefined ? '' : String(values[name])))
   const doc = document
   const prefs = readPrefs()
   const state = {
@@ -79,6 +81,8 @@ export function startSshSessions(ctx) {
   let deleteGoEl = null
   let deleteErrorEl = null
   let pendingDelete = null
+  let connPopEl = null
+  let connPopTimer = 0
   let consentEl = null
   let consentErrorEl = null
   let pendingConnect = null
@@ -105,7 +109,7 @@ export function startSshSessions(ctx) {
 
   async function api(action, data) {
     const value = await tokenValue()
-    if (value === undefined) return { ok: false, error: 'bridge-unavailable', message: 'Мост плагина недоступен' }
+    if (value === undefined) return { ok: false, error: 'bridge-unavailable', message: t('sshErrBridge') }
     try {
       const response = await fetch(API, {
         method: 'POST',
@@ -114,7 +118,7 @@ export function startSshSessions(ctx) {
       })
       if (response.status === 403) {
         token = undefined
-        return { ok: false, error: 'forbidden', message: 'Нет доступа к мосту плагина' }
+        return { ok: false, error: 'forbidden', message: t('sshErrForbidden') }
       }
       let payload
       try {
@@ -127,13 +131,46 @@ export function startSshSessions(ctx) {
         return {
           ok: false,
           error: 'host-unavailable',
-          message: 'Хост-часть SSH не загружена в текущем процессе DSH. Полностью перезапустите DSH (трей → Exit) и откройте панель заново.',
+          message: t('sshErrHostUnavailable'),
         }
       }
       return payload
     } catch (error) {
-      return { ok: false, error: 'network', message: String(error && error.message ? error.message : error) }
+      return { ok: false, error: 'network', message: t('sshErrNetwork') }
     }
+  }
+
+  function errorText(result) {
+    if (!result) return t('sshErrUnknown')
+    const reasonMap = {
+      auth: 'sshErrAuth',
+      hostkey: 'sshErrHostKeyVerify',
+      refused: 'sshErrRefused',
+      dns: 'sshErrDns',
+      timeout: 'sshErrTimeout',
+      'key-missing': 'sshErrKeyMissing',
+    }
+    if (result.reason && reasonMap[result.reason]) return t(reasonMap[result.reason])
+    const codeMap = {
+      'bridge-unavailable': 'sshErrBridge',
+      forbidden: 'sshErrForbidden',
+      'host-unavailable': 'sshErrHostUnavailable',
+      busy: 'sshErrBusy',
+      'key-missing': 'sshErrKeyMissing',
+      invalid: 'sshErrInvalid',
+      'duplicate-title': 'sshErrDuplicateTitle',
+      'confirm-required': 'sshErrConfirm',
+      'not-found': 'sshErrNotFound',
+      'hostkey-mismatch': 'sshErrHostkeyMismatch',
+      'key-exists': 'sshErrKeyExists',
+      'keygen-failed': 'sshErrKeygen',
+      'connect-failed': 'sshErrConnect',
+      network: 'sshErrNetwork',
+      'unknown-action': 'sshErrUnknown',
+    }
+    if (result.error && codeMap[result.error]) return t(codeMap[result.error])
+    if (result.message) console.warn('[bpnd-ide] ssh error:', result.message)
+    return t('sshErrUnknown')
   }
 
   function savePrefs() {
@@ -158,18 +195,18 @@ export function startSshSessions(ctx) {
     ].join(';')
     dialog.innerHTML = [
       '<div style="padding:22px 24px 18px">',
-      '<div style="font-size:17px;font-weight:600;margin:0 0 12px">BPND IDE: SSH-сессии</div>',
+      '<div style="font-size:17px;font-weight:600;margin:0 0 12px">' + t('sshConsentTitle') + '</div>',
       '<div style="font-size:13px;line-height:20px;opacity:.85">',
-      '<p style="margin:0 0 10px">Плагин добавляет независимые SSH-подключения. Локальный проект и его дерево остаются как есть; SSH-сессии — отдельный слой.</p>',
-      '<p style="margin:0 0 10px">Подключения и ключи хранятся в папке <code style="font-family:ui-monospace,Consolas,monospace">~/.dsh/bpnd-ide/ssh/</code>. Ключи, сгенерированные плагином, лежат там в единственном экземпляре; импортированные ключи копируются в папку подключения. Пароли и парольные фразы не сохраняются.</p>',
-      '<p style="margin:0 0 10px"><b>Удаление плагина не удаляет эту папку.</b> Пока подключения не удалены, ключи остаются на диске и дают доступ к серверам. Удалить подключение и его ключ можно в блоке SSH-сессий, кнопкой удаления у подключения.</p>',
-      '<p style="margin:0 0 10px">Доступ к удалённым файлам и командам — ровно в правах учётной записи, под которой выполняется вход. Отдельного режима «только чтение» для SSH нет.</p>',
-      '<p style="margin:0">Ключи читаемы локальным пользователем. Это удобство, а не граница безопасности: не подключайтесь к серверам, доступ к которым нельзя доверить этой машине.</p>',
+      '<p style="margin:0 0 10px">' + t('sshConsentIntro') + '</p>',
+      '<p style="margin:0 0 10px">' + fmt(t('sshConsentStorage'), { path: '<code style="font-family:ui-monospace,Consolas,monospace">~/.dsh/bpnd-ide/ssh/</code>' }) + '</p>',
+      '<p style="margin:0 0 10px">' + t('sshConsentUninstall') + '</p>',
+      '<p style="margin:0 0 10px">' + t('sshConsentRights') + '</p>',
+      '<p style="margin:0">' + t('sshConsentKeys') + '</p>',
       '</div>',
       '<div class="bpnd-ssh-consent-error" style="min-height:16px;font-size:12px;color:#e5534b;margin:12px 0 0"></div>',
       '</div>',
       '<div style="display:flex;justify-content:flex-end;padding:0 24px 20px">',
-      '<button type="button" class="bpnd-ssh-consent-ok" style="appearance:none;height:32px;padding:0 18px;border-radius:7px;border:1px solid transparent;background:#2f6feb;color:#fff;font:inherit;font-size:13px;cursor:pointer">Я понял</button>',
+      '<button type="button" class="bpnd-ssh-consent-ok" style="appearance:none;height:32px;padding:0 18px;border-radius:7px;border:1px solid transparent;background:#2f6feb;color:#fff;font:inherit;font-size:13px;cursor:pointer">' + t('sshConsentOk') + '</button>',
       '</div>',
     ].join('')
     dialog.addEventListener('cancel', (event) => { event.preventDefault() })
@@ -181,7 +218,7 @@ export function startSshSessions(ctx) {
         if (!result || result.ok !== true) {
           ok.disabled = false
           const error = dialog.querySelector('.bpnd-ssh-consent-error')
-          if (error) error.textContent = (result && result.message) || 'Не удалось сохранить подтверждение'
+          if (error) error.textContent = errorText(result) || t('sshConsentSaveError')
           return
         }
         state.consent = { required: false }
@@ -234,7 +271,7 @@ export function startSshSessions(ctx) {
         replace: true,
       })
       if (!imported || imported.ok !== true) {
-        return imported || { ok: false, message: 'Не удалось сохранить ключ' }
+        return imported || { ok: false, error: 'invalid', message: t('sshErrInvalid') }
       }
     }
     return await api('connect', {
@@ -248,7 +285,7 @@ export function startSshSessions(ctx) {
     if (!connectDialogEl) return
     pendingConnect = { connection, password: '', passphrase: '', keyContent: '' }
     pendingHostKey = null
-    connectTitleEl.textContent = 'Подключение к «' + connection.title + '»'
+    connectTitleEl.textContent = fmt(t('sshConnectTo'), { title: connection.title })
     const keyMode = connection.auth === 'key'
     connectPasswordRow.hidden = keyMode
     connectKeyRow.hidden = !keyMode
@@ -258,8 +295,8 @@ export function startSshSessions(ctx) {
     connectErrorEl.textContent = ''
     if (keyMode) {
       connectKeyHintEl.textContent = connection.hasKey
-        ? 'Ключ сохранён в папке подключения. Можно выбрать новый файл вместо него.'
-        : 'Ключ не сохранён. Выберите файл приватного ключа.'
+        ? t('sshKeyHintSaved')
+        : t('sshKeyHintMissing')
     }
     if (typeof connectDialogEl.showModal === 'function') connectDialogEl.showModal()
     else connectDialogEl.setAttribute('open', '')
@@ -298,17 +335,17 @@ export function startSshSessions(ctx) {
       openHostKeyDialog(connection, result)
       return
     }
-    connectErrorEl.textContent = (result && result.message) || 'Не удалось подключиться'
+    connectErrorEl.textContent = errorText(result)
   }
 
   function openHostKeyDialog(connection, result) {
     if (!hostkeyDialogEl) return
     pendingHostKey = { connection, result }
     const lines = [
-      'Сервер ' + connection.host + ' сообщил отпечаток:',
-      result.fingerprint || 'неизвестно',
+      fmt(t('sshHostKeyReported'), { host: connection.host }),
+      result.fingerprint || '—',
     ]
-    if (result.storedFingerprint) lines.push('Сохранённый отпечаток: ' + result.storedFingerprint)
+    if (result.storedFingerprint) lines.push(fmt(t('sshHostKeyStored'), { fingerprint: result.storedFingerprint }))
     hostkeyTextEl.textContent = lines.join('\n')
     hostkeyErrorEl.textContent = ''
     if (typeof hostkeyDialogEl.showModal === 'function') hostkeyDialogEl.showModal()
@@ -331,7 +368,7 @@ export function startSshSessions(ctx) {
       replace: result.storedFingerprint !== '',
     })
     if (!saved || saved.ok !== true) {
-      if (hostkeyErrorEl) hostkeyErrorEl.textContent = (saved && saved.message) || 'Не удалось сохранить отпечаток'
+      if (hostkeyErrorEl) hostkeyErrorEl.textContent = saved && saved.error === 'hostkey-mismatch' ? t('sshErrHostkeyMismatch') : t('sshErrHostkeySave')
       return
     }
     closeHostKeyDialog()
@@ -355,14 +392,17 @@ export function startSshSessions(ctx) {
     pendingHostKey = null
     await refresh()
     openConnectDialog(connection)
-    connectErrorEl.textContent = (retry && retry.message) || 'Не удалось подключиться'
+    connectErrorEl.textContent = errorText(retry)
   }
 
   function openDeleteDialog(connection) {
     if (!deleteDialogEl) return
     pendingDelete = connection
-    deleteTextEl.textContent = '«' + connection.title + '» (' + connection.user + '@' + connection.host + '). '
-      + 'Будут удалены все данные подключения и скопированные ключи. Восстановить их будет нельзя.'
+    deleteTextEl.textContent = fmt(t('sshDeleteText'), {
+      title: connection.title,
+      user: connection.user,
+      host: connection.host,
+    })
     deleteCheckEl.checked = false
     deleteGoEl.disabled = true
     deleteErrorEl.textContent = ''
@@ -377,13 +417,47 @@ export function startSshSessions(ctx) {
     pendingDelete = null
   }
 
+  function hideConnNotice() {
+    if (connPopTimer) {
+      window.clearTimeout(connPopTimer)
+      connPopTimer = 0
+    }
+    if (connPopEl !== null) {
+      connPopEl.remove()
+      connPopEl = null
+    }
+  }
+
+  function showConnNotice(anchor, text) {
+    hideConnNotice()
+    if (shadow === null || anchor === null) return
+    const pop = doc.createElement('div')
+    pop.className = 'conn-pop'
+    pop.setAttribute('role', 'status')
+    pop.textContent = text
+    shadow.append(pop)
+    const rect = anchor.getBoundingClientRect()
+    const width = 268
+    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
+    pop.style.width = width + 'px'
+    pop.style.left = left + 'px'
+    if (rect.top < 96) {
+      pop.style.top = (rect.bottom + 6) + 'px'
+    } else {
+      pop.style.top = (rect.top - 6) + 'px'
+      pop.style.transform = 'translateY(-100%)'
+    }
+    connPopEl = pop
+    connPopTimer = window.setTimeout(hideConnNotice, 4000)
+  }
+
   async function confirmDelete() {
     if (!pendingDelete || !deleteCheckEl.checked) return
     deleteGoEl.disabled = true
     const result = await api('delete', { id: pendingDelete.id, confirm: true })
     if (!result || result.ok !== true) {
       deleteGoEl.disabled = false
-      deleteErrorEl.textContent = (result && result.message) || 'Не удалось удалить подключение'
+      deleteErrorEl.textContent = result && result.error === 'not-found' ? t('sshErrNotFound') : t('sshErrDelete')
       return
     }
     closeDeleteDialog()
@@ -438,11 +512,11 @@ export function startSshSessions(ctx) {
     const userValue = addDialogEl.querySelector('.f-user').value.trim()
     const portValue = Number(addDialogEl.querySelector('.f-port').value)
     if (hostValue === '' || userValue === '') {
-      addErrorEl.textContent = 'Заполните хост и пользователя.'
+      addErrorEl.textContent = t('sshErrFields')
       return
     }
     if (!Number.isInteger(portValue) || portValue <= 0 || portValue > 65535) {
-      addErrorEl.textContent = 'Порт должен быть числом от 1 до 65535.'
+      addErrorEl.textContent = t('sshErrPort')
       return
     }
     const authInput = addDialogEl.querySelector('input[name="auth"]:checked')
@@ -462,7 +536,7 @@ export function startSshSessions(ctx) {
       if (mode === 'import') {
         const file = addDialogEl.querySelector('.k-file').files[0]
         if (!file) {
-          addErrorEl.textContent = 'Выберите файл приватного ключа.'
+          addErrorEl.textContent = t('sshErrKeyFile')
           return
         }
         payload.key.content = await file.text()
@@ -470,7 +544,7 @@ export function startSshSessions(ctx) {
     }
     const result = await api('create', payload)
     if (!result || result.ok !== true) {
-      addErrorEl.textContent = (result && result.message) || 'Не удалось добавить подключение'
+      addErrorEl.textContent = errorText(result)
       return
     }
     closeAddDialog()
@@ -483,20 +557,29 @@ export function startSshSessions(ctx) {
     if (!listEl) return
     if (countEl) countEl.textContent = String(state.connections.length)
     if (!state.loaded) {
-      listEl.innerHTML = '<div class="empty">Загрузка…</div>'
+      listEl.innerHTML = '<div class="empty">' + escapeHtml(t('sshLoading')) + '</div>'
       return
     }
     if (state.connections.length === 0) {
-      listEl.innerHTML = '<div class="empty">Пока нет SSH-подключений.<br>Нажмите «+», чтобы добавить.</div>'
+      listEl.innerHTML = '<div class="empty">' + escapeHtml(t('sshEmpty')) + '</div>'
       return
     }
     listEl.innerHTML = state.connections.map((connection) => {
-      const info = statusInfo(connection)
-      const message = connection.message
-        ? '<div class="conn-error">' + escapeHtml(connection.message) + '</div>'
+      const info = statusInfo(connection, t)
+      const active = connection.state === 'connected' || connection.state === 'connecting'
+      const errorInfo = connection.state === 'error' && connection.message
+        ? errorText({ error: 'connect-failed', reason: connection.reason, message: connection.message })
         : ''
+      const titleText = info.text + (errorInfo ? ': ' + errorInfo : '')
+      const message = errorInfo
+        ? '<div class="conn-error">' + escapeHtml(errorInfo) + '</div>'
+        : ''
+      const deleteLabel = escapeHtml(active ? t('sshDeleteBlocked') : t('sshDelete'))
+      const deleteAttrs = active
+        ? 'aria-disabled="true" aria-label="' + deleteLabel + '"'
+        : 'title="' + deleteLabel + '" aria-label="' + deleteLabel + '"'
       return [
-        '<div class="conn" data-id="' + escapeHtml(connection.id) + '">',
+        '<div class="conn" data-id="' + escapeHtml(connection.id) + '" title="' + escapeHtml(titleText) + '">',
         '<div class="conn-line">',
         '<span class="dot ' + info.dot + '"></span>',
         '<span class="conn-main">',
@@ -504,9 +587,8 @@ export function startSshSessions(ctx) {
         '<span class="host">' + escapeHtml(connection.user + '@' + connection.host) + '</span>',
         '</span>',
         '<button class="conn-act" type="button" data-action="' + info.action + '">' + escapeHtml(info.label) + '</button>',
-        '<button class="conn-del" type="button" title="Удалить подключение" aria-label="Удалить подключение">\u00d7</button>',
+        '<button class="conn-del" type="button" ' + deleteAttrs + '>\u00d7</button>',
         '</div>',
-        '<div class="conn-sub">' + escapeHtml(info.text) + '</div>',
         message,
         '</div>',
       ].join('')
@@ -519,7 +601,7 @@ export function startSshSessions(ctx) {
       if (action) {
         action.addEventListener('click', (event) => {
           event.stopPropagation()
-          const info = statusInfo(connection)
+          const info = statusInfo(connection, t)
           if (info.action === 'disconnect') void disconnect(connection)
           else openConnectDialog(connection)
         })
@@ -528,6 +610,10 @@ export function startSshSessions(ctx) {
       if (remove) {
         remove.addEventListener('click', (event) => {
           event.stopPropagation()
+          if (connection.state === 'connected' || connection.state === 'connecting') {
+            showConnNotice(remove, t('sshDeleteBlocked'))
+            return
+          }
           openDeleteDialog(connection)
         })
       }
@@ -537,7 +623,7 @@ export function startSshSessions(ctx) {
   function build() {
     host = doc.createElement('section')
     host.id = 'bpnd-ide-ssh-block'
-    host.setAttribute('aria-label', 'SSH-сессии')
+    host.setAttribute('aria-label', t('sshTitle'))
     host.style.cssText = 'display:block;flex:0 0 auto;min-height:0;overflow:hidden;'
     shadow = host.attachShadow({ mode: 'open' })
     shadow.innerHTML = [
@@ -569,7 +655,9 @@ export function startSshSessions(ctx) {
       '.conn-del{appearance:none;border:0;background:transparent;color:inherit;width:22px;height:22px;margin-right:2px;border-radius:4px;cursor:pointer;opacity:0;font-size:14px;line-height:22px;flex:0 0 auto;}',
       '.conn:hover .conn-del{opacity:.5;}',
       '.conn-del:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
-      '.conn-sub{padding:0 12px 0 25px;font-size:11px;line-height:15px;opacity:.45;}',
+      '.conn-del[aria-disabled="true"]{opacity:.25;}',
+      '.conn-del[aria-disabled="true"]:hover{opacity:.55;background:color-mix(in srgb,currentColor 8%,transparent);}',
+      '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid rgba(127,127,127,.3);background:rgba(24,27,35,.98);color:#e7eaf0;box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:12px;line-height:17px;}',
       '.conn-error{padding:0 12px 0 25px;font-size:11px;line-height:15px;color:#e5534b;opacity:.9;}',
       '.empty{padding:10px 12px;font-size:12px;line-height:18px;opacity:.55;}',
       '.list::-webkit-scrollbar{width:6px;}',
@@ -604,75 +692,75 @@ export function startSshSessions(ctx) {
       '<div class="wrap">',
       '<div class="head" role="button" tabindex="0" aria-expanded="true">',
       '<span class="chev">\u25be</span>',
-      '<span class="title">SSH-сессии</span>',
+      '<span class="title">' + escapeHtml(t('sshTitle')) + '</span>',
       '<span class="count">0</span>',
       '<span class="grow"></span>',
-      '<button class="add" type="button" title="Добавить SSH-подключение">+</button>',
+      '<button class="add" type="button" title="' + escapeHtml(t('sshAdd')) + '">+</button>',
       '</div>',
       '<div class="body"><div class="list" role="tree"></div></div>',
       '</div>',
       '<dialog class="modal add-modal">',
       '<div class="card">',
-      '<div class="card-title">Новое SSH-подключение</div>',
-      '<label class="field"><span>Название (необязательно)</span><input class="f-title" placeholder="devbox"></label>',
-      '<label class="field"><span>Хост</span><input class="f-host" placeholder="192.168.1.10 или devbox.local"></label>',
-      '<label class="field"><span>Порт</span><input class="f-port" value="22" inputmode="numeric"></label>',
-      '<label class="field"><span>Пользователь</span><input class="f-user" placeholder="panda"></label>',
+      '<div class="card-title">' + escapeHtml(t('sshAddTitle')) + '</div>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldTitle')) + '</span><input class="f-title" placeholder="devbox"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldHost')) + '</span><input class="f-host" placeholder="192.168.1.10"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldPort')) + '</span><input class="f-port" value="22" inputmode="numeric"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldUser')) + '</span><input class="f-user" placeholder="panda"></label>',
       '<div class="auth">',
-      '<label><input type="radio" name="auth" value="password" checked> Логин и пароль</label>',
-      '<label><input type="radio" name="auth" value="key"> SSH-ключ</label>',
+      '<label><input type="radio" name="auth" value="password" checked> ' + escapeHtml(t('sshAuthPassword')) + '</label>',
+      '<label><input type="radio" name="auth" value="key"> ' + escapeHtml(t('sshAuthKey')) + '</label>',
       '</div>',
       '<div class="key-box" hidden>',
       '<div class="key-mode">',
-      '<label><input type="radio" name="key-mode" value="generate" checked> Сгенерировать ключ</label>',
-      '<label><input type="radio" name="key-mode" value="import"> Использовать файл</label>',
+      '<label><input type="radio" name="key-mode" value="generate" checked> ' + escapeHtml(t('sshKeyGenerate')) + '</label>',
+      '<label><input type="radio" name="key-mode" value="import"> ' + escapeHtml(t('sshKeyImport')) + '</label>',
       '</div>',
-      '<label class="field"><span>Парольная фраза ключа (необязательно)</span><input class="k-passphrase" type="password" autocomplete="off"></label>',
-      '<label class="field key-file-row" hidden><span>Файл приватного ключа</span><input class="k-file" type="file"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><input class="k-passphrase" type="password" autocomplete="off"></label>',
+      '<label class="field key-file-row" hidden><span>' + escapeHtml(t('sshKeyFile')) + '</span><input class="k-file" type="file"></label>',
       '</div>',
       '<div class="form-error f-error"></div>',
       '<div class="actions">',
-      '<button class="btn f-cancel" type="button">Отмена</button>',
-      '<button class="btn primary f-save" type="button">Добавить</button>',
+      '<button class="btn f-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
+      '<button class="btn primary f-save" type="button">' + escapeHtml(t('sshAddButton')) + '</button>',
       '</div>',
       '</div>',
       '</dialog>',
       '<dialog class="modal connect-modal">',
       '<div class="card">',
-      '<div class="card-title connect-title">Подключение</div>',
-      '<label class="field row-password"><span>Пароль</span><input class="c-password" type="password" autocomplete="off"></label>',
+      '<div class="card-title connect-title">' + escapeHtml(t('sshConnect')) + '</div>',
+      '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><input class="c-password" type="password" autocomplete="off"></label>',
       '<div class="row-key">',
       '<div class="hint key-hint"></div>',
-      '<label class="field"><span>Другой файл ключа (необязательно)</span><input class="c-key" type="file"></label>',
-      '<label class="field"><span>Парольная фраза ключа (если есть)</span><input class="c-passphrase" type="password" autocomplete="off"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshKeyOtherFile')) + '</span><input class="c-key" type="file"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><input class="c-passphrase" type="password" autocomplete="off"></label>',
       '</div>',
       '<div class="form-error c-error"></div>',
       '<div class="actions">',
-      '<button class="btn c-cancel" type="button">Отмена</button>',
-      '<button class="btn primary c-go" type="button">Подключиться</button>',
+      '<button class="btn c-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
+      '<button class="btn primary c-go" type="button">' + escapeHtml(t('sshConnect')) + '</button>',
       '</div>',
       '</div>',
       '</dialog>',
       '<dialog class="modal hk-modal">',
       '<div class="card">',
-      '<div class="card-title">Подтверждение сервера</div>',
+      '<div class="card-title">' + escapeHtml(t('sshHostKeyTitle')) + '</div>',
       '<div class="hk-text"></div>',
       '<div class="form-error hk-error"></div>',
       '<div class="actions">',
-      '<button class="btn hk-cancel" type="button">Отмена</button>',
-      '<button class="btn primary hk-go" type="button">Доверять и подключиться</button>',
+      '<button class="btn hk-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
+      '<button class="btn primary hk-go" type="button">' + escapeHtml(t('sshHostKeyTrust')) + '</button>',
       '</div>',
       '</div>',
       '</dialog>',
       '<dialog class="modal del-modal">',
       '<div class="card">',
-      '<div class="card-title">Удалить подключение?</div>',
+      '<div class="card-title">' + escapeHtml(t('sshDeleteTitle')) + '</div>',
       '<div class="hint del-text"></div>',
-      '<label class="del-check"><input type="checkbox" class="del-confirm"> Я понимаю, что данные подключения и скопированные ключи будут удалены без возможности восстановления.</label>',
+      '<label class="del-check"><input type="checkbox" class="del-confirm"> ' + escapeHtml(t('sshDeleteConfirm')) + '</label>',
       '<div class="form-error del-error"></div>',
       '<div class="actions">',
-      '<button class="btn del-cancel" type="button">Отмена</button>',
-      '<button class="btn danger del-go" type="button" disabled>Удалить</button>',
+      '<button class="btn del-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
+      '<button class="btn danger del-go" type="button" disabled>' + escapeHtml(t('sshDelete')) + '</button>',
       '</div>',
       '</div>',
       '</dialog>',
@@ -829,6 +917,7 @@ export function startSshSessions(ctx) {
     window.removeEventListener('resize', onResize)
     if (pollTimer) window.clearInterval(pollTimer)
     if (frame) window.cancelAnimationFrame(frame)
+    hideConnNotice()
     if (consentEl !== null) closeConsent()
     if (host && host.parentElement) host.remove()
     host = null

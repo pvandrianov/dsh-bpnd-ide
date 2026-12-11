@@ -43,7 +43,7 @@ const records = new Map()
 function recordFor(id) {
   let record = records.get(id)
   if (record === undefined) {
-    record = { client: undefined, state: 'idle', message: '', fingerprint: '', pendingFingerprint: '' }
+    record = { client: undefined, state: 'idle', message: '', reason: '', fingerprint: '', pendingFingerprint: '' }
     records.set(id, record)
   }
   return record
@@ -51,6 +51,11 @@ function recordFor(id) {
 
 function validId(id) {
   return typeof id === 'string' && ID_RE.test(id)
+}
+
+/** Compare connection titles case-insensitively and with collapsed spaces. */
+function titleKey(value) {
+  return String(value).normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase()
 }
 
 function profileDir(id) {
@@ -76,13 +81,21 @@ function fingerprint(key) {
 function friendlyError(error) {
   const message = error && typeof error.message === 'string' ? error.message : String(error)
   if (/authentication/i.test(message) || (error && error.level === 'client-authentication')) {
-    return 'Неверный логин, пароль или ключ'
+    return { code: 'auth', message: 'Неверный логин, пароль или ключ' }
   }
-  if (/verification failed|host key/i.test(message)) return 'Отпечаток сервера не подтверждён'
-  if (/ECONNREFUSED/i.test(message)) return 'Сервер отказал в подключении (порт закрыт?)'
-  if (/ENOTFOUND|EAI_AGAIN/i.test(message)) return 'Хост не найден'
-  if (/ETIMEDOUT|timed out/i.test(message)) return 'Истекло время ожидания'
-  return message
+  if (/verification failed|host key/i.test(message)) {
+    return { code: 'hostkey', message: 'Отпечаток сервера не подтверждён' }
+  }
+  if (/ECONNREFUSED/i.test(message)) {
+    return { code: 'refused', message: 'Сервер отказал в подключении (порт закрыт?)' }
+  }
+  if (/ENOTFOUND|EAI_AGAIN/i.test(message)) {
+    return { code: 'dns', message: 'Хост не найден' }
+  }
+  if (/ETIMEDOUT|timed out/i.test(message)) {
+    return { code: 'timeout', message: 'Истекло время ожидания' }
+  }
+  return { code: 'unknown', message }
 }
 
 async function ensureRoot() {
@@ -251,6 +264,7 @@ async function publicConnection(connection) {
     publicKey: await readPublicKey(connection.id),
     state: record ? record.state : 'idle',
     message: record ? record.message : '',
+    reason: record ? record.reason : '',
   }
 }
 
@@ -273,6 +287,7 @@ async function connect(id, body) {
     } catch {
       record.state = 'error'
       record.message = 'Ключ не выбран'
+      record.reason = 'key-missing'
       return { ok: false, error: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
     }
   }
@@ -280,6 +295,7 @@ async function connect(id, body) {
   const stored = await readHostKey(id)
   record.state = 'connecting'
   record.message = ''
+  record.reason = ''
   record.fingerprint = ''
   record.pendingFingerprint = ''
 
@@ -325,11 +341,13 @@ async function connect(id, body) {
       record.client = client
       record.state = 'connected'
       record.message = ''
+      record.reason = ''
       finish({ ok: true, state: 'connected' })
     })
     client.on('error', (error) => {
       if (record.state === 'hostkey') {
         record.message = 'hostkey'
+        record.reason = 'hostkey'
         finish({
           ok: false,
           error: 'hostkey',
@@ -338,9 +356,11 @@ async function connect(id, body) {
           storedFingerprint: stored,
         })
       } else {
+        const friendly = friendlyError(error)
         record.state = 'error'
-        record.message = friendlyError(error)
-        finish({ ok: false, error: 'connect-failed', message: record.message })
+        record.reason = friendly.code
+        record.message = friendly.message
+        finish({ ok: false, error: 'connect-failed', reason: friendly.code, message: friendly.message })
       }
       try { client.end() } catch { /* already closed */ }
     })
@@ -349,16 +369,19 @@ async function connect(id, body) {
         record.client = undefined
         if (record.state === 'connected') {
           record.state = 'idle'
-          record.message = 'Соединение закрыто'
+          record.message = ''
+          record.reason = ''
         }
       }
     })
     try {
       client.connect(config)
     } catch (error) {
+      const friendly = friendlyError(error)
       record.state = 'error'
-      record.message = friendlyError(error)
-      finish({ ok: false, error: 'connect-failed', message: record.message })
+      record.reason = friendly.code
+      record.message = friendly.message
+      finish({ ok: false, error: 'connect-failed', reason: friendly.code, message: friendly.message })
     }
   })
 }
@@ -371,6 +394,7 @@ async function disconnect(id) {
   }
   record.state = 'idle'
   record.message = ''
+  record.reason = ''
   return { ok: true, state: 'idle' }
 }
 
@@ -387,6 +411,7 @@ async function acceptHostKey(id, value, replace) {
   const record = recordFor(id)
   record.state = 'idle'
   record.message = ''
+  record.reason = ''
   return { ok: true }
 }
 
@@ -439,6 +464,12 @@ async function create(body) {
   })
   if (connection === undefined) return { ok: false, error: 'invalid', message: 'Некорректные данные подключения' }
 
+  const doc = await loadConnections()
+  const key = titleKey(connection.title)
+  if (doc.connections.some((item) => titleKey(item.title) === key)) {
+    return { ok: false, error: 'duplicate-title', message: 'Подключение с таким названием уже существует' }
+  }
+
   if (auth === 'key' && body.key && typeof body.key === 'object') {
     const mode = body.key.mode === 'import' ? 'import' : 'generate'
     const result = mode === 'import'
@@ -451,7 +482,6 @@ async function create(body) {
     connection.encrypted = result.encrypted === true
   }
 
-  const doc = await loadConnections()
   doc.connections.push(connection)
   await saveConnections(doc)
   return { ok: true, connection: await publicConnection(connection) }

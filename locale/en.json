@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "BPND IDE",
-    "description": "File tree and code editor for the session workspace, with selection references sent to chat as @path#Lx-Ly tokens."
+    "description": "File tree and code editor for the session workspace, with selection references sent to chat as @path#Lx-Ly tokens, plus independent SSH sessions."
   }
 }
