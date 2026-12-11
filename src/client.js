@@ -1141,6 +1141,9 @@ window.__ModuleLoader__.load({
 
     /** How one opened file is presented: text, markdown preview, html, image. */
     function viewKindOf(path) {
+      // Remote SSH files open in the text editor in this slice; images and PDFs
+      // still read through the local workspace service.
+      if (parseSshPath(path) !== null) return 'text'
       const extension = extensionOf(path)
       if (IMAGE_EXTENSIONS.has(extension)) return 'image'
       if (PDF_EXTENSIONS.has(extension)) return 'pdf'
@@ -1438,6 +1441,9 @@ window.__ModuleLoader__.load({
         case 'workspace-file/too-large': return t('tooLarge')
         case 'workspace-file/not-found': return t('notFound')
         case 'workspace-file/not-regular-file': return t('notRegular')
+        case 'not-text': return t('notText')
+        case 'not-found': return t('notFound')
+        case 'permission-denied': return t('readFailed')
         default: return error?.message ? String(error.message) : t('error')
       }
     }
@@ -2552,6 +2558,17 @@ window.__ModuleLoader__.load({
       return /^[A-Za-z]:\//u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
     }
 
+    /** Document path of one remote SSH file. */
+    function sshPathOf(connectionId, path) {
+      return `ssh://${connectionId}/${path}`
+    }
+
+    /** Parse an SSH document path; null for a local path. */
+    function parseSshPath(path) {
+      const match = /^ssh:\/\/([^/]+)\/([\s\S]*)$/u.exec(String(path))
+      return match === null ? null : { connectionId: match[1], path: match[2] }
+    }
+
     /** Display name of an attached root: its real last segment, case preserved. */
     function displayNameOf(path) {
       const parts = String(path).split(/[\\/]+/u).filter((part) => part !== '')
@@ -3058,7 +3075,7 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root, read from the workspace binding. The
      * tree knows nothing about other active SSH sessions.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, onOpen }) {
       const [binding, setBinding] = useState(null)
       const [connection, setConnection] = useState(null)
       const [expanded, setExpanded] = useState(() => new Set())
@@ -3215,7 +3232,9 @@ window.__ModuleLoader__.load({
               title: path,
               role: isDir ? 'treeitem' : undefined,
               'aria-expanded': isDir ? isOpen : undefined,
-              onClick: isDir ? () => toggle(id, path) : undefined,
+              onClick: isDir
+                ? () => toggle(id, path)
+                : () => { if (typeof onOpen === 'function') onOpen(sshPathOf(id, path)) },
             },
               chevronFor(isDir, isOpen),
               iconFor(entry.name, isDir),
@@ -5557,7 +5576,7 @@ window.__ModuleLoader__.load({
               dark,
               footer: h(React.Fragment, null,
           h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
-          h(SshFolders, { sessionId, remote, t, dark, iconTheme, sshAttachSerial }),
+          h(SshFolders, { sessionId, remote, t, dark, iconTheme, sshAttachSerial, onOpen: open }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
             }),
@@ -8088,6 +8107,66 @@ window.__ModuleLoader__.load({
 
       /** Read the whole file as raw bytes and decode it for the editor. */
       const readContent = useCallback(async () => {
+        const ssh = parseSshPath(pathRef.current)
+        if (ssh !== null) {
+          const parts = []
+          let offset = 0
+          let total
+          try {
+            for (;;) {
+              if (signal?.aborted) return { error: t('readFailed'), code: 'request-failed' }
+              const result = await sshBridge('fs', {
+                id: ssh.connectionId,
+                sub: 'read',
+                path: ssh.path,
+                offset,
+                length: PAGE_CHUNK,
+              })
+              if (!result?.ok) return { error: readError(t, { code: result?.code }), code: result?.code }
+              let page
+              try {
+                page = JSON.parse(result.text)
+              } catch {
+                return { error: t('readFailed'), code: 'read-failed' }
+              }
+              if (typeof page.bytes === 'number') total = page.bytes
+              if (total !== undefined && total > EDIT_LIMIT) {
+                return { tooLarge: true, code: 'workspace-file/too-large' }
+              }
+              let data
+              try {
+                data = page.data
+                  ? Uint8Array.from(atob(page.data), (char) => char.charCodeAt(0))
+                  : new Uint8Array()
+              } catch {
+                return { error: t('readFailed'), code: 'read-failed' }
+              }
+              parts.push(data)
+              offset += data.length
+              if (offset > EDIT_LIMIT) return { tooLarge: true, code: 'workspace-file/too-large' }
+              if (page.eof === true || data.length === 0) break
+            }
+          } catch {
+            return { error: t('readFailed'), code: 'request-failed' }
+          }
+          const length = parts.reduce((sum, part) => sum + part.length, 0)
+          const combined = new Uint8Array(length)
+          let at = 0
+          for (const part of parts) {
+            combined.set(part, at)
+            at += part.length
+          }
+          const decoded = decodeBytes(combined)
+          if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
+          const text = normalizeNewlines(decoded.text)
+          return {
+            text,
+            hash: textFingerprint(text),
+            encoding: decoded.encoding,
+            eol: detectEol(decoded.text),
+            bytes: total ?? length,
+          }
+        }
         if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed'), code: 'unavailable' }
         const parts = []
         let offset = 0
@@ -8536,13 +8615,29 @@ window.__ModuleLoader__.load({
         setSaving(true)
         setSaveError('')
         try {
-          const response = await runFileAction(remote, sessionId, {
-            action: 'write',
-            path,
-            content: savedText,
-            expectedHash: hashRef.current,
-            force: force === true,
-          })
+          const ssh = parseSshPath(path)
+          let response
+          if (ssh !== null) {
+            const result = await sshBridge('fs', {
+              id: ssh.connectionId,
+              sub: 'write',
+              path: ssh.path,
+              content: savedText,
+              expectedHash: hashRef.current,
+              force: force === true,
+            })
+            response = result?.ok === true
+              ? { ok: true, text: result.text }
+              : { ok: false, code: result?.code }
+          } else {
+            response = await runFileAction(remote, sessionId, {
+              action: 'write',
+              path,
+              content: savedText,
+              expectedHash: hashRef.current,
+              force: force === true,
+            })
+          }
           if (!alive.current) return false
           if (!response.ok) {
             if (response.code === 'conflict') setConflict(true)
@@ -8767,6 +8862,8 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (status !== 'ready') return undefined
+        // The local workspace watcher cannot follow a remote SSH path.
+        if (parseSshPath(path) !== null) return undefined
         const changes = remote?.workspaceFiles?.changes
         if (typeof changes !== 'function') return undefined
         const controller = new AbortController()

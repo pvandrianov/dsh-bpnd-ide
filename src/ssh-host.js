@@ -552,6 +552,77 @@ async function remoteHome(record, sftp) {
   return home
 }
 
+/** Dominant line ending of one remote text file. */
+function detectEol(text) {
+  let crlf = 0
+  let lf = 0
+  let cr = 0
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '\r' && text[index] !== '\n') continue
+    if (text[index] === '\r') {
+      if (text[index + 1] === '\n') { crlf += 1; index += 1 } else cr += 1
+    } else lf += 1
+  }
+  if (crlf === 0 && lf === 0 && cr === 0) return 'lf'
+  if (crlf >= lf && crlf >= cr) return 'crlf'
+  if (cr > lf) return 'cr'
+  return 'lf'
+}
+
+function normalizeNewlines(text) {
+  return String(text).replace(/\r\n?/gu, '\n')
+}
+
+function applyEol(text, eol) {
+  const value = normalizeNewlines(text)
+  if (eol === 'crlf') return value.replace(/\n/gu, '\r\n')
+  if (eol === 'cr') return value.replace(/\n/gu, '\r')
+  return value
+}
+
+function textFingerprint(text) {
+  const value = normalizeNewlines(text)
+  let left = 0x811c9dc5
+  let right = 0x9e3779b9
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    left = Math.imul(left ^ code, 0x01000193)
+    right = Math.imul(right ^ (code + index), 0x85ebca6b)
+  }
+  return (left >>> 0).toString(16).padStart(8, '0') + (right >>> 0).toString(16).padStart(8, '0')
+}
+
+function decodeRemoteFile(buffer) {
+  try {
+    if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+      return { encoding: 'utf8', bom: true, text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(3)) }
+    }
+    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+      return { encoding: 'utf16le', bom: true, text: new TextDecoder('utf-16le', { fatal: true }).decode(buffer.subarray(2)) }
+    }
+    if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+      const body = Buffer.from(buffer.subarray(2))
+      body.swap16()
+      return { encoding: 'utf16be', bom: true, text: new TextDecoder('utf-16le', { fatal: true }).decode(body) }
+    }
+    return { encoding: 'utf8', bom: false, text: new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
+  } catch {
+    return undefined
+  }
+}
+
+function encodeRemoteFile(text, encoding, bom) {
+  let body
+  if (encoding === 'utf16le') body = Buffer.from(text, 'utf16le')
+  else if (encoding === 'utf16be') {
+    body = Buffer.from(text, 'utf16le')
+    body.swap16()
+  } else body = Buffer.from(text, 'utf8')
+  if (!bom) return body
+  const prefix = encoding === 'utf8' ? [0xef, 0xbb, 0xbf] : (encoding === 'utf16le' ? [0xff, 0xfe] : [0xfe, 0xff])
+  return Buffer.concat([Buffer.from(prefix), body])
+}
+
 async function fsAction(id, payload) {
   const record = records.get(id)
   if (!record || !record.client) {
@@ -592,6 +663,68 @@ async function fsAction(id, payload) {
           kind: entryKind(info),
           size: info && typeof info.size === 'number' ? info.size : 0,
           mtime: info && typeof info.mtime === 'number' ? info.mtime * 1000 : 0,
+        }),
+      }
+    }
+
+    if (sub === 'read') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      const info = await sftpCall(sftp, 'stat', path)
+      const offset = Math.max(0, Number(payload.offset) || 0)
+      const length = Math.min(4 * 1024 * 1024, Math.max(1, Number(payload.length) || 1024 * 1024))
+      const handle = await sftpCall(sftp, 'open', path, 'r')
+      const buffer = Buffer.alloc(length)
+      let read = 0
+      try {
+        read = await new Promise((resolve, reject) => {
+          sftp.read(handle, buffer, 0, length, offset, (error, bytesRead) => {
+            if (error) reject(error)
+            else resolve(bytesRead)
+          })
+        })
+      } finally {
+        try { await sftpCall(sftp, 'close', handle) } catch { /* already closed */ }
+      }
+      return {
+        ok: true,
+        text: JSON.stringify({
+          data: buffer.subarray(0, read).toString('base64'),
+          bytes: info.size,
+          eof: offset + read >= info.size,
+        }),
+      }
+    }
+
+    if (sub === 'write') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      const content = typeof payload.content === 'string' ? payload.content : ''
+      let existing
+      try {
+        existing = await sftpCall(sftp, 'readFile', path)
+      } catch {
+        existing = undefined
+      }
+      const decoded = existing === undefined ? undefined : decodeRemoteFile(existing)
+      if (payload.force !== true && payload.expectedHash !== undefined) {
+        const expected = typeof payload.expectedHash === 'string' ? payload.expectedHash : ''
+        if (existing === undefined) {
+          if (expected !== '') return { ok: false, code: 'conflict' }
+        } else if (decoded === undefined) {
+          return { ok: false, code: 'not-text' }
+        } else if (textFingerprint(decoded.text) !== expected) {
+          return { ok: false, code: 'conflict' }
+        }
+      }
+      const eol = decoded ? detectEol(decoded.text) : 'lf'
+      const bytes = encodeRemoteFile(applyEol(content, eol), decoded?.encoding ?? 'utf8', decoded?.bom === true)
+      await sftpCall(sftp, 'writeFile', path, bytes)
+      return {
+        ok: true,
+        text: JSON.stringify({
+          hash: textFingerprint(content),
+          bytes: bytes.length,
+          encoding: decoded?.encoding ?? 'utf8',
+          eol,
         }),
       }
     }
@@ -843,4 +976,8 @@ export const __internals = {
   fsAction,
   resolveRemotePath,
   homePlatform,
+  decodeRemoteFile,
+  encodeRemoteFile,
+  textFingerprint,
+  detectEol,
 }
