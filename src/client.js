@@ -61,6 +61,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import * as pdfjs from 'pdfjs-dist'
 import { PDF_WORKER_BASE64 } from './pdf-worker.data.js'
+import { startSshSessions } from './ssh-sessions.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-bpnd-ide',
@@ -9386,6 +9387,9 @@ window.__ModuleLoader__.load({
         // Optional: a composition without the settings service still works.
         ctx.inject(['configForms'], (child) => { initSettings(child) })
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
+        // The SSH sessions block lives at the bottom of the left sidebar. It is
+        // independent of the IDE tab and of the local workspace.
+        ctx.effect(() => startSshSessions(ctx), 'bpnd-ide: ssh sessions block')
 
         // The core reference chip has no outer spacing; inject it once for every
         // composer in this profile so chips never touch the surrounding text.

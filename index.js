@@ -32,6 +32,7 @@ import {
   samePath,
   uniqueAlias,
 } from './src/roots.js'
+import { createSshHost } from './src/ssh-host.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -176,6 +177,9 @@ const writableGrants = new Map()
 
 /** Per-process token of the silent UI bridge; issued to the same origin only. */
 const bridgeToken = randomBytes(16).toString('hex')
+
+/** SSH connection service: profiles, keys, host keys and live sessions. */
+const sshHostHandler = createSshHost(bridgeToken)
 
 /**
  * Same-origin guard of the UI bridge: the page fetches from the server that
@@ -1307,6 +1311,11 @@ export function apply(ctx, config) {
       path: '/bpnd-ide',
       handler: bridgeHandler(() => commandCtx ?? ctx),
     }), 'bpnd-ide: silent UI bridge')
+    child.effect(() => child.webServer.register({
+      kind: 'prefix',
+      path: '/bpnd-ide/ssh',
+      handler: sshHostHandler,
+    }), 'bpnd-ide: ssh bridge')
   })
 
   ctx.inject(['settings'], (child) => {

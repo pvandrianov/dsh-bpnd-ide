@@ -89,6 +89,14 @@ function Restore-Build {
   }
 }
 
+if (-not $SkipBackup) {
+  try {
+    & (Join-Path $PSScriptRoot 'profile-backup.ps1') -Tag $Tag
+  } catch {
+    throw "Profile backup failed; nothing was built: $($_.Exception.Message)"
+  }
+}
+
 Backup-Build
 Write-Host "Build backup: $buildBackup"
 
@@ -120,14 +128,6 @@ if (-not $SkipTests) {
       Restore-Build
       throw "Test failed: $test; the previous build was restored."
     }
-  }
-}
-
-if (-not $SkipBackup) {
-  & (Join-Path $PSScriptRoot 'profile-backup.ps1') -Tag $Tag
-  if (-not $?) {
-    Restore-Build
-    throw 'Profile backup failed; the previous build was restored.'
   }
 }
 

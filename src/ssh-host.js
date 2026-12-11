@@ -1,0 +1,599 @@
+/**
+ * SSH host half of dsh-bpnd-ide.
+ *
+ * One connection profile = one SSH session. Profiles live in
+ * `<DSH_HOME>\bpnd-ide\ssh`; per-profile private keys and the accepted host key
+ * live beside `connections.json`. Passwords and passphrases are never stored.
+ *
+ * The client talks to this module through `POST /bpnd-ide/ssh` with the same
+ * per-process token the IDE bridge uses; see `index.js`.
+ */
+import ssh2 from 'ssh2'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmod, mkdir, readFile, rm, stat, writeFile, rename } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const { Client, utils } = ssh2
+
+const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
+const ROOT = join(DSH_HOME, 'bpnd-ide', 'ssh')
+const CONNECTIONS = join(ROOT, 'connections.json')
+const CONSENT = join(ROOT, 'consent.json')
+const README = join(ROOT, 'README.txt')
+const CONSENT_VERSION = 1
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
+const MAX_BODY = 4 * 1024 * 1024
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const README_TEXT = [
+  'SSH connections of the BPND IDE plugin.',
+  '',
+  'This folder stores connection profiles and, for key authentication, a copy',
+  'of each private key. Anyone who can read this folder can use those keys.',
+  '',
+  'The plugin does not delete this folder when the plugin itself is removed.',
+  'To remove all access, delete every connection in BPND IDE (SSH sessions)',
+  'or delete this whole folder.',
+  '',
+].join('\r\n')
+
+/** id -> live connection record */
+const records = new Map()
+
+function recordFor(id) {
+  let record = records.get(id)
+  if (record === undefined) {
+    record = { client: undefined, state: 'idle', message: '', fingerprint: '', pendingFingerprint: '' }
+    records.set(id, record)
+  }
+  return record
+}
+
+function validId(id) {
+  return typeof id === 'string' && ID_RE.test(id)
+}
+
+function profileDir(id) {
+  return join(ROOT, id)
+}
+
+function keyPath(id) {
+  return join(profileDir(id), 'id_ed25519')
+}
+
+function pubPath(id) {
+  return join(profileDir(id), 'id_ed25519.pub')
+}
+
+function hostKeyPath(id) {
+  return join(profileDir(id), 'hostkey.txt')
+}
+
+function fingerprint(key) {
+  return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/u, '')
+}
+
+function friendlyError(error) {
+  const message = error && typeof error.message === 'string' ? error.message : String(error)
+  if (/authentication/i.test(message) || (error && error.level === 'client-authentication')) {
+    return 'Неверный логин, пароль или ключ'
+  }
+  if (/verification failed|host key/i.test(message)) return 'Отпечаток сервера не подтверждён'
+  if (/ECONNREFUSED/i.test(message)) return 'Сервер отказал в подключении (порт закрыт?)'
+  if (/ENOTFOUND|EAI_AGAIN/i.test(message)) return 'Хост не найден'
+  if (/ETIMEDOUT|timed out/i.test(message)) return 'Истекло время ожидания'
+  return message
+}
+
+async function ensureRoot() {
+  await mkdir(ROOT, { recursive: true, mode: 0o700 })
+  try {
+    const info = await stat(README)
+    if (!info.isFile()) throw new Error('not a file')
+  } catch {
+    await writeFile(README, README_TEXT, { mode: 0o600 })
+  }
+}
+
+async function readJson(path, fallback) {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+function sanitizeConnection(value) {
+  if (value === null || typeof value !== 'object') return undefined
+  const host = typeof value.host === 'string' ? value.host.trim() : ''
+  const user = typeof value.user === 'string' ? value.user.trim() : ''
+  if (host === '' || user === '') return undefined
+  if (/\s/u.test(host)) return undefined
+  const port = Number.isInteger(value.port) && value.port > 0 && value.port < 65536 ? value.port : 22
+  const auth = value.auth === 'key' ? 'key' : 'password'
+  const id = typeof value.id === 'string' && validId(value.id) ? value.id : ''
+  if (id === '') return undefined
+  return {
+    id,
+    title: typeof value.title === 'string' && value.title.trim() !== '' ? value.title.trim().slice(0, 120) : host,
+    host: host.slice(0, 255),
+    port,
+    user: user.slice(0, 255),
+    auth,
+    encrypted: value.encrypted === true,
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
+    updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
+  }
+}
+
+async function loadConnections() {
+  const doc = await readJson(CONNECTIONS, { version: 1, connections: [] })
+  const list = Array.isArray(doc?.connections) ? doc.connections : []
+  return {
+    version: 1,
+    connections: list.map(sanitizeConnection).filter(Boolean).slice(0, 200),
+  }
+}
+
+async function saveConnections(doc) {
+  await ensureRoot()
+  const temporary = CONNECTIONS + '.' + randomUUID().slice(0, 8) + '.tmp'
+  await writeFile(temporary, JSON.stringify(doc, null, 2) + '\n', 'utf8')
+  await rename(temporary, CONNECTIONS)
+}
+
+async function hasKey(id) {
+  try {
+    return (await stat(keyPath(id))).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function readPublicKey(id) {
+  try {
+    return (await readFile(pubPath(id), 'utf8')).trim()
+  } catch {
+    return ''
+  }
+}
+
+async function readHostKey(id) {
+  try {
+    return (await readFile(hostKeyPath(id), 'utf8')).trim()
+  } catch {
+    return ''
+  }
+}
+
+async function writeKeyFiles(id, privateKey, publicKey) {
+  await mkdir(profileDir(id), { recursive: true, mode: 0o700 })
+  await writeFile(keyPath(id), privateKey, { mode: 0o600 })
+  if (publicKey !== '') await writeFile(pubPath(id), publicKey + '\n', { mode: 0o600 })
+  try { await chmod(keyPath(id), 0o600) } catch { /* Windows ACL is inherited */ }
+  try { await chmod(pubPath(id), 0o600) } catch { /* Windows ACL is inherited */ }
+}
+
+function publicKeyLine(parsed, comment) {
+  try {
+    const type = typeof parsed.type === 'string' ? parsed.type : ''
+    const blob = parsed.getPublicSSH()
+    if (type === '' || !Buffer.isBuffer(blob)) return ''
+    return type + ' ' + blob.toString('base64') + (comment ? ' ' + comment : '')
+  } catch {
+    return ''
+  }
+}
+
+async function generateKey(id, connection, body) {
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+  if (body.replace !== true && await hasKey(id)) {
+    return { ok: false, error: 'key-exists', message: 'Ключ уже существует' }
+  }
+  const comment = connection.user + '@' + connection.host
+  const options = { format: 'new', comment }
+  if (passphrase !== '') {
+    options.passphrase = passphrase
+    options.cipher = 'aes256-ctr'
+  }
+  let pair
+  try {
+    pair = utils.generateKeyPairSync('ed25519', options)
+  } catch (error) {
+    return { ok: false, error: 'keygen-failed', message: String(error && error.message ? error.message : error) }
+  }
+  if (!pair || typeof pair.private !== 'string' || typeof pair.public !== 'string') {
+    return { ok: false, error: 'keygen-failed', message: 'Не удалось сгенерировать ключ' }
+  }
+  await writeKeyFiles(id, pair.private + '\n', pair.public)
+  return { ok: true, publicKey: pair.public, encrypted: passphrase !== '' }
+}
+
+async function importKey(id, connection, body) {
+  const content = typeof body.content === 'string' ? body.content : ''
+  if (content === '' || content.length > MAX_BODY) {
+    return { ok: false, error: 'invalid', message: 'Пустой или слишком большой ключ' }
+  }
+  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u.test(content)) {
+    return { ok: false, error: 'invalid', message: 'Это не похоже на приватный SSH-ключ' }
+  }
+  if (body.replace !== true && await hasKey(id)) {
+    return { ok: false, error: 'key-exists', message: 'Ключ уже существует' }
+  }
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+  let publicKey = ''
+  let encrypted = passphrase !== ''
+  try {
+    const parsed = utils.parseKey(content, passphrase === '' ? undefined : passphrase)
+    if (parsed instanceof Error) {
+      encrypted = true
+    } else {
+      publicKey = publicKeyLine(parsed, connection.user + '@' + connection.host)
+    }
+  } catch {
+    encrypted = true
+  }
+  await writeKeyFiles(id, content.endsWith('\n') ? content : content + '\n', publicKey)
+  return { ok: true, publicKey, encrypted }
+}
+
+async function publicConnection(connection) {
+  const record = records.get(connection.id)
+  return {
+    id: connection.id,
+    title: connection.title,
+    host: connection.host,
+    port: connection.port,
+    user: connection.user,
+    auth: connection.auth,
+    encrypted: connection.encrypted === true,
+    hasKey: await hasKey(connection.id),
+    publicKey: await readPublicKey(connection.id),
+    state: record ? record.state : 'idle',
+    message: record ? record.message : '',
+  }
+}
+
+async function connect(id, body) {
+  const doc = await loadConnections()
+  const connection = doc.connections.find((item) => item.id === id)
+  if (connection === undefined) {
+    return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+  }
+  const record = recordFor(id)
+  if (record.state === 'connecting') {
+    return { ok: false, error: 'busy', message: 'Подключение уже выполняется' }
+  }
+  if (record.client) return { ok: true, state: 'connected' }
+
+  let privateKey
+  if (connection.auth === 'key') {
+    try {
+      privateKey = await readFile(keyPath(id), 'utf8')
+    } catch {
+      record.state = 'error'
+      record.message = 'Ключ не выбран'
+      return { ok: false, error: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
+    }
+  }
+
+  const stored = await readHostKey(id)
+  record.state = 'connecting'
+  record.message = ''
+  record.fingerprint = ''
+  record.pendingFingerprint = ''
+
+  const client = new Client()
+  const password = typeof body.password === 'string' ? body.password : ''
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+  const config = {
+    host: connection.host,
+    port: connection.port,
+    username: connection.user,
+    readyTimeout: 20000,
+    keepaliveInterval: 15000,
+    keepaliveCountMax: 3,
+    tryKeyboard: connection.auth === 'password',
+    hostVerifier: (key, verify) => {
+      const value = fingerprint(key)
+      record.fingerprint = value
+      record.pendingFingerprint = value
+      const accepted = stored !== '' && stored === value
+      if (!accepted) record.state = 'hostkey'
+      if (typeof verify === 'function') verify(accepted)
+      return accepted
+    },
+  }
+  if (connection.auth === 'key') {
+    config.privateKey = privateKey
+    if (passphrase !== '') config.passphrase = passphrase
+  } else {
+    config.password = password
+  }
+
+  return await new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    client.on('keyboard-interactive', (name, instructions, lang, prompts, finishPrompt) => {
+      finishPrompt(prompts.map(() => password))
+    })
+    client.on('ready', () => {
+      record.client = client
+      record.state = 'connected'
+      record.message = ''
+      finish({ ok: true, state: 'connected' })
+    })
+    client.on('error', (error) => {
+      if (record.state === 'hostkey') {
+        record.message = 'hostkey'
+        finish({
+          ok: false,
+          error: 'hostkey',
+          needsHostKey: true,
+          fingerprint: record.pendingFingerprint,
+          storedFingerprint: stored,
+        })
+      } else {
+        record.state = 'error'
+        record.message = friendlyError(error)
+        finish({ ok: false, error: 'connect-failed', message: record.message })
+      }
+      try { client.end() } catch { /* already closed */ }
+    })
+    client.on('close', () => {
+      if (record.client === client) {
+        record.client = undefined
+        if (record.state === 'connected') {
+          record.state = 'idle'
+          record.message = 'Соединение закрыто'
+        }
+      }
+    })
+    try {
+      client.connect(config)
+    } catch (error) {
+      record.state = 'error'
+      record.message = friendlyError(error)
+      finish({ ok: false, error: 'connect-failed', message: record.message })
+    }
+  })
+}
+
+async function disconnect(id) {
+  const record = recordFor(id)
+  if (record.client) {
+    try { record.client.end() } catch { /* already closed */ }
+    record.client = undefined
+  }
+  record.state = 'idle'
+  record.message = ''
+  return { ok: true, state: 'idle' }
+}
+
+async function acceptHostKey(id, value, replace) {
+  if (typeof value !== 'string' || !/^SHA256:[A-Za-z0-9+/]+$/u.test(value)) {
+    return { ok: false, error: 'invalid', message: 'Некорректный отпечаток' }
+  }
+  const stored = await readHostKey(id)
+  if (stored !== '' && stored !== value && replace !== true) {
+    return { ok: false, error: 'hostkey-mismatch', message: 'Сохранённый отпечаток отличается' }
+  }
+  await mkdir(profileDir(id), { recursive: true, mode: 0o700 })
+  await writeFile(hostKeyPath(id), value + '\n', { mode: 0o600 })
+  const record = recordFor(id)
+  record.state = 'idle'
+  record.message = ''
+  return { ok: true }
+}
+
+async function readConsent() {
+  const doc = await readJson(CONSENT, undefined)
+  return {
+    version: CONSENT_VERSION,
+    required: !(doc && doc.version === CONSENT_VERSION && typeof doc.acceptedAt === 'string'),
+    acceptedAt: doc && typeof doc.acceptedAt === 'string' ? doc.acceptedAt : '',
+  }
+}
+
+async function acceptConsent() {
+  await ensureRoot()
+  await writeFile(CONSENT, JSON.stringify({
+    version: CONSENT_VERSION,
+    acceptedAt: new Date().toISOString(),
+  }, null, 2) + '\n', 'utf8')
+  return { ok: true, version: CONSENT_VERSION }
+}
+
+async function list() {
+  await ensureRoot()
+  const doc = await loadConnections()
+  const connections = []
+  for (const connection of doc.connections) connections.push(await publicConnection(connection))
+  return { ok: true, connections, consent: await readConsent() }
+}
+
+async function create(body) {
+  const host = typeof body.host === 'string' ? body.host.trim() : ''
+  const user = typeof body.user === 'string' ? body.user.trim() : ''
+  if (host === '' || user === '') return { ok: false, error: 'invalid', message: 'Укажите хост и пользователя' }
+  if (host.length > 255 || user.length > 255 || /\s/u.test(host)) {
+    return { ok: false, error: 'invalid', message: 'Некорректный хост или пользователь' }
+  }
+  const port = Number.isInteger(body.port) && body.port > 0 && body.port < 65536 ? body.port : 22
+  const auth = body.auth === 'key' ? 'key' : 'password'
+  const id = randomUUID()
+  const now = new Date().toISOString()
+  const connection = sanitizeConnection({
+    id,
+    title: typeof body.title === 'string' ? body.title : host,
+    host,
+    port,
+    user,
+    auth,
+    createdAt: now,
+    updatedAt: now,
+  })
+  if (connection === undefined) return { ok: false, error: 'invalid', message: 'Некорректные данные подключения' }
+
+  if (auth === 'key' && body.key && typeof body.key === 'object') {
+    const mode = body.key.mode === 'import' ? 'import' : 'generate'
+    const result = mode === 'import'
+      ? await importKey(id, connection, body.key)
+      : await generateKey(id, connection, body.key)
+    if (!result.ok) {
+      try { await rm(profileDir(id), { recursive: true, force: true }) } catch { /* nothing to remove */ }
+      return result
+    }
+    connection.encrypted = result.encrypted === true
+  }
+
+  const doc = await loadConnections()
+  doc.connections.push(connection)
+  await saveConnections(doc)
+  return { ok: true, connection: await publicConnection(connection) }
+}
+
+async function removeConnection(id, confirm) {
+  if (confirm !== true) return { ok: false, error: 'confirm-required', message: 'Нужно подтверждение удаления' }
+  const doc = await loadConnections()
+  const index = doc.connections.findIndex((item) => item.id === id)
+  if (index < 0) return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+  const record = recordFor(id)
+  if (record.client) {
+    try { record.client.end() } catch { /* already closed */ }
+  }
+  records.delete(id)
+  await rm(profileDir(id), { recursive: true, force: true })
+  doc.connections.splice(index, 1)
+  await saveConnections(doc)
+  return { ok: true }
+}
+
+function send(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  res.end(body)
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > MAX_BODY) {
+        reject(new Error('body-too-large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8')
+        resolve(text === '' ? {} : JSON.parse(text))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin
+  if (origin === undefined) return true
+  try {
+    return new URL(origin).host === req.headers.host
+  } catch {
+    return false
+  }
+}
+
+async function handle(action, body) {
+  switch (action) {
+    case 'list': return await list()
+    case 'consent': return await acceptConsent()
+    case 'create': return await create(body)
+    case 'connect': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await connect(body.id, body)
+    }
+    case 'disconnect': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await disconnect(body.id)
+    }
+    case 'hostkey': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await acceptHostKey(body.id, body.fingerprint, body.replace === true)
+    }
+    case 'generate-key': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      const doc = await loadConnections()
+      const connection = doc.connections.find((item) => item.id === body.id)
+      if (connection === undefined) return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+      return await generateKey(body.id, connection, body)
+    }
+    case 'import-key': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      const doc = await loadConnections()
+      const connection = doc.connections.find((item) => item.id === body.id)
+      if (connection === undefined) return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+      return await importKey(body.id, connection, body)
+    }
+    case 'delete': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await removeConnection(body.id, body.confirm === true)
+    }
+    default:
+      return { ok: false, error: 'unknown-action', message: 'Неизвестная операция' }
+  }
+}
+
+/**
+ * Create the HTTP handler for `POST /bpnd-ide/ssh`.
+ * @param token - the per-process UI bridge token; the client sends it back.
+ */
+export function createSshHost(token) {
+  return async (req, res) => {
+    try {
+      if (!sameOrigin(req)) {
+        send(res, 403, { ok: false, error: 'forbidden' })
+        return
+      }
+      if (req.method !== 'POST' || req.headers['x-bpnd-token'] !== token) {
+        send(res, 403, { ok: false, error: 'forbidden' })
+        return
+      }
+      const body = await readBody(req)
+      const action = typeof body.action === 'string' ? body.action : ''
+      send(res, 200, await handle(action, body))
+    } catch (error) {
+      if (error && error.message === 'body-too-large') {
+        send(res, 413, { ok: false, error: 'too-large' })
+        return
+      }
+      console.warn('[bpnd-ide] ssh request failed', error)
+      send(res, 500, { ok: false, error: 'internal', message: String(error && error.message ? error.message : error) })
+    }
+  }
+}
+
+export const __internals = {
+  ROOT,
+  validId,
+  sanitizeConnection,
+  generateKey,
+  importKey,
+  create,
+  removeConnection,
+  list,
+  handle,
+}

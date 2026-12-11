@@ -1,6 +1,6 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.45.4",
+  "version": "0.46.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
   "files": [
     "index.js",
     "src/roots.js",
+    "src/ssh-host.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -38,6 +39,9 @@
         "@deepseek-ai/dsh-api-remotes"
       ]
     }
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
