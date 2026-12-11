@@ -641,6 +641,23 @@ export async function withRemote(id, fn) {
   }
 }
 
+function joinRemotePath(dir, name) {
+  return `${String(dir).replace(/\/+$/u, '')}/${name}`
+}
+
+async function removeRemotePath(sftp, path) {
+  const attrs = await sftpCall(sftp, 'lstat', path)
+  if (entryKind(attrs) === 'folder') {
+    const entries = await sftpCall(sftp, 'readdir', path)
+    for (const entry of entries) {
+      await removeRemotePath(sftp, joinRemotePath(path, entry.filename))
+    }
+    await sftpCall(sftp, 'rmdir', path)
+    return
+  }
+  await sftpCall(sftp, 'unlink', path)
+}
+
 async function fsAction(id, payload) {
   const record = records.get(id)
   if (!record || !record.client) {
@@ -666,6 +683,13 @@ async function fsAction(id, payload) {
         size: entry.attrs && typeof entry.attrs.size === 'number' ? entry.attrs.size : 0,
         mtime: entry.attrs && typeof entry.attrs.mtime === 'number' ? entry.attrs.mtime * 1000 : 0,
       }))
+      // Match the local tree: folders first, then natural case-insensitive names.
+      value.sort((left, right) => {
+        const leftDir = left.kind === 'folder'
+        const rightDir = right.kind === 'folder'
+        if (leftDir !== rightDir) return leftDir ? -1 : 1
+        return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' })
+      })
       return { ok: true, text: JSON.stringify({ home, platform, path, entries: value }) }
     }
 
@@ -745,6 +769,52 @@ async function fsAction(id, payload) {
           eol,
         }),
       }
+    }
+
+    if (sub === 'create') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      try {
+        await sftpCall(sftp, 'lstat', path)
+        return { ok: false, code: 'exists' }
+      } catch (error) {
+        if (error?.code !== 2) return { ok: false, code: 'create-failed' }
+      }
+      await sftpCall(sftp, 'writeFile', path, Buffer.alloc(0))
+      return { ok: true, text: JSON.stringify({ path }) }
+    }
+
+    if (sub === 'mkdir') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      try {
+        await sftpCall(sftp, 'lstat', path)
+        return { ok: false, code: 'exists' }
+      } catch (error) {
+        if (error?.code !== 2) return { ok: false, code: 'create-failed' }
+      }
+      await sftpCall(sftp, 'mkdir', path)
+      return { ok: true, text: JSON.stringify({ path }) }
+    }
+
+    if (sub === 'rename') {
+      const from = resolveRemotePath(home, platform, payload.from)
+      const to = resolveRemotePath(home, platform, payload.to)
+      try {
+        await sftpCall(sftp, 'lstat', to)
+        return { ok: false, code: 'exists' }
+      } catch (error) {
+        if (error?.code !== 2) return { ok: false, code: 'rename-failed' }
+      }
+      await sftpCall(sftp, 'rename', from, to)
+      return { ok: true, text: JSON.stringify({ path: to }) }
+    }
+
+    if (sub === 'delete') {
+      const path = resolveRemotePath(home, platform, payload.path)
+      if (path === home || path === '/' || /^[A-Za-z]:\/$/u.test(path)) {
+        return { ok: false, code: 'protected' }
+      }
+      await removeRemotePath(sftp, path)
+      return { ok: true, text: JSON.stringify({ path }) }
     }
 
     return { ok: false, code: 'unavailable', message: 'Операция не поддержана' }

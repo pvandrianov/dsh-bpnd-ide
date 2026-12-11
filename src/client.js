@@ -571,6 +571,11 @@ window.__ModuleLoader__.load({
         copyTypeConflict: 'type mismatch',
         copyNoItems: 'Nothing to copy',
         close: 'Close',
+        sshRootSwitchTo: 'Switch to',
+        createAction: 'Create',
+        sshEntryDeleteTitle: 'Delete this object?',
+        sshEntryDeleteText: 'The object will be removed permanently.',
+        sshActionFailed: 'SSH action failed',
         sshDetach: 'Detach SSH session',
         sshDetachTitle: 'Detach the SSH session?',
         sshDetachText: 'The session is removed from this project. The SSH connection stays active and can be attached to another workspace.',
@@ -846,6 +851,11 @@ window.__ModuleLoader__.load({
         copyTypeConflict: 'не совпадает тип',
         copyNoItems: 'Нечего копировать',
         close: 'Закрыть',
+        sshRootSwitchTo: 'Переключить на',
+        createAction: 'Создать',
+        sshEntryDeleteTitle: 'Удалить объект?',
+        sshEntryDeleteText: 'Объект будет удалён безвозвратно.',
+        sshActionFailed: 'Не удалось выполнить действие',
         sshDetach: 'Отсоединить SSH-сессию',
         sshDetachTitle: 'Отсоединить SSH-сессию?',
         sshDetachText: 'Сессия будет откреплена от этого проекта. SSH-соединение останется активным, и её можно будет прикрепить к другому workspace.',
@@ -3158,10 +3168,15 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
+      const [homePath, setHomePath] = useState('')
+      const [homePlatform, setHomePlatform] = useState('')
       const [activePath, setActivePath] = useState('')
       const [error, setError] = useState('')
       const [detachOpen, setDetachOpen] = useState(false)
       const [dropTarget, setDropTarget] = useState(null)
+      const [menu, setMenu] = useState(null)
+      const [edit, setEdit] = useState(null)
+      const [removeTarget, setRemoveTarget] = useState(null)
       const alive = useRef(true)
       const id = binding?.connectionId ?? ''
       const connected = connection !== null && connection.state === 'connected'
@@ -3194,6 +3209,18 @@ window.__ModuleLoader__.load({
       }, [remote, sessionId])
 
       useEffect(() => {
+        if (menu === null) return undefined
+        const close = () => setMenu(null)
+        const onKey = (event) => { if (event.key === 'Escape') setMenu(null) }
+        document.addEventListener('click', close)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('click', close)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [menu])
+
+      useEffect(() => {
         alive.current = true
         let cancelled = false
         let timer
@@ -3215,10 +3242,12 @@ window.__ModuleLoader__.load({
         setExpanded(new Set())
         setChildren(new Map())
         setRootPath('')
+        setHomePath('')
+        setHomePlatform('')
         setActivePath('')
       }, [binding?.connectionId])
 
-      const load = useCallback(async (id, path) => {
+      const load = useCallback(async (id, path, asRoot) => {
         const result = await sshBridge('fs', { id, sub: 'list', path })
         if (!alive.current) return
         if (!result?.ok) {
@@ -3238,21 +3267,23 @@ window.__ModuleLoader__.load({
         // resolved path, otherwise the root looks empty.
         const resolved = typeof data.path === 'string' && data.path !== '' ? data.path : path
         setChildren((prev) => new Map(prev).set(keyOf(id, resolved), Array.isArray(data.entries) ? data.entries : []))
-        if (binding !== null && path === (binding.root || '')) {
-          setRootPath(resolved)
-        }
+        if (typeof data.home === 'string' && data.home !== '') setHomePath(data.home)
+        if (typeof data.platform === 'string' && data.platform !== '') setHomePlatform(data.platform)
+        if (asRoot === true) setRootPath(resolved)
       }, [binding, t])
 
       // Resolve the remote home early, so the root is already a valid drop
       // target even before the user expands the tree.
       useEffect(() => {
         if (binding === null || !connected || rootPath !== '') return
-        void load(id, binding.root || '')
+        void load(id, binding.root || '', true)
         void (async () => {
           const result = await sshBridge('fs', { id, sub: 'home' })
           if (!alive.current || !result?.ok) return
           try {
             const data = JSON.parse(result.text)
+            if (typeof data.home === 'string' && data.home !== '') setHomePath(data.home)
+            if (typeof data.platform === 'string' && data.platform !== '') setHomePlatform(data.platform)
             if (typeof data.home === 'string' && data.home !== '') setRootPath(data.home)
           } catch { /* the list below still resolves it */ }
         })()
@@ -3262,7 +3293,7 @@ window.__ModuleLoader__.load({
       // already listed so the new entries appear without a manual refresh.
       useEffect(() => {
         if (binding === null || !connected) return
-        const paths = new Set([binding.root || ''])
+        const paths = new Set([rootPath || binding.root || ''])
         for (const key of children.keys()) {
           const sep = key.indexOf('\u0000')
           if (sep >= 0) paths.add(key.slice(sep + 1))
@@ -3280,6 +3311,76 @@ window.__ModuleLoader__.load({
             void load(id, path)
           }
           return next
+        })
+      }
+
+      const parentDirOf = (path) => {
+        const index = String(path).lastIndexOf('/')
+        if (index < 0) return ''
+        return index === 0 ? '/' : String(path).slice(0, index)
+      }
+
+      const reloadDir = (dir) => {
+        if (dir !== '') void load(id, dir)
+        else void load(id, rootPath || binding.root || '')
+      }
+
+      const submitEdit = async () => {
+        if (edit === null || edit.busy) return
+        const name = edit.name.trim()
+        if (name === '' || name === '.' || name === '..' || /[\\/\u0000]/u.test(name)) {
+          setEdit((prev) => prev === null ? prev : { ...prev, error: t('invalidName') })
+          return
+        }
+        const source = edit.path
+        const dir = edit.mode === 'rename' ? parentDirOf(source) : edit.dir
+        const target = joinFsPath(dir, name)
+        const request = edit.mode === 'rename'
+          ? { id, sub: 'rename', from: source, to: target }
+          : { id, sub: edit.mode === 'file' ? 'create' : 'mkdir', path: target }
+        setEdit((prev) => prev === null ? prev : { ...prev, busy: true, error: '' })
+        const result = await sshBridge('fs', request)
+        if (!result?.ok) {
+          const code = result?.code
+          const message = code === 'exists' ? t('nameExists') : code === 'protected' ? t('readOnly') : t('sshActionFailed')
+          setEdit((prev) => prev === null ? prev : { ...prev, busy: false, error: message })
+          return
+        }
+        setEdit(null)
+        setActivePath('')
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          next.add(keyOf(id, dir))
+          return next
+        })
+        reloadDir(dir)
+      }
+
+      const deleteTarget = async () => {
+        if (removeTarget === null) return
+        const target = removeTarget
+        setRemoveTarget(null)
+        const result = await sshBridge('fs', { id, sub: 'delete', path: target.path })
+        if (!result?.ok) {
+          const code = result?.code
+          setError(code === 'protected'
+            ? t('readOnly')
+            : `${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
+          return
+        }
+        setActivePath('')
+        reloadDir(parentDirOf(target.path))
+      }
+
+      const openMenu = (event, target) => {
+        event.preventDefault()
+        event.stopPropagation()
+        setMenu({
+          x: event.clientX,
+          y: event.clientY,
+          path: target.path,
+          isDir: target.isDir,
+          isRoot: target.isRoot === true,
         })
       }
 
@@ -3385,6 +3486,7 @@ window.__ModuleLoader__.load({
                   if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path })
                 }
                 : undefined,
+              onContextMenu: (event) => openMenu(event, { path, isDir, isRoot: false }),
               onClick: isDir
                 ? () => { setActivePath(path); toggle(id, path) }
                 : () => {
@@ -3414,7 +3516,9 @@ window.__ModuleLoader__.load({
 
       if (binding === null) return null
 
-      const key = keyOf(id, binding.root || '')
+      const rootTarget = rootPath || binding.root || ''
+      const rootLabel = rootTarget === '' ? '~' : rootTarget
+      const key = keyOf(id, rootTarget)
       const isOpen = connected && expanded.has(key)
       const title = connection === null
         ? t('sshMissingConnection')
@@ -3424,9 +3528,21 @@ window.__ModuleLoader__.load({
         : connected
           ? ''
           : t('sshIdle')
-      const rootTarget = rootPath || binding.root || ''
-      const activeRelative = activePath !== '' && rootTarget !== '' && activePath.startsWith(`${rootTarget}/`)
-        ? activePath.slice(rootTarget.length + 1)
+      const drive = /^\/?([A-Za-z]):\//u.exec(homePath)?.[1] ?? 'C'
+      const altRoot = homePlatform === 'windows' ? `${drive}:/` : '/'
+      const toggleRoot = () => {
+        if (!connected || homePath === '') return
+        const target = rootPath === homePath ? altRoot : homePath
+        setRootPath(target)
+        setActivePath('')
+        setDropTarget(null)
+        setChildren(new Map())
+        setExpanded(new Set([keyOf(id, target)]))
+        void load(id, target, true)
+      }
+      const activeRelative = activePath !== '' && rootTarget !== ''
+        && (activePath === rootTarget || activePath.startsWith(rootTarget.endsWith('/') ? rootTarget : `${rootTarget}/`))
+        ? activePath.slice(rootTarget.length).replace(/^\/+/u, '')
         : ''
       const activeParts = activeRelative.split('/').filter(Boolean)
       const activeParentPath = activePath === '' ? '' : activePath.slice(0, activePath.lastIndexOf('/'))
@@ -3467,13 +3583,51 @@ window.__ModuleLoader__.load({
       },
         h('div', { className: 'bpnd-att-sep', role: 'separator' }),
         h('div', {
+          className: 'bpnd-toolbar bpnd-att-ssh-head',
+          title: connection === null ? binding.connectionId : `${connection.user}@${connection.host}`,
+          onContextMenu: (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            setMenu({ x: event.clientX, y: event.clientY, header: true })
+          },
+        },
+          h('span', {
+            className: 'bpnd-root',
+            title: rootTarget === '' ? undefined : rootTarget,
+          }, title),
+          h('div', { className: 'bpnd-tool-btns' },
+            connected && homePath !== '' ? h('button', {
+              type: 'button',
+              className: 'bpnd-att-root-toggle',
+              title: `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
+              'aria-label': `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
+              onClick: (event) => {
+                event.stopPropagation()
+                void toggleRoot()
+              },
+            }, rootPath === homePath ? '/' : '~') : null,
+            h('span', { className: 'bpnd-att-badge' }, 'SSH'),
+            h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-detach',
+              title: t('sshDetach'),
+              'aria-label': t('sshDetach'),
+              style: { fontSize: '1.1em' },
+              onClick: (event) => {
+                event.stopPropagation()
+                setDetachOpen(true)
+              },
+            }, '\u00d7'),
+          ),
+        ),
+        h('div', {
           className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : '')
             + (dropTarget === rootTarget && rootTarget !== '' ? ' is-copy-target' : ''),
           style: {
             paddingLeft: pxEm(10),
             ...(dropTarget === rootTarget && rootTarget !== '' ? { background: 'rgba(76, 141, 255, 0.16)' } : null),
           },
-          title: connection === null ? binding.connectionId : `${connection.user}@${connection.host}`,
+          title: rootTarget === '' ? binding.connectionId : rootTarget,
           role: 'treeitem',
           'aria-expanded': connected ? isOpen : undefined,
           draggable: connected && rootTarget !== '',
@@ -3510,33 +3664,159 @@ window.__ModuleLoader__.load({
               if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path: rootTarget })
             }
             : undefined,
+          onContextMenu: connected
+            ? (event) => openMenu(event, { path: rootTarget, isDir: true, isRoot: true })
+            : undefined,
           onClick: connected
-            ? () => { setActivePath(''); toggle(id, binding.root || '') }
+            ? () => { setActivePath(''); toggle(id, rootTarget) }
             : undefined,
         },
           connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
-          iconFor(title, true),
-          h('span', { className: 'bpnd-att-name' }, title),
-          h('span', { className: 'bpnd-att-badge' }, 'SSH'),
-          h('button', {
-            type: 'button',
-            className: 'bpnd-att-detach',
-            title: t('sshDetach'),
-            'aria-label': t('sshDetach'),
-            style: {
-              appearance: 'none', border: 0, background: 'transparent', color: 'inherit',
-              cursor: 'pointer', opacity: 0.55, fontSize: '13px', lineHeight: '18px',
-              width: '18px', height: '18px', padding: 0, marginLeft: '2px', flex: '0 0 auto',
-            },
-            onClick: (event) => {
-              event.stopPropagation()
-              setDetachOpen(true)
-            },
-          }, '\u00d7'),
+          iconFor(rootLabel, true),
+          h('span', { className: 'bpnd-att-name' }, rootLabel),
         ),
         note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
         isOpen ? renderEntries(id, rootTarget, 1) : null,
         error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
+        menu === null ? null : h('div', {
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-ssh-ctx',
+          role: 'menu',
+          style: { position: 'fixed', left: `${menu.x}px`, top: `${menu.y}px`, zIndex: 10000 },
+          onClick: (event) => event.stopPropagation(),
+        },
+          menu.header ? h(React.Fragment, null,
+            connected ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                void toggleRoot()
+              },
+            }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+            h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                setDetachOpen(true)
+              },
+            }, t('sshDetach')),
+          ) : h(React.Fragment, null,
+            menu.isDir ? h(React.Fragment, null,
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  setEdit({ mode: 'file', dir: menu.path, path: '', name: '', busy: false, error: '' })
+                },
+              }, t('newFile')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  setEdit({ mode: 'folder', dir: menu.path, path: '', name: '', busy: false, error: '' })
+                },
+              }, t('newFolder')),
+            ) : null,
+            menu.isRoot ? h(React.Fragment, null,
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              connected ? h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  void toggleRoot()
+                },
+              }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  setDetachOpen(true)
+                },
+              }, t('sshDetach')),
+            ) : null,
+            menu.isDir && !menu.isRoot ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
+            !menu.isRoot ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                const name = menu.path.split('/').at(-1) ?? ''
+                setEdit({ mode: 'rename', path: menu.path, dir: parentDirOf(menu.path), name, busy: false, error: '' })
+              },
+            }, t('rename')) : null,
+            !menu.isRoot ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                setRemoveTarget({ path: menu.path, isDir: menu.isDir })
+              },
+            }, t('delete')) : null,
+          ),
+        ),
+        edit === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !edit.busy) setEdit(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' },
+              edit.mode === 'rename' ? t('rename') : edit.mode === 'file' ? t('newFile') : t('newFolder')),
+            h('input', {
+              className: 'bpnd-rename',
+              style: { width: '100%', boxSizing: 'border-box', margin: '10px 0' },
+              value: edit.name,
+              disabled: edit.busy,
+              autoFocus: true,
+              spellCheck: false,
+              onChange: (event) => {
+                const name = event.target.value
+                setEdit((prev) => prev === null ? prev : { ...prev, name, error: '' })
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') { event.preventDefault(); void submitEdit() }
+                if (event.key === 'Escape' && !edit.busy) setEdit(null)
+              },
+            }),
+            edit.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, edit.error),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                disabled: edit.busy,
+                onClick: () => setEdit(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                disabled: edit.busy,
+                onClick: () => { void submitEdit() },
+              }, edit.mode === 'rename' ? t('save') : t('createAction')),
+            ),
+          ),
+        ),
+        removeTarget === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setRemoveTarget(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('sshEntryDeleteTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, removeTarget.path),
+            h('div', { className: 'bpnd-dialog-sub' }, t('sshEntryDeleteText')),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setRemoveTarget(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-danger',
+                onClick: () => { void deleteTarget() },
+              }, t('delete')),
+            ),
+          ),
+        ),
         detachOpen ? h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -10311,6 +10591,18 @@ window.__ModuleLoader__.load({
       .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
       .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; opacity: .5; }
+      .bpnd-att-root-toggle {
+        appearance: none; flex: 0 0 auto; margin-right: .35em;
+        min-width: 20px; height: 18px; padding: 0 5px;
+        border: 1px solid rgba(127,127,127,.45); border-radius: 4px;
+        background: rgba(127,127,127,.14); color: inherit;
+        font: inherit; font-size: .78em; line-height: 16px; text-align: center;
+        cursor: pointer;
+      }
+      .bpnd-att-root-toggle:hover { background: rgba(127,127,127,.27); border-color: rgba(127,127,127,.7); }
+      .bpnd-att-root-toggle:focus-visible { outline: 2px solid rgba(112,168,255,.9); outline-offset: 1px; }
+      body[data-ds-dark-theme] .bpnd-att-root-toggle { background: rgba(255,255,255,.09); border-color: rgba(255,255,255,.28); }
+      body[data-ds-dark-theme] .bpnd-att-root-toggle:hover { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.48); }
       .bpnd-att-badge.is-writable { color: #3f8b44; opacity: .95; }
       body[data-ds-dark-theme] .bpnd-att-badge.is-writable { color: #7ccf8a; }
       @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }
