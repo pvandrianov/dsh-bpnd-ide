@@ -623,6 +623,24 @@ function encodeRemoteFile(text, encoding, bom) {
   return Buffer.concat([Buffer.from(prefix), body])
 }
 
+/**
+ * Open one SFTP channel for a connected profile, run `fn` with the channel and
+ * close it afterwards. Used by the copy engine for local↔SSH transfers.
+ */
+export async function withRemote(id, fn) {
+  if (!validId(id)) throw Object.assign(new Error('invalid connection'), { code: 'invalid' })
+  const record = records.get(id)
+  if (!record || !record.client) throw Object.assign(new Error('not connected'), { code: 'not-connected' })
+  const sftp = await openSftp(record)
+  try {
+    const home = await remoteHome(record, sftp)
+    const platform = homePlatform(home)
+    return await fn({ sftp, home, platform })
+  } finally {
+    try { sftp.end() } catch { /* already closed */ }
+  }
+}
+
 async function fsAction(id, payload) {
   const record = records.get(id)
   if (!record || !record.client) {

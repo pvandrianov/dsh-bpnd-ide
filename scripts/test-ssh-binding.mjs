@@ -53,7 +53,8 @@ try {
 
   console.log('ok   project SSH binding is exclusive per workspace')
 } finally {
-  await rm(workspaceA, { recursive: true, force: true })
-  await rm(workspaceB, { recursive: true, force: true })
-  await rm(dshHome, { recursive: true, force: true })
+  const remove = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+  await rm(workspaceA, remove)
+  await rm(workspaceB, remove)
+  await rm(dshHome, remove)
 }

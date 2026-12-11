@@ -551,6 +551,26 @@ window.__ModuleLoader__.load({
         sshAttachTitle: 'Attach an SSH session',
         sshAttachEmpty: 'No active SSH sessions. Connect one in the SSH sessions block first.',
         sshAttachFailed: 'Could not attach the SSH session',
+        copyTitle: 'Copy to another tree',
+        copySource: 'From',
+        copyTarget: 'To',
+        copyConflicts: 'Already present',
+        copyReplaceAll: 'Replace all',
+        copySummary: 'folders, files, total',
+        copyDirs: 'folders',
+        copyFiles: 'files',
+        copyMerge: 'Folders to merge',
+        copySymlinks: 'Symlinks skipped',
+        copyStart: 'Copy',
+        copyProgress: 'Copying…',
+        copyStop: 'Stop',
+        copyDone: 'Copy finished',
+        copyStopped: 'Copy stopped',
+        copyErrors: 'Errors',
+        copySkipped: 'Skipped',
+        copyTypeConflict: 'type mismatch',
+        copyNoItems: 'Nothing to copy',
+        close: 'Close',
         sshDetach: 'Detach SSH session',
         sshDetachTitle: 'Detach the SSH session?',
         sshDetachText: 'The session is removed from this project. The SSH connection stays active and can be attached to another workspace.',
@@ -806,6 +826,26 @@ window.__ModuleLoader__.load({
         sshAttachTitle: 'Добавить SSH-сессию',
         sshAttachEmpty: 'Нет активных SSH-сессий. Сначала подключитесь в блоке SSH-сессий.',
         sshAttachFailed: 'Не удалось прикрепить SSH-сессию',
+        copyTitle: 'Копирование в другое дерево',
+        copySource: 'Откуда',
+        copyTarget: 'Куда',
+        copyConflicts: 'Уже есть',
+        copyReplaceAll: 'Заменить все',
+        copySummary: 'папок, файлов, общий размер',
+        copyDirs: 'папок',
+        copyFiles: 'файлов',
+        copyMerge: 'Папок к слиянию',
+        copySymlinks: 'Симлинков пропущено',
+        copyStart: 'Копировать',
+        copyProgress: 'Копирование…',
+        copyStop: 'Остановить',
+        copyDone: 'Копирование завершено',
+        copyStopped: 'Копирование остановлено',
+        copyErrors: 'Ошибки',
+        copySkipped: 'Пропущено',
+        copyTypeConflict: 'не совпадает тип',
+        copyNoItems: 'Нечего копировать',
+        close: 'Закрыть',
         sshDetach: 'Отсоединить SSH-сессию',
         sshDetachTitle: 'Отсоединить SSH-сессию?',
         sshDetachText: 'Сессия будет откреплена от этого проекта. SSH-соединение останется активным, и её можно будет прикрепить к другому workspace.',
@@ -2558,6 +2598,43 @@ window.__ModuleLoader__.load({
       return /^[A-Za-z]:\//u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
     }
 
+    /** Native drag payload used to copy between the local and SSH trees. */
+    const COPY_MIME_LOCAL = 'application/x-bpnd-copy-local'
+    const COPY_MIME_SSH = 'application/x-bpnd-copy-ssh'
+
+    function setCopyPayload(event, payload) {
+      try {
+        const mime = payload.kind === 'ssh' ? COPY_MIME_SSH : COPY_MIME_LOCAL
+        event.dataTransfer?.setData(mime, JSON.stringify(payload))
+      } catch { /* a native drag may be unavailable */ }
+    }
+
+    function readCopyPayload(event) {
+      try {
+        const types = Array.from(event.dataTransfer?.types ?? [])
+        for (const mime of [COPY_MIME_SSH, COPY_MIME_LOCAL]) {
+          if (!types.includes(mime)) continue
+          const raw = event.dataTransfer.getData(mime)
+          if (typeof raw !== 'string' || raw === '') continue
+          const value = JSON.parse(raw)
+          if (value === null || typeof value !== 'object') continue
+          if (value.kind === 'local' && typeof value.path === 'string') return value
+          if (value.kind === 'ssh' && typeof value.connectionId === 'string' && typeof value.path === 'string') return value
+        }
+      } catch { /* not our payload */ }
+      return null
+    }
+
+    /** During dragover the browser may hide the data but still list its type. */
+    function hasCopyType(event, kind) {
+      try {
+        const types = Array.from(event.dataTransfer?.types ?? [])
+        return types.includes(kind === 'ssh' ? COPY_MIME_SSH : COPY_MIME_LOCAL)
+      } catch {
+        return false
+      }
+    }
+
     /** Document path of one remote SSH file. */
     function sshPathOf(connectionId, path) {
       return `ssh://${connectionId}/${path}`
@@ -3075,15 +3152,19 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root, read from the workspace binding. The
      * tree knows nothing about other active SSH sessions.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, onOpen }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop }) {
       const [binding, setBinding] = useState(null)
       const [connection, setConnection] = useState(null)
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
+      const [activePath, setActivePath] = useState('')
       const [error, setError] = useState('')
       const [detachOpen, setDetachOpen] = useState(false)
+      const [dropTarget, setDropTarget] = useState(null)
       const alive = useRef(true)
+      const id = binding?.connectionId ?? ''
+      const connected = connection !== null && connection.state === 'connected'
 
       const keyOf = (id, path) => `${id}\u0000${path}`
 
@@ -3134,6 +3215,7 @@ window.__ModuleLoader__.load({
         setExpanded(new Set())
         setChildren(new Map())
         setRootPath('')
+        setActivePath('')
       }, [binding?.connectionId])
 
       const load = useCallback(async (id, path) => {
@@ -3160,6 +3242,33 @@ window.__ModuleLoader__.load({
           setRootPath(resolved)
         }
       }, [binding, t])
+
+      // Resolve the remote home early, so the root is already a valid drop
+      // target even before the user expands the tree.
+      useEffect(() => {
+        if (binding === null || !connected || rootPath !== '') return
+        void load(id, binding.root || '')
+        void (async () => {
+          const result = await sshBridge('fs', { id, sub: 'home' })
+          if (!alive.current || !result?.ok) return
+          try {
+            const data = JSON.parse(result.text)
+            if (typeof data.home === 'string' && data.home !== '') setRootPath(data.home)
+          } catch { /* the list below still resolves it */ }
+        })()
+      }, [binding, connected, id, rootPath])
+
+      // A copy changes the tree behind our back; reload every folder we have
+      // already listed so the new entries appear without a manual refresh.
+      useEffect(() => {
+        if (binding === null || !connected) return
+        const paths = new Set([binding.root || ''])
+        for (const key of children.keys()) {
+          const sep = key.indexOf('\u0000')
+          if (sep >= 0) paths.add(key.slice(sep + 1))
+        }
+        for (const path of paths) void load(id, path)
+      }, [refreshSerial])
 
       const toggle = (id, path) => {
         const key = keyOf(id, path)
@@ -3227,15 +3336,73 @@ window.__ModuleLoader__.load({
           const isOpen = expanded.has(keyOf(id, path))
           return h(React.Fragment, { key: `${id}:${path}` },
             h('div', {
-              className: 'bpnd-att-row',
-              style: { paddingLeft: indent(depth) },
+              className: 'bpnd-att-row' + (dropTarget === path ? ' is-copy-target' : ''),
+              style: {
+                paddingLeft: indent(depth),
+                ...(dropTarget === path ? { background: 'rgba(76, 141, 255, 0.16)' } : null),
+              },
               title: path,
               role: isDir ? 'treeitem' : undefined,
               'aria-expanded': isDir ? isOpen : undefined,
+              draggable: true,
+              onDragStart: (event) => {
+                event.dataTransfer.effectAllowed = 'copy'
+                setCopyPayload(event, {
+                  kind: 'ssh',
+                  connectionId: id,
+                  path,
+                  itemKind: isDir ? 'dir' : 'file',
+                })
+              },
+              onDragOver: isDir
+                ? (event) => {
+                  // The blank right part of a row belongs to the SSH root, not
+                  // to this folder; only the row content is the folder target.
+                  if (event.target === event.currentTarget) return
+                  event.stopPropagation()
+                  const payload = readCopyPayload(event)
+                  if (payload === null && !hasCopyType(event, 'local')) return
+                  if (payload?.kind === 'ssh' && payload.connectionId === id
+                    && (path === payload.path || path.startsWith(`${payload.path}/`))) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'copy'
+                  if (dropTarget !== path) setDropTarget(path)
+                }
+                : undefined,
+              onDragLeave: isDir
+                ? () => { if (dropTarget === path) setDropTarget(null) }
+                : undefined,
+              onDrop: isDir
+                ? (event) => {
+                  if (event.target === event.currentTarget) return
+                  event.stopPropagation()
+                  const payload = readCopyPayload(event)
+                  if (payload === null) return
+                  if (payload.kind === 'ssh' && payload.connectionId === id
+                    && (path === payload.path || path.startsWith(`${payload.path}/`))) return
+                  event.preventDefault()
+                  setDropTarget(null)
+                  if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path })
+                }
+                : undefined,
               onClick: isDir
-                ? () => toggle(id, path)
-                : () => { if (typeof onOpen === 'function') onOpen(sshPathOf(id, path)) },
+                ? () => { setActivePath(path); toggle(id, path) }
+                : () => {
+                  setActivePath(path)
+                  if (typeof onOpen === 'function') onOpen(sshPathOf(id, path))
+                },
             },
+              iconTheme === ICON_THEME_VSCODE && depth > 0
+                ? h('span', { className: 'bpnd-guides', 'aria-hidden': true },
+                  Array.from({ length: depth }, (_, level) => {
+                    const lit = activeLevel >= 0 && level === activeLevel
+                      && activeParentPath !== '' && path.startsWith(`${activeParentPath}/`)
+                    return h('span', {
+                      className: lit ? 'bpnd-guide-line is-active' : 'bpnd-guide-line',
+                      style: { left: `${(10 + level * 11) / BASE_PX}em` },
+                    })
+                  }))
+                : null,
               chevronFor(isDir, isOpen),
               iconFor(entry.name, isDir),
               h('span', { className: 'bpnd-att-name' }, entry.name),
@@ -3247,8 +3414,6 @@ window.__ModuleLoader__.load({
 
       if (binding === null) return null
 
-      const id = binding.connectionId
-      const connected = connection !== null && connection.state === 'connected'
       const key = keyOf(id, binding.root || '')
       const isOpen = connected && expanded.has(key)
       const title = connection === null
@@ -3259,20 +3424,95 @@ window.__ModuleLoader__.load({
         : connected
           ? ''
           : t('sshIdle')
+      const rootTarget = rootPath || binding.root || ''
+      const activeRelative = activePath !== '' && rootTarget !== '' && activePath.startsWith(`${rootTarget}/`)
+        ? activePath.slice(rootTarget.length + 1)
+        : ''
+      const activeParts = activeRelative.split('/').filter(Boolean)
+      const activeParentPath = activePath === '' ? '' : activePath.slice(0, activePath.lastIndexOf('/'))
+      const activeLevel = activeParts.length >= 2 ? activeParts.length - 1 : -1
+
+      const canDropOnRoot = (event) => {
+        if (!connected || rootTarget === '') return false
+        const payload = readCopyPayload(event)
+        if (payload === null && !hasCopyType(event, 'local') && !hasCopyType(event, 'ssh')) return false
+        if (payload?.kind === 'ssh' && payload.connectionId === id
+          && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return false
+        return true
+      }
 
       return h('div', {
-        className: 'bpnd-attached',
+        className: 'bpnd-attached bpnd-attached-ssh',
         onContextMenu: (event) => event.stopPropagation(),
         onMouseDown: (event) => event.stopPropagation(),
+        onDragOver: (event) => {
+          event.stopPropagation()
+          if (!canDropOnRoot(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          if (dropTarget !== rootTarget) setDropTarget(rootTarget)
+        },
+        onDragLeave: (event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+          if (dropTarget === rootTarget) setDropTarget(null)
+        },
+        onDrop: (event) => {
+          event.stopPropagation()
+          const payload = readCopyPayload(event)
+          if (payload === null || !canDropOnRoot(event)) return
+          event.preventDefault()
+          setDropTarget(null)
+          if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path: rootTarget })
+        },
       },
         h('div', { className: 'bpnd-att-sep', role: 'separator' }),
         h('div', {
-          className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : ''),
-          style: { paddingLeft: pxEm(10) },
+          className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : '')
+            + (dropTarget === rootTarget && rootTarget !== '' ? ' is-copy-target' : ''),
+          style: {
+            paddingLeft: pxEm(10),
+            ...(dropTarget === rootTarget && rootTarget !== '' ? { background: 'rgba(76, 141, 255, 0.16)' } : null),
+          },
           title: connection === null ? binding.connectionId : `${connection.user}@${connection.host}`,
           role: 'treeitem',
           'aria-expanded': connected ? isOpen : undefined,
-          onClick: connected ? () => toggle(id, binding.root || '') : undefined,
+          draggable: connected && rootTarget !== '',
+          onDragStart: connected && rootTarget !== ''
+            ? (event) => {
+              event.dataTransfer.effectAllowed = 'copy'
+              setCopyPayload(event, { kind: 'ssh', connectionId: id, path: rootTarget, itemKind: 'dir' })
+            }
+            : undefined,
+          onDragOver: connected && rootTarget !== ''
+            ? (event) => {
+              event.stopPropagation()
+              const payload = readCopyPayload(event)
+              if (payload === null && !hasCopyType(event, 'local')) return
+              if (payload?.kind === 'ssh' && payload.connectionId === id
+                && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'copy'
+              if (dropTarget !== rootTarget) setDropTarget(rootTarget)
+            }
+            : undefined,
+          onDragLeave: connected && rootTarget !== ''
+            ? () => { if (dropTarget === rootTarget) setDropTarget(null) }
+            : undefined,
+          onDrop: connected && rootTarget !== ''
+            ? (event) => {
+              event.stopPropagation()
+              const payload = readCopyPayload(event)
+              if (payload === null) return
+              if (payload.kind === 'ssh' && payload.connectionId === id
+                && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return
+              event.preventDefault()
+              setDropTarget(null)
+              if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path: rootTarget })
+            }
+            : undefined,
+          onClick: connected
+            ? () => { setActivePath(''); toggle(id, binding.root || '') }
+            : undefined,
         },
           connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
           iconFor(title, true),
@@ -3295,7 +3535,7 @@ window.__ModuleLoader__.load({
           }, '\u00d7'),
         ),
         note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
-        isOpen ? renderEntries(id, rootPath || binding.root || '', 1) : null,
+        isOpen ? renderEntries(id, rootTarget, 1) : null,
         error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
         detachOpen ? h('div', {
           className: 'bpnd-dialog-backdrop',
@@ -3323,7 +3563,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
+    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
       const [expanded, setExpanded] = useState(() => new Set(['']))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
@@ -3590,6 +3830,7 @@ window.__ModuleLoader__.load({
         if (!inSelection) onSelectionChange([path], path)
         event.dataTransfer.effectAllowed = 'copyMove'
         event.dataTransfer.setData('text/plain', dragItems.map((item) => referenceToken(item.path, item.kind === 'folder')).join(' '))
+        setCopyPayload(event, { kind: 'local', path, itemKind: isDir ? 'dir' : 'file' })
         onReferenceDrag?.(dragItems)
         setDragging({ items: dragItems, source: path })
       }
@@ -3612,7 +3853,13 @@ window.__ModuleLoader__.load({
         return true
       }
 
-      const overDir = (dir, copy) => {
+      const overDir = (dir, copy, event) => {
+        const payload = readCopyPayload(event)
+        if ((payload !== null && payload.kind === 'ssh') || hasCopyType(event, 'ssh')) {
+          if (dropDir !== dir) setDropDir(dir)
+          if (!dropCopy) setDropCopy(true)
+          return 'copy'
+        }
         if (!canDrop(dir, copy)) return false
         if (dropDir !== dir) setDropDir(dir)
         if (dropCopy !== copy) setDropCopy(copy)
@@ -3626,7 +3873,15 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const dropInto = (dir, copy) => {
+      const dropInto = (dir, copy, event) => {
+        const payload = readCopyPayload(event)
+        if (payload !== null && payload.kind === 'ssh') {
+          setDragging(null)
+          setDropDir(null)
+          setDropCopy(false)
+          if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'local', path: dir })
+          return
+        }
         if (dragging === null || !canDrop(dir, copy)) {
           dragEnd()
           return
@@ -3725,9 +3980,9 @@ window.__ModuleLoader__.load({
             onHover: typeof entry.size === 'number' ? undefined : loadSize,
             onDragStartRow: (event) => dragStart(event, childPath, entry.type === 'directory'),
             onDragEndRow: dragEnd,
-            onDragOverDir: (event) => overDir(childPath, event.ctrlKey),
+            onDragOverDir: (event) => overDir(childPath, event.ctrlKey, event),
             onDragLeaveDir: () => leaveDir(childPath),
-            onDropDir: (event) => dropInto(childPath, event.ctrlKey),
+            onDropDir: (event) => dropInto(childPath, event.ctrlKey, event),
             theme: iconTheme,
             dark,
             activeLevel,
@@ -3741,7 +3996,7 @@ window.__ModuleLoader__.load({
 
       const rootDragOver = (event) => {
         if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
-        const effect = overDir('', event.ctrlKey)
+        const effect = overDir('', event.ctrlKey, event)
         if (effect !== 'move' && effect !== 'copy') return
         event.preventDefault()
         event.dataTransfer.dropEffect = effect
@@ -3754,10 +4009,15 @@ window.__ModuleLoader__.load({
 
       const rootDrop = (event) => {
         if (event.target instanceof Element && event.target.closest('.bpnd-row') !== null) return
+        if (hasCopyType(event, 'ssh')) {
+          event.preventDefault()
+          dropInto('', true, event)
+          return
+        }
         const copy = event.ctrlKey === true
         if (!canDrop('', copy)) return
         event.preventDefault()
-        dropInto('', copy)
+        dropInto('', copy, event)
       }
 
       const startMarquee = (event) => {
@@ -4184,6 +4444,10 @@ window.__ModuleLoader__.load({
       const dark = useDarkTheme()
       const [sshAttach, setSshAttach] = useState(null)
       const [sshAttachSerial, setSshAttachSerial] = useState(0)
+      const [sshRefreshSerial, setSshRefreshSerial] = useState(0)
+      const [copyConfirm, setCopyConfirm] = useState(null)
+      const [copyProgress, setCopyProgress] = useState(null)
+      const copyStopRef = useRef(false)
       const [docs, setDocs] = useState([])
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
@@ -5140,6 +5404,94 @@ window.__ModuleLoader__.load({
         void processQueue('cut', paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })), dir, false)
       }
 
+      const copyErrorText = (code) => {
+        switch (code) {
+          case 'read-only': return t('readOnly')
+          case 'not-found': return t('notFound')
+          case 'not-connected': return t('sshIdle')
+          case 'too-many-items':
+          case 'too-large': return t('copyFailed')
+          default: return t('copyFailed')
+        }
+      }
+
+      const startCopyConfirmed = async () => {
+        const confirm = copyConfirm
+        if (confirm === null) return
+        setCopyConfirm(null)
+        copyStopRef.current = false
+        let done = 0
+        let skipped = 0
+        const errors = []
+        setCopyProgress({ phase: 'running', done, total: confirm.scan.items.length, current: '', errors, skipped })
+        for (const item of confirm.scan.items) {
+          if (copyStopRef.current) break
+          setCopyProgress((prev) => prev === null ? prev : { ...prev, current: item.rel === '' ? confirm.scan.name : item.rel })
+          const result = await runFileAction(remote, sessionId, {
+            action: 'copy-item',
+            source: confirm.source,
+            target: confirm.target,
+            rel: item.rel,
+            kind: item.kind,
+            replaceAll: confirm.replaceAll,
+          }, 120000)
+          if (!result?.ok) {
+            errors.push({ rel: item.rel === '' ? confirm.scan.name : item.rel, code: result?.code ?? 'copy-failed' })
+          } else {
+            let value
+            try {
+              value = JSON.parse(result.text)
+            } catch {
+              value = undefined
+            }
+            if (value?.status === 'skipped') skipped += 1
+            if (value?.status === 'error') errors.push({ rel: item.rel === '' ? confirm.scan.name : item.rel, code: value.code ?? 'copy-failed' })
+          }
+          done += 1
+          setCopyProgress((prev) => prev === null ? prev : { ...prev, done, errors: [...errors], skipped })
+        }
+        setCopyProgress({
+          phase: copyStopRef.current ? 'stopped' : 'done',
+          done,
+          total: confirm.scan.items.length,
+          errors,
+          skipped,
+        })
+        setRefreshSerial((value) => value + 1)
+        setSshRefreshSerial((value) => value + 1)
+      }
+
+      const startCrossCopy = async (payload, target) => {
+        if (payload === null || typeof payload !== 'object') return
+        const source = payload.kind === 'local'
+          ? { kind: 'local', path: payload.path }
+          : { kind: 'ssh', connectionId: payload.connectionId, path: payload.path }
+        setCopyProgress({ phase: 'scanning', done: 0, total: 0, errors: [], skipped: 0 })
+        const result = await runFileAction(remote, sessionId, {
+          action: 'copy-scan',
+          source,
+          target,
+        }, 120000)
+        if (!result?.ok) {
+          const code = result?.code === undefined ? '' : ` (${result.code})`
+          setCopyProgress({ phase: 'error', message: copyErrorText(result?.code) + code, errors: [], done: 0, total: 0, skipped: 0 })
+          return
+        }
+        let scan
+        try {
+          scan = JSON.parse(result.text)
+        } catch {
+          setCopyProgress({ phase: 'error', message: t('copyFailed'), errors: [], done: 0, total: 0, skipped: 0 })
+          return
+        }
+        if (!Array.isArray(scan.items) || scan.items.length === 0) {
+          setCopyProgress({ phase: 'done', message: t('copyNoItems'), done: 0, total: 0, errors: [], skipped: 0 })
+          return
+        }
+        setCopyProgress(null)
+        setCopyConfirm({ source, target, scan, replaceAll: false })
+      }
+
       const pasteInto = (dir) => {
         const clip = clipboard
         if (clip === null || clip.items.length === 0) return
@@ -5485,7 +5837,20 @@ window.__ModuleLoader__.load({
         },
       },
         h('style', null, CSS),
-        h('div', { className: 'bpnd-head' },
+        h('div', {
+          className: 'bpnd-head',
+          onDragOver: (event) => {
+            if (!hasCopyType(event, 'local') && !hasCopyType(event, 'ssh')) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+          },
+          onDrop: (event) => {
+            const payload = readCopyPayload(event)
+            if (payload === null) return
+            event.preventDefault()
+            void startCrossCopy(payload, { kind: 'local', path: '' })
+          },
+        },
           h('span', {
             className: 'bpnd-title',
             title: workspacePath === '' ? t('title') : workspacePath,
@@ -5569,6 +5934,7 @@ window.__ModuleLoader__.load({
               onMove: moveEntry,
               onCopy: copyTo,
               onReferenceDrag: startReferenceDrag,
+              onCrossDrop: startCrossCopy,
               iconTheme,
               onIconTheme: (id) => settingsSet('iconTheme', id),
               treeZoom,
@@ -5576,7 +5942,12 @@ window.__ModuleLoader__.load({
               dark,
               footer: h(React.Fragment, null,
           h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
-          h(SshFolders, { sessionId, remote, t, dark, iconTheme, sshAttachSerial, onOpen: open }),
+          h(SshFolders, {
+            sessionId, remote, t, dark, iconTheme, sshAttachSerial,
+            refreshSerial: sshRefreshSerial,
+            onOpen: open,
+            onCrossDrop: startCrossCopy,
+          }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
             }),
@@ -5608,6 +5979,124 @@ window.__ModuleLoader__.load({
         dropHint ? h('div', {
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
+        copyConfirm === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) setCopyConfirm(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('copyTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, `${t('copySource')}: ${copyConfirm.scan.name}`),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${t('copyTarget')}: ${copyConfirm.target.kind === 'local' && copyConfirm.target.path === ''
+                ? workspacePath
+                : copyConfirm.target.path}`),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${copyConfirm.scan.dirs} ${t('copyDirs')} · ${copyConfirm.scan.files} ${t('copyFiles')} · ${formatBytes(copyConfirm.scan.bytes)}`),
+            copyConfirm.scan.merges?.length > 0
+              ? h('div', { className: 'bpnd-dialog-sub' },
+                `${t('copyMerge')}: ${copyConfirm.scan.merges.length}`)
+              : null,
+            copyConfirm.scan.symlinks > 0
+              ? h('div', { className: 'bpnd-dialog-sub' },
+                `${t('copySymlinks')}: ${copyConfirm.scan.symlinks}`)
+              : null,
+            copyConfirm.scan.conflicts.length === 0 ? null : h('div', { className: 'bpnd-dialog-warning' },
+              `${t('copyConflicts')}: ${copyConfirm.scan.conflicts.length}`),
+            copyConfirm.scan.conflicts.length === 0 ? null : h('div', {
+              style: { maxHeight: '160px', overflow: 'auto', margin: '6px 0', fontSize: '0.95em' },
+            },
+              copyConfirm.scan.conflicts.slice(0, 30).map((conflict) => h('div', {
+                key: conflict.rel,
+              }, `${conflict.rel === '' ? copyConfirm.scan.name : conflict.rel}`
+                + (conflict.kind === 'type' ? ` · ${t('copyTypeConflict')}` : ''))),
+              copyConfirm.scan.conflicts.length > 30
+                ? h('div', null, `… +${copyConfirm.scan.conflicts.length - 30}`)
+                : null,
+            ),
+            copyConfirm.scan.conflicts.length === 0 ? null : h('label', {
+              style: { display: 'flex', gap: '6px', alignItems: 'center', margin: '8px 0' },
+            },
+              h('input', {
+                type: 'checkbox',
+                checked: copyConfirm.replaceAll,
+                onChange: (event) => {
+                  const checked = event.target.checked
+                  setCopyConfirm((prev) => prev === null ? prev : { ...prev, replaceAll: checked })
+                },
+              }),
+              t('copyReplaceAll'),
+            ),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setCopyConfirm(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                onClick: () => { void startCopyConfirmed() },
+              }, t('copyStart')),
+            ),
+          ),
+        ),
+        copyProgress === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' },
+              copyProgress.phase === 'done' ? t('copyDone')
+                : copyProgress.phase === 'stopped' ? t('copyStopped')
+                  : copyProgress.phase === 'error' ? t('copyFailed')
+                    : t('copyProgress')),
+            copyProgress.phase === 'scanning'
+              ? h('div', { className: 'bpnd-dialog-sub' }, t('loading'))
+              : null,
+            copyProgress.phase === 'running'
+              ? h('div', { className: 'bpnd-dialog-sub' },
+                `${copyProgress.done} / ${copyProgress.total}`
+                + (copyProgress.current === '' ? '' : ` · ${copyProgress.current}`))
+              : null,
+            copyProgress.phase === 'running' && copyProgress.total > 0
+              ? h('div', {
+                style: { height: '6px', borderRadius: '3px', background: 'rgba(128,128,128,0.25)', margin: '8px 0' },
+              },
+                h('div', {
+                  style: {
+                    height: '6px',
+                    borderRadius: '3px',
+                    background: 'var(--bpnd-accent, #4c8dff)',
+                    width: `${Math.round((copyProgress.done / copyProgress.total) * 100)}%`,
+                  },
+                }))
+              : null,
+            copyProgress.message === undefined ? null : h('div', { className: 'bpnd-dialog-sub' }, copyProgress.message),
+            copyProgress.skipped > 0 ? h('div', { className: 'bpnd-dialog-sub' },
+              `${t('copySkipped')}: ${copyProgress.skipped}`) : null,
+            copyProgress.errors.length === 0 ? null : h('div', {
+              style: { maxHeight: '140px', overflow: 'auto', margin: '8px 0', fontSize: '0.95em' },
+            },
+              h('div', { className: 'bpnd-dialog-warning' }, `${t('copyErrors')}: ${copyProgress.errors.length}`),
+              copyProgress.errors.slice(0, 20).map((error, index) => h('div', {
+                key: `${error.rel}:${index}`,
+              }, `${error.rel} · ${copyErrorText(error.code)}`))),
+            h('div', { className: 'bpnd-dialog-actions' },
+              copyProgress.phase === 'running'
+                ? h('button', {
+                  type: 'button',
+                  className: 'bpnd-dialog-btn is-danger',
+                  onClick: () => { copyStopRef.current = true },
+                }, t('copyStop'))
+                : h('button', {
+                  type: 'button',
+                  className: 'bpnd-dialog-btn',
+                  onClick: () => setCopyProgress(null),
+                }, t('close')),
+            ),
+          ),
+        ),
         sshAttach === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -9802,8 +10291,10 @@ window.__ModuleLoader__.load({
       .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
       .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
-      .bpnd-rows { overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
+      .bpnd-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
+      .bpnd-rows > * { flex: 0 0 auto; }
       .bpnd-attached { display: block; padding-bottom: .4em; }
+      .bpnd-attached-ssh { flex: 1 0 auto; }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
       .bpnd-att-form { padding: .1em .9em .45em; }
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
@@ -9811,7 +10302,7 @@ window.__ModuleLoader__.load({
       .bpnd-att-error { padding: .1em .9em .45em; color: #e5534b; font-size: .85em; }
       .bpnd-att-hint { padding: .1em .9em .45em; font-size: .85em; opacity: .7; }
       .bpnd-att-note { padding: .1em .9em .5em; font-size: .85em; opacity: .55; }
-      .bpnd-att-row { display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .45em; cursor: default; user-select: none; }
+      .bpnd-att-row { position: relative; display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .45em; cursor: default; user-select: none; }
       .bpnd-att-row:hover { background: rgba(127,127,127,.12); }
       .bpnd-att-row.is-root { cursor: pointer; }
       .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: rgba(0,0,0,.42); }

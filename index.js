@@ -39,7 +39,9 @@ import {
   getConnection,
   sameWorkspace,
   unbindConnectionFromWorkspace,
+  withRemote,
 } from './src/ssh-host.js'
+import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './src/copy.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -983,6 +985,110 @@ async function resolveFile(ctx, invocation, path) {
  * @param request - parsed JSON write operation.
  * @returns the command result whose text is a JSON payload with the new hash.
  */
+/** Parse one copy endpoint: a local path or an SSH profile path. */
+function copyDescriptor(value) {
+  if (value === null || typeof value !== 'object') return undefined
+  if (value.kind === 'local') {
+    if (typeof value.path !== 'string' || value.path.includes('\u0000')) return undefined
+    return { kind: 'local', path: value.path }
+  }
+  if (value.kind === 'ssh') {
+    if (typeof value.connectionId !== 'string' || !SSH_BINDING_ID_RE.test(value.connectionId)) return undefined
+    if (typeof value.path !== 'string' || value.path === '' || value.path.includes('\u0000')) return undefined
+    if (!isAbsolute(value.path)) return undefined
+    return { kind: 'ssh', connectionId: value.connectionId, path: value.path }
+  }
+  return undefined
+}
+
+/** Resolve a local copy endpoint inside the workspace or an attached root. */
+function localCopyPath(workspace, value, needWritable) {
+  const split = splitBoundary(workspace, value)
+  if (split === undefined) return undefined
+  if (needWritable && split.boundary.writable !== true) return undefined
+  return {
+    path: split.rel === '' ? split.boundary.real : join(split.boundary.real, split.rel),
+    writable: split.boundary.writable === true,
+  }
+}
+
+/** Run one callback with a provider for a local folder or an SSH connection. */
+async function withCopyProvider(descriptor, workspace, callback) {
+  if (descriptor.kind === 'local') return callback(createLocalProvider())
+  return withRemote(descriptor.connectionId, (remote) => callback(createSftpProvider(remote)))
+}
+
+/** Describe a copy source and its conflicts with the destination. */
+async function copyScanAction(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const source = copyDescriptor(request?.source)
+  const target = copyDescriptor(request?.target)
+  if (source === undefined) return { kind: 'error', text: 'invalid-source' }
+  if (target === undefined) return { kind: 'error', text: 'invalid-target' }
+
+  const sourcePath = source.kind === 'local'
+    ? localCopyPath(workspace, source.path, false)?.path
+    : source.path
+  if (sourcePath === undefined) return { kind: 'error', text: 'invalid-source' }
+  let targetPath
+  if (target.kind === 'local') {
+    const resolved = localCopyPath(workspace, target.path, true)
+    if (resolved === undefined || resolved.writable !== true) return { kind: 'error', text: 'read-only' }
+    targetPath = resolved.path
+  } else {
+    targetPath = target.path
+  }
+
+  try {
+    const result = await withCopyProvider(source, workspace, (sourceProvider) =>
+      withCopyProvider(target, workspace, (targetProvider) =>
+        scanCopy(sourceProvider, sourcePath, targetProvider, targetPath)))
+    return { kind: 'success', text: JSON.stringify(result) }
+  } catch (error) {
+    return { kind: 'error', text: error?.code ?? 'copy-scan-failed' }
+  }
+}
+
+/** Copy one file or folder from a previously scanned source. */
+async function copyItemAction(ctx, invocation, request) {
+  const workspace = await workspaceOf(ctx, invocation)
+  if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
+  const source = copyDescriptor(request?.source)
+  const target = copyDescriptor(request?.target)
+  if (source === undefined) return { kind: 'error', text: 'invalid-source' }
+  if (target === undefined) return { kind: 'error', text: 'invalid-target' }
+
+  const rel = typeof request?.rel === 'string' ? request.rel : ''
+  if (rel.includes('\\') || rel.includes('\u0000')
+    || (rel !== '' && rel.split('/').some((part) => part === '' || part === '.' || part === '..'))) {
+    return { kind: 'error', text: 'invalid-path' }
+  }
+  if (request?.kind !== 'file' && request?.kind !== 'dir') return { kind: 'error', text: 'invalid-kind' }
+
+  const sourcePath = source.kind === 'local'
+    ? localCopyPath(workspace, source.path, false)?.path
+    : source.path
+  if (sourcePath === undefined) return { kind: 'error', text: 'invalid-source' }
+  let targetPath
+  if (target.kind === 'local') {
+    const resolved = localCopyPath(workspace, target.path, true)
+    if (resolved === undefined || resolved.writable !== true) return { kind: 'error', text: 'read-only' }
+    targetPath = resolved.path
+  } else {
+    targetPath = target.path
+  }
+
+  try {
+    const result = await withCopyProvider(source, workspace, (sourceProvider) =>
+      withCopyProvider(target, workspace, (targetProvider) =>
+        copyItem(sourceProvider, targetProvider, sourcePath, targetPath, rel, request.kind, request.replaceAll === true)))
+    return { kind: 'success', text: JSON.stringify(result) }
+  } catch (error) {
+    return { kind: 'error', text: error?.code ?? 'copy-failed' }
+  }
+}
+
 async function writeEntry(ctx, invocation, request) {
   const content = typeof request?.content === 'string' ? request.content : undefined
   if (content === undefined) return { kind: 'error', text: 'invalid-request' }
@@ -1292,6 +1398,8 @@ async function handleCommand(ctx, invocation) {
   } catch {
     return { kind: 'error', text: 'invalid-request' }
   }
+  if (request?.action === 'copy-scan') return copyScanAction(ctx, invocation, request)
+  if (request?.action === 'copy-item') return copyItemAction(ctx, invocation, request)
   if (request?.action === 'roots') return rootsInfo(ctx, invocation)
   if (request?.action === 'ssh-binding') return sshBinding(ctx, invocation, request)
   if (request?.action === 'pick') return pickDirectory(ctx, invocation)

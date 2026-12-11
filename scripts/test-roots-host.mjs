@@ -253,13 +253,14 @@ try {
     assert.deepEqual([moved.kind, moved.text], ['error', 'cross-root'])
     const pasted = await command({ action: 'paste', mode: 'copy', path: filePath, dir: otherPath })
     assert.deepEqual([pasted.kind, pasted.text], ['error', 'cross-root'])
-    await rm(other, { recursive: true, force: true })
+    await rm(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 } finally {
   await syncRoots(ctx, invocation, { roots: [] })
-  await rm(workspace, { recursive: true, force: true })
-  await rm(root, { recursive: true, force: true })
-  await rm(rootsFile, { force: true })
+  const remove = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+  await rm(workspace, remove)
+  await rm(root, remove)
+  await rm(rootsFile, remove)
 }
 
 console.log(`\nall checks passed (${checks})`)
