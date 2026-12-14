@@ -140,6 +140,17 @@ try {
   assert.equal(remoteHash.sha256, hash('PDF-BYTES'))
   assert.equal((await agent.hashRemoteFile(target, '/home/pasha/none.pdf')).code, 'not-found')
 
+  // Line search: literal, case-sensitive, regular expression, cap and bad regex.
+  const sample = 'Alpha\nbeta Alpha\r\ngamma'
+  assert.equal(agent.searchText(sample, 'alpha').length, 2)
+  assert.equal(agent.searchText(sample, 'Alpha', { caseSensitive: true }).length, 2)
+  assert.equal(agent.searchText(sample, '^beta', { regex: true }).length, 1)
+  assert.equal(agent.searchText(sample, '(', { regex: true }), null)
+  const capped = agent.searchText('a\na\na', 'a', { maxResults: 2 })
+  assert.equal(capped.length, 2)
+  assert.deepEqual(capped[0], { line: 1, text: 'a' })
+  assert.equal(agent.searchText(sample, 'ALPHA', { caseSensitive: true }).length, 0)
+
   // Only sessions attached to this workspace are visible to the tool.
   const first = await host.__internals.create({
     title: 'attached', host: 'example.test', port: 22, user: 'tester', auth: 'password',

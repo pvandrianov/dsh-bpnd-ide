@@ -9082,6 +9082,8 @@ window.__ModuleLoader__.load({
       const encodingRef = useRef(encoding)
       const eolRef = useRef(eol)
       const bytesRef = useRef(bytes)
+      /** Remote modification time the loaded buffer was read at, for change polling. */
+      const mtimeRef = useRef(undefined)
       const externalNoticeRef = useRef(externalNotice)
       const dirtyListener = useRef(onDirtyChange)
       pathRef.current = path
@@ -9508,12 +9510,21 @@ window.__ModuleLoader__.load({
           const decoded = decodeBytes(combined)
           if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
           const text = normalizeNewlines(decoded.text)
+          let mtime
+          try {
+            const info = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path })
+            if (info?.ok) {
+              const value = JSON.parse(info.text)
+              if (typeof value?.mtime === 'number') mtime = value.mtime
+            }
+          } catch { /* mtime is only a change hint */ }
           return {
             text,
             hash: textFingerprint(text),
             encoding: decoded.encoding,
             eol: detectEol(decoded.text),
             bytes: total ?? length,
+            mtime,
           }
         }
         if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed'), code: 'unavailable' }
@@ -9619,6 +9630,7 @@ window.__ModuleLoader__.load({
           setEncoding(data.encoding)
           setEol(data.eol)
           setBytes(data.bytes)
+          if (typeof data.mtime === 'number') mtimeRef.current = data.mtime
           loadedRef.current = true
           setStatus('ready')
         })()
@@ -10130,6 +10142,7 @@ window.__ModuleLoader__.load({
         setEncoding(data.encoding)
         setEol(data.eol)
         setBytes(data.bytes)
+        if (typeof data.mtime === 'number') mtimeRef.current = data.mtime
         setPreviewText(data.text)
         const view = viewRef.current
         if (view !== null && view.state.doc.toString() !== data.text) {
@@ -10178,6 +10191,7 @@ window.__ModuleLoader__.load({
           setEncoding(data.encoding)
           setEol(data.eol)
           setBytes(data.bytes)
+          if (typeof data.mtime === 'number') mtimeRef.current = data.mtime
           setPreviewText(data.text)
           setExternalNotice(null)
           return
@@ -10202,11 +10216,48 @@ window.__ModuleLoader__.load({
         setEncoding(data.encoding)
         setEol(data.eol)
         setBytes(data.bytes)
+        if (typeof data.mtime === 'number') mtimeRef.current = data.mtime
         setPreviewText(data.text)
         setExternalNotice(null)
       }, [readContent, status, t, markClean])
       const syncRef = useRef(syncFromDisk)
       syncRef.current = syncFromDisk
+
+      // SFTP has no change feed, so a remote document polls its stat and reuses
+      // the local sync path: a clean buffer picks the new text up in place, a
+      // dirty one gets the reload banner instead of losing its edits.
+      useEffect(() => {
+        if (status !== 'ready') return undefined
+        const ssh = parseSshPath(path)
+        if (ssh === null) return undefined
+        let cancelled = false
+        const tick = async () => {
+          if (document.visibilityState === 'hidden') return
+          const result = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path })
+          if (cancelled || !result?.ok) return
+          let value
+          try {
+            value = JSON.parse(result.text)
+          } catch {
+            return
+          }
+          if (typeof value?.mtime !== 'number' || value.mtime === mtimeRef.current) return
+          mtimeRef.current = value.mtime
+          await syncRef.current?.()
+        }
+        const timer = window.setInterval(() => { void tick() }, 5000)
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') void tick()
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        window.addEventListener('focus', onVisible)
+        return () => {
+          cancelled = true
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+          window.removeEventListener('focus', onVisible)
+        }
+      }, [status, path])
 
       // One watcher per open document: external edits show up without reopening
       // the tab, and a dirty buffer keeps its content with a reload banner.
@@ -10607,6 +10658,21 @@ window.__ModuleLoader__.load({
               disabled: effectiveMode !== 'source',
               onClick: () => toggleFind(),
             }, h(SearchIcon, null)),
+            parseSshPath(path) !== null && (status === 'ready' || status === 'readonly')
+              ? h('button', {
+                type: 'button',
+                className: 'bpnd-tool-btn',
+                title: t('reloadFromDisk'),
+                'aria-label': t('reloadFromDisk'),
+                onClick: () => {
+                  if (dirtyRef.current) {
+                    setExternalNotice({ kind: 'changed', text: t('externalChanged') })
+                    return
+                  }
+                  void reload()
+                },
+              }, h(RefreshIcon))
+              : null,
           ),
           canPreview ? h('div', { className: 'bpnd-doc-toolbar-actions' },
             h('button', {

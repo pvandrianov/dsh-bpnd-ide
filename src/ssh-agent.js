@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { createLocalProvider, createSftpProvider } from './copy.js'
+import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './copy.js'
 import { CONNECTION_ID_RE, readBinding } from './ssh-binding.js'
 import { fsAction, getConnection, listConnections, sameWorkspace, withRemote } from './ssh-host.js'
 
@@ -24,6 +24,21 @@ const MAX_TRANSFER = 128 * 1024 * 1024
 
 /** Largest file `read` returns whole, in bytes. */
 const MAX_READ = 4 * 1024 * 1024
+
+/** Limits of one remote search. */
+const SEARCH_LIMIT = {
+  files: 400,
+  depth: 12,
+  fileBytes: 1024 * 1024,
+  bytes: 8 * 1024 * 1024,
+  results: 200,
+}
+
+/** Folder names a search never descends into. */
+const SEARCH_SKIP = new Set(['node_modules', '.git', '.cache'])
+
+/** Largest number of items one `copy` moves. */
+const COPY_LIMIT = 1000
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -130,6 +145,156 @@ export async function hashRemoteFile(provider, path) {
   return { ok: true, path, bytes: bytes.length, sha256: sha256(bytes) }
 }
 
+/**
+ * Match one needle in text, one result per line.
+ * @param text - text to scan.
+ * @param query - literal or regular expression, depending on `regex`.
+ * @param options - case sensitivity, regex mode and the result cap.
+ * @returns line matches, or null for an unusable regular expression.
+ */
+export function searchText(text, query, options = {}) {
+  const maxResults = Number.isInteger(options.maxResults) && options.maxResults > 0
+    ? options.maxResults
+    : SEARCH_LIMIT.results
+  const caseSensitive = options.caseSensitive === true
+  const lines = String(text).split('\n')
+  const matches = []
+  if (options.regex === true) {
+    let re
+    try {
+      re = new RegExp(query, caseSensitive ? 'u' : 'iu')
+    } catch {
+      return null
+    }
+    for (let index = 0; index < lines.length && matches.length < maxResults; index += 1) {
+      const line = lines[index].replace(/\r$/u, '')
+      if (re.test(line)) matches.push({ line: index + 1, text: line.slice(0, 300) })
+    }
+    return matches
+  }
+  const needle = caseSensitive ? query : query.toLowerCase()
+  for (let index = 0; index < lines.length && matches.length < maxResults; index += 1) {
+    const line = lines[index].replace(/\r$/u, '')
+    const hay = caseSensitive ? line : line.toLowerCase()
+    if (hay.includes(needle)) matches.push({ line: index + 1, text: line.slice(0, 300) })
+  }
+  return matches
+}
+
+/** Search text files under one remote folder, bounded by SEARCH_LIMIT. */
+async function searchRemote(id, args) {
+  const query = typeof args.query === 'string' ? args.query : ''
+  if (query === '') return fail('invalid-query', 'Укажите query')
+  const options = {
+    regex: args.regex === true,
+    caseSensitive: args.caseSensitive === true,
+    maxResults: Number.isInteger(args.maxResults) ? Math.min(500, Math.max(1, args.maxResults)) : SEARCH_LIMIT.results,
+  }
+  if (searchText('', query, options) === null) return fail('invalid-query', 'Некорректное регулярное выражение')
+  const start = typeof args.path === 'string' ? args.path : ''
+  return await withRemote(id, async (remote) => {
+    const provider = createSftpProvider(remote)
+    const root = resolveRemoteTarget(remote.home, start)
+    const queue = [{ path: root, depth: 0 }]
+    const matches = []
+    let scanned = 0
+    let bytes = 0
+    let truncated = false
+    while (queue.length > 0 && matches.length < options.maxResults) {
+      const dir = queue.shift()
+      let entries
+      try {
+        entries = await provider.list(dir.path)
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        if (entry.kind === 'symlink') continue
+        const path = provider.join(dir.path, entry.name)
+        if (entry.kind === 'dir') {
+          if (SEARCH_SKIP.has(entry.name) || dir.depth + 1 > SEARCH_LIMIT.depth) continue
+          queue.push({ path, depth: dir.depth + 1 })
+          continue
+        }
+        if (scanned >= SEARCH_LIMIT.files) {
+          truncated = true
+          break
+        }
+        const info = await provider.stat(path)
+        if (info === undefined || info.kind !== 'file' || info.size > SEARCH_LIMIT.fileBytes) continue
+        if (bytes + info.size > SEARCH_LIMIT.bytes) {
+          truncated = true
+          break
+        }
+        scanned += 1
+        bytes += info.size
+        let text
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(await provider.read(path))
+        } catch {
+          continue
+        }
+        if (text.includes('\u0000')) continue
+        const found = searchText(text, query, { ...options, maxResults: options.maxResults - matches.length })
+        if (found === null) return fail('invalid-query', 'Некорректное регулярное выражение')
+        for (const match of found) matches.push({ path, line: match.line, text: match.text })
+        if (matches.length >= options.maxResults) {
+          truncated = true
+          break
+        }
+      }
+    }
+    return { ok: true, path: root, matches, scanned, truncated }
+  })
+}
+
+/** Copy one remote file or folder into another folder of an attached session. */
+async function copyRemote(sourceId, targetId, args) {
+  const from = typeof args.from === 'string' ? args.from.trim() : ''
+  const to = typeof args.to === 'string' ? args.to.trim() : ''
+  if (from === '' || to === '') return fail('invalid-path', 'Укажите from и to')
+  return await withRemote(sourceId, async (sourceRemote) => {
+    const source = createSftpProvider(sourceRemote)
+    const fromPath = resolveRemoteTarget(sourceRemote.home, from)
+    return await withRemote(targetId, async (targetRemote) => {
+      const target = createSftpProvider(targetRemote)
+      const toDir = resolveRemoteTarget(targetRemote.home, to)
+      const info = await source.stat(fromPath)
+      if (info === undefined) return fail('not-found', 'Источник не найден: ' + fromPath)
+      if (info.kind === 'file') {
+        const result = await copyItem(source, target, fromPath, toDir, '', 'file', args.replace === true)
+        if (result.status === 'error') return fail(result.code ?? 'copy-failed', 'Не удалось скопировать файл')
+        return {
+          ok: true,
+          path: target.join(toDir, source.basename(fromPath)),
+          status: result.status,
+          bytes: result.bytes,
+        }
+      }
+      if (info.kind !== 'dir') return fail('not-file', 'Источник не файл и не папка: ' + fromPath)
+      const scan = await scanCopy(source, fromPath, target, toDir)
+      if (scan.files + scan.dirs > COPY_LIMIT) return fail('too-many-items', 'Больше ' + COPY_LIMIT + ' элементов')
+      let copied = 0
+      let skipped = 0
+      for (const item of scan.items) {
+        const result = await copyItem(source, target, fromPath, toDir, item.rel, item.kind, args.replace === true)
+        if (result.status === 'error') return fail(result.code ?? 'copy-failed', 'Не удалось скопировать элемент: ' + item.rel)
+        if (result.status === 'skipped') skipped += 1
+        else copied += 1
+      }
+      return {
+        ok: true,
+        path: scan.targetPath,
+        items: copied,
+        skipped,
+        files: scan.files,
+        dirs: scan.dirs,
+        bytes: scan.bytes,
+      }
+    })
+  })
+}
+
 function decodeText(bytes) {
   try {
     return { encoding: 'utf8', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
@@ -169,6 +334,16 @@ async function fsCall(id, payload) {
     return fail('failed', 'Некорректный ответ удалённой стороны')
   }
   return { ok: true, ...value }
+}
+
+/**
+ * Resolve one path for the SFTP actions: `~/x` and relative paths land in the
+ * session home, absolute paths stay as they are.
+ */
+async function absoluteRemotePath(id, value) {
+  const text = typeof value === 'string' ? value : ''
+  if (text === '' || !text.startsWith('~')) return text
+  return await withRemote(id, async (remote) => resolveRemoteTarget(remote.home, text))
 }
 
 async function readRemote(id, args) {
@@ -280,14 +455,39 @@ async function executeTool(ctx, args, exec) {
     return fail('not-connected', 'Сессия не подключена. Подключите её в блоке SSH-сессий BPND IDE и повторите.')
   }
 
+  let targetId = id
+  if (action === 'copy') {
+    const requested = typeof args.targetConnection === 'string' && args.targetConnection.trim() !== ''
+      ? args.targetConnection.trim()
+      : id
+    const target = attached.find((item) => item.id === requested)
+    if (target === undefined) return fail('not-attached', 'Целевая сессия не привязана к текущему проекту.')
+    if (target.state !== 'connected') return fail('not-connected', 'Целевая сессия не подключена.')
+    targetId = requested
+  }
+
   try {
-    if (action === 'stat') return await fsCall(id, { sub: 'stat', path: args.path })
-    if (action === 'list') return await fsCall(id, { sub: 'list', path: args.path })
+    if (action === 'stat') return await fsCall(id, { sub: 'stat', path: await absoluteRemotePath(id, args.path) })
+    if (action === 'list') return await fsCall(id, { sub: 'list', path: await absoluteRemotePath(id, args.path) })
+    if (action === 'mkdir') return await fsCall(id, { sub: 'mkdir', path: await absoluteRemotePath(id, args.path) })
+    if (action === 'rename' || action === 'move') {
+      return await fsCall(id, {
+        sub: 'rename',
+        from: await absoluteRemotePath(id, args.from),
+        to: await absoluteRemotePath(id, args.to),
+      })
+    }
+    if (action === 'delete') {
+      if (args.confirm !== true) return fail('confirm-required', 'Удаление требует confirm: true')
+      return await fsCall(id, { sub: 'delete', path: await absoluteRemotePath(id, args.path) })
+    }
+    if (action === 'search') return await searchRemote(id, args)
+    if (action === 'copy') return await copyRemote(id, targetId, args)
     if (action === 'write') {
       if (typeof args.text !== 'string') return fail('invalid-text', 'Укажите text')
       return await fsCall(id, {
         sub: 'write',
-        path: args.path,
+        path: await absoluteRemotePath(id, args.path),
         content: args.text,
         expectedHash: args.expectedHash,
         force: args.force === true,
@@ -311,7 +511,13 @@ const ACTION_KIND = {
   stat: 'read',
   read: 'read',
   hash: 'read',
+  search: 'search',
   write: 'edit',
+  mkdir: 'edit',
+  rename: 'move',
+  move: 'move',
+  delete: 'delete',
+  copy: 'move',
   upload: 'edit',
   download: 'edit',
 }
@@ -326,7 +532,9 @@ export function createSshTool(ctx) {
       'only attached sessions are visible, and only connected ones accept calls.',
       'Remote paths are absolute or start with `~/`.',
       '`upload` moves a local file to the server over SFTP, `download` brings one back,',
-      '`read` returns text, `hash` returns the remote SHA-256, `write` saves text.',
+      '`read` returns text, `hash` returns the remote SHA-256, `write` saves text,',
+      '`search` matches lines under a remote folder, `mkdir`, `rename`/`move`, `delete`',
+      'and remote-to-remote `copy` mirror the panel file actions; `delete` needs `confirm: true`.',
       'Local paths follow the local user permissions; a relative path resolves from the workspace.',
       'Passwords are never stored: connect a disconnected session in the BPND IDE panel first.',
     ].join(' '),
@@ -335,7 +543,10 @@ export function createSshTool(ctx) {
       properties: {
         action: {
           type: 'string',
-          enum: ['sessions', 'list', 'stat', 'read', 'hash', 'write', 'upload', 'download'],
+          enum: [
+            'sessions', 'list', 'stat', 'read', 'hash', 'search', 'write',
+            'mkdir', 'rename', 'move', 'delete', 'copy', 'upload', 'download',
+          ],
           description: 'Operation. `sessions` needs nothing else; every other action needs `connection`.',
         },
         connection: {
@@ -344,7 +555,39 @@ export function createSshTool(ctx) {
         },
         path: {
           type: 'string',
-          description: 'Remote path for `list`, `stat`, `read` and `hash`; absolute or starting with `~/`.',
+          description: 'Remote path for `list`, `stat`, `read`, `hash`, `mkdir`, `delete`; the folder to walk for `search`. Absolute or starting with `~/`.',
+        },
+        from: {
+          type: 'string',
+          description: 'Source path for `rename`, `move` and `copy`.',
+        },
+        to: {
+          type: 'string',
+          description: 'Destination path for `rename` and `move`; the destination folder for `copy`.',
+        },
+        targetConnection: {
+          type: 'string',
+          description: 'For `copy`: the destination connection id; defaults to `connection`.',
+        },
+        query: {
+          type: 'string',
+          description: 'For `search`: the text or regular expression to find.',
+        },
+        regex: {
+          type: 'boolean',
+          description: 'For `search`: treat `query` as a regular expression.',
+        },
+        caseSensitive: {
+          type: 'boolean',
+          description: 'For `search`: match case exactly.',
+        },
+        maxResults: {
+          type: 'number',
+          description: 'For `search`: stop after this many matching lines, up to 500.',
+        },
+        confirm: {
+          type: 'boolean',
+          description: 'For `delete`: pass true to confirm the destructive action.',
         },
         remotePath: {
           type: 'string',
