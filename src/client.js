@@ -3372,7 +3372,7 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root. The parent SshFolders owns the list of
      * workspace bindings; this component owns only one session tree.
      */
-    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs }) {
+    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, sshClipboard, onSshClipboard, onSshPaste }) {
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
@@ -3419,6 +3419,84 @@ window.__ModuleLoader__.load({
           path,
           isDir: rows.get(path) === true || (paths.length === 1 && fallbackIsDir === true),
         })))
+      }
+
+      /** The selected rows as clipboard items, or the one row in fallback. */
+      const clipboardItems = (fallbackPath, fallbackIsDir) => {
+        const rows = new Map(visibleRows().map((row) => [row.path, row.isDir]))
+        const paths = selected.has(fallbackPath)
+          ? outermostPaths([...selected])
+          : [fallbackPath]
+        return paths.map((path) => ({
+          path,
+          itemKind: rows.get(path) === true || (paths.length === 1 && fallbackIsDir === true) ? 'dir' : 'file',
+        }))
+      }
+
+      const copyRows = (mode, fallbackPath, fallbackIsDir) => {
+        if (typeof onSshClipboard !== 'function') return
+        onSshClipboard(mode, id, clipboardItems(fallbackPath, fallbackIsDir))
+      }
+
+      /** Where Ctrl+V drops: the selected folder, else the parent of the selection. */
+      const pasteDest = () => {
+        const rows = visibleRows()
+        if (selected.size === 1) {
+          const only = [...selected][0]
+          if (rows.some((row) => row.path === only && row.isDir)) return only
+        }
+        const first = selected.size > 0 ? [...selected][0] : activePath
+        return first === '' ? rootTarget : parentDirOf(first)
+      }
+
+      const pasteRows = (destDir) => {
+        if (sshClipboard === null || typeof onSshPaste !== 'function') return
+        onSshPaste(id, destDir)
+      }
+
+      /** Same-session drops move; a cross-area drop or Ctrl always copies. */
+      const transferRows = (payload, destDir, copy) => {
+        if (payload === null) return
+        const items = Array.isArray(payload.items) && payload.items.length > 0
+          ? payload.items
+          : [{ path: payload.path, itemKind: payload.itemKind }]
+        if (payload.kind !== 'ssh' || payload.connectionId !== id || copy === true) {
+          if (typeof onCrossDrop === 'function') {
+            onCrossDrop({ ...payload, items }, { kind: 'ssh', connectionId: id, path: destDir })
+          }
+          return
+        }
+        void moveWithin(items, destDir)
+      }
+
+      /** Move rows inside this session with one rename per item. */
+      const moveWithin = async (items, destDir) => {
+        setError('')
+        for (const item of items) {
+          if (parentDirOf(item.path) === destDir) continue
+          if (destDir === item.path || destDir.startsWith(`${item.path}/`)) {
+            setError(t('moveInvalid'))
+            return
+          }
+          const dest = joinFsPath(destDir, item.path.split('/').at(-1) ?? '')
+          const result = await sshBridge('fs', { id, sub: 'rename', from: item.path, to: dest })
+          if (!result?.ok) {
+            const code = result?.code
+            setError(`${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
+            return
+          }
+          if (typeof renameDocs === 'function') renameDocs(sshPathOf(id, item.path), sshPathOf(id, dest))
+          setSelected((prev) => {
+            if (!prev.has(item.path)) return prev
+            const next = new Set(prev)
+            next.delete(item.path)
+            next.add(dest)
+            return next
+          })
+        }
+        const dirs = new Set([destDir])
+        for (const item of items) dirs.add(parentDirOf(item.path))
+        for (const dir of dirs) reloadDir(dir)
       }
 
       useEffect(() => {
@@ -3695,6 +3773,19 @@ window.__ModuleLoader__.load({
                   setSelectAnchor('')
                   return
                 }
+                if (event.ctrlKey || event.metaKey) {
+                  const key = event.key.toLowerCase()
+                  if (key === 'c' || key === 'x') {
+                    event.preventDefault()
+                    copyRows(key === 'x' ? 'cut' : 'copy', path, isDir)
+                    return
+                  }
+                  if (key === 'v') {
+                    event.preventDefault()
+                    pasteRows(pasteDest())
+                    return
+                  }
+                }
                 if (event.key !== 'Delete') return
                 event.preventDefault()
                 event.stopPropagation()
@@ -3735,10 +3826,11 @@ window.__ModuleLoader__.load({
                   event.stopPropagation()
                   const payload = readCopyPayload(event)
                   if (payload === null && !hasCopyType(event, 'local')) return
-                  if (payload?.kind === 'ssh' && payload.connectionId === id
-                    && (path === payload.path || path.startsWith(`${payload.path}/`))) return
+                  const items = payload === null ? [] : (Array.isArray(payload.items) ? payload.items : [{ path: payload.path }])
+                  if (items.some((item) => path === item.path || path.startsWith(`${item.path}/`))) return
                   event.preventDefault()
-                  event.dataTransfer.dropEffect = 'copy'
+                  event.dataTransfer.dropEffect = payload?.kind === 'ssh' && payload.connectionId === id
+                    && !event.ctrlKey && !event.metaKey ? 'move' : 'copy'
                   if (dropTarget !== path) setDropTarget(path)
                 }
                 : undefined,
@@ -3751,11 +3843,11 @@ window.__ModuleLoader__.load({
                   event.stopPropagation()
                   const payload = readCopyPayload(event)
                   if (payload === null) return
-                  if (payload.kind === 'ssh' && payload.connectionId === id
-                    && (path === payload.path || path.startsWith(`${payload.path}/`))) return
+                  const items = Array.isArray(payload.items) ? payload.items : [{ path: payload.path }]
+                  if (items.some((item) => path === item.path || path.startsWith(`${item.path}/`))) return
                   event.preventDefault()
                   setDropTarget(null)
-                  if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path })
+                  transferRows(payload, path, event.ctrlKey || event.metaKey)
                 }
                 : undefined,
               onContextMenu: (event) => openMenu(event, { path, isDir, isRoot: false }),
@@ -3845,8 +3937,8 @@ window.__ModuleLoader__.load({
         if (!connected || rootTarget === '') return false
         const payload = readCopyPayload(event)
         if (payload === null && !hasCopyType(event, 'local') && !hasCopyType(event, 'ssh')) return false
-        if (payload?.kind === 'ssh' && payload.connectionId === id
-          && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return false
+        const items = payload === null ? [] : (Array.isArray(payload.items) ? payload.items : [{ path: payload.path }])
+        if (items.some((item) => rootTarget === item.path || rootTarget.startsWith(`${item.path}/`))) return false
         return true
       }
 
@@ -3863,7 +3955,9 @@ window.__ModuleLoader__.load({
           event.stopPropagation()
           if (!canDropOnRoot(event)) return
           event.preventDefault()
-          event.dataTransfer.dropEffect = 'copy'
+          const payload = readCopyPayload(event)
+          event.dataTransfer.dropEffect = payload?.kind === 'ssh' && payload.connectionId === id
+            && !event.ctrlKey && !event.metaKey ? 'move' : 'copy'
           if (dropTarget !== rootTarget) setDropTarget(rootTarget)
         },
         onDragLeave: (event) => {
@@ -3876,7 +3970,7 @@ window.__ModuleLoader__.load({
           if (payload === null || !canDropOnRoot(event)) return
           event.preventDefault()
           setDropTarget(null)
-          if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path: rootTarget })
+          transferRows(payload, rootTarget, event.ctrlKey || event.metaKey)
         },
       },
         h('div', { className: 'bpnd-att-sep', role: 'separator' }),
@@ -3961,10 +4055,11 @@ window.__ModuleLoader__.load({
               event.stopPropagation()
               const payload = readCopyPayload(event)
               if (payload === null && !hasCopyType(event, 'local')) return
-              if (payload?.kind === 'ssh' && payload.connectionId === id
-                && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return
+              const items = payload === null ? [] : (Array.isArray(payload.items) ? payload.items : [{ path: payload.path }])
+              if (items.some((item) => rootTarget === item.path || rootTarget.startsWith(`${item.path}/`))) return
               event.preventDefault()
-              event.dataTransfer.dropEffect = 'copy'
+              event.dataTransfer.dropEffect = payload?.kind === 'ssh' && payload.connectionId === id
+                && !event.ctrlKey && !event.metaKey ? 'move' : 'copy'
               if (dropTarget !== rootTarget) setDropTarget(rootTarget)
             }
             : undefined,
@@ -3976,11 +4071,11 @@ window.__ModuleLoader__.load({
               event.stopPropagation()
               const payload = readCopyPayload(event)
               if (payload === null) return
-              if (payload.kind === 'ssh' && payload.connectionId === id
-                && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return
+              const items = Array.isArray(payload.items) ? payload.items : [{ path: payload.path }]
+              if (items.some((item) => rootTarget === item.path || rootTarget.startsWith(`${item.path}/`))) return
               event.preventDefault()
               setDropTarget(null)
-              if (typeof onCrossDrop === 'function') onCrossDrop(payload, { kind: 'ssh', connectionId: id, path: rootTarget })
+              transferRows(payload, rootTarget, event.ctrlKey || event.metaKey)
             }
             : undefined,
           onContextMenu: connected
@@ -4090,6 +4185,29 @@ window.__ModuleLoader__.load({
               }, t('sshDetach')),
             ) : null,
             menu.isDir && !menu.isRoot ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
+            (menu.isDir || menu.isRoot) && sshClipboard !== null && sshClipboard !== undefined
+              ? h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  pasteRows(menu.isRoot ? rootTarget : menu.path)
+                },
+              }, t('paste'))
+              : null,
+            !menu.isRoot ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                copyRows('copy', menu.path, menu.isDir)
+              },
+            }, t('copy')) : null,
+            !menu.isRoot ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                copyRows('cut', menu.path, menu.isDir)
+              },
+            }, t('cut')) : null,
             !menu.isRoot ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -4211,7 +4329,7 @@ window.__ModuleLoader__.load({
      * All SSH roots attached to this workspace. The binding file holds a list;
      * each session renders its own header, root and tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, sshClipboard, onSshClipboard, onSshPaste }) {
       const [bindings, setBindings] = useState([])
       const [connections, setConnections] = useState([])
       const alive = useRef(true)
@@ -4265,6 +4383,10 @@ window.__ModuleLoader__.load({
           onReferenceDrag,
           openDocsUnder,
           forgetDocs,
+          renameDocs,
+          sshClipboard,
+          onSshClipboard,
+          onSshPaste,
           onDetach: async (connectionId) => {
             const result = await runFileAction(remote, sessionId, {
               action: 'ssh-binding',
@@ -5423,6 +5545,8 @@ window.__ModuleLoader__.load({
       const [selectionKind, setSelectionKind] = useState(null)
       const [copyNotice, setCopyNotice] = useState(null)
       const [clipboard, setClipboard] = useState(null)
+      /** SSH clipboard: one session's paths, kept for paste in any session. */
+      const [sshClipboard, setSshClipboard] = useState(null)
       const [pasteBusy, setPasteBusy] = useState(null)
       const [pasteDialog, setPasteDialog] = useState(null)
       const [closeDialog, setCloseDialog] = useState(null)
@@ -6414,6 +6538,19 @@ window.__ModuleLoader__.load({
           }
           if (copyStopRef.current) break
         }
+        // A cut moves the sources only when every item arrived: on a conflict
+        // or a stop the sources stay untouched, so nothing is lost.
+        if (confirm.cut !== null && confirm.cut !== undefined
+          && !copyStopRef.current && errors.length === 0 && skipped === 0) {
+          for (const item of confirm.cut.items) {
+            const result = await sshBridge('fs', { id: confirm.cut.connectionId, sub: 'delete', path: item.path })
+            if (!result?.ok) {
+              errors.push({ rel: item.path, code: result?.code ?? 'move-failed' })
+            } else if (typeof forgetDocs === 'function') {
+              forgetDocs(sshPathOf(confirm.cut.connectionId, item.path))
+            }
+          }
+        }
         setCopyProgress({
           phase: copyStopRef.current ? 'stopped' : 'done',
           done,
@@ -6488,7 +6625,45 @@ window.__ModuleLoader__.load({
           return
         }
         setCopyProgress(null)
-        setCopyConfirm({ target, groups, replaceAll: false })
+        setCopyConfirm({
+          target,
+          groups,
+          replaceAll: false,
+          cut: payload.kind === 'ssh' && payload.mode === 'cut'
+            ? { connectionId: payload.connectionId, items: chosen }
+            : null,
+        })
+      }
+
+      /** Copy or cut the selected SSH rows into the shared SSH clipboard. */
+      const keepSshRows = (mode, connectionId, items) => {
+        if (!Array.isArray(items) || items.length === 0) return
+        setSshClipboard({ mode, connectionId, items })
+      }
+
+      /** Paste the SSH clipboard into a folder of one session. */
+      const pasteSshClipboard = (targetConnectionId, destDir) => {
+        const clip = sshClipboard
+        if (clip === null || clip.items.length === 0) return
+        for (const item of clip.items) {
+          if (destDir === item.path || destDir.startsWith(`${item.path}/`)) {
+            setCopyNotice({ text: t('moveInvalid'), error: true })
+            return
+          }
+        }
+        if (clip.mode === 'cut' && clip.connectionId === targetConnectionId
+          && clip.items.every((item) => parentOf(item.path) === destDir)) {
+          setCopyNotice({ text: t('sameLocation'), error: false })
+          return
+        }
+        void startCrossCopy({
+          kind: 'ssh',
+          connectionId: clip.connectionId,
+          path: clip.items[0].path,
+          itemKind: clip.items[0].itemKind,
+          items: clip.items,
+          mode: clip.mode,
+        }, { kind: 'ssh', connectionId: targetConnectionId, path: destDir })
       }
 
       const pasteInto = (dir) => {
@@ -6961,6 +7136,10 @@ window.__ModuleLoader__.load({
             onReferenceDrag: startReferenceDrag,
             openDocsUnder,
             forgetDocs,
+            renameDocs,
+            sshClipboard,
+            onSshClipboard: keepSshRows,
+            onSshPaste: pasteSshClipboard,
           }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
