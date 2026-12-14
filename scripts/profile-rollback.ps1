@@ -151,7 +151,9 @@ if (Test-Path -LiteralPath $manifestPath) {
 # Safety copy of the current state before overwriting. Validation may fail if
 # the live profile is already broken, so validation is skipped here.
 try {
-  & (Join-Path $PSScriptRoot 'profile-backup.ps1') -Tag 'pre-rollback' -SkipValidation
+  # Keep every backup here: pruning must never delete the explicitly chosen
+  # source backup while it is being restored.
+  & (Join-Path $PSScriptRoot 'profile-backup.ps1') -Tag 'pre-rollback' -SkipValidation -Keep 0
   Write-Host "Current state backed up before rollback."
 } catch {
   Write-Warning "Safety backup failed: $($_.Exception.Message)"
@@ -167,6 +169,12 @@ if (-not $PluginOnly) {
   $srcLocal = Join-Path $profileBackup 'local'
   if (Test-Path -LiteralPath $srcLocal) {
     Copy-DirectoryContents $srcLocal (Join-Path $profileDir 'local')
+  }
+  # Non-secret panel data (attached roots and restored UI state), when the
+  # backup has it. SSH keys stay outside the profile and are never restored.
+  $srcData = Join-Path $profileBackup 'bpnd-ide'
+  if (Test-Path -LiteralPath $srcData) {
+    Copy-DirectoryContents $srcData (Join-Path $profileDir 'bpnd-ide')
   }
 
   $pkgPath = Join-Path $profileDir 'package.json'

@@ -23,7 +23,8 @@
 
 .PARAMETER Keep
   How many dev-* backups to keep. Older dev-* backups are removed; backups
-  created by other tools are never touched.
+  created by other tools are never touched. 0 keeps every backup (used by the
+  rollback's safety copy so an explicitly chosen older backup is never pruned).
 
 .PARAMETER SkipValidation
   Do not parse the copied package.json files. Used by the rollback script when
@@ -66,6 +67,10 @@ $copied = @()
 
 function Copy-Optional([string]$Source, [string]$Target) {
   if (Test-Path -LiteralPath $Source) {
+    $parent = Split-Path -Parent $Target
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+      New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
     Copy-Item -LiteralPath $Source -Destination $Target -Recurse -Force
     return $true
   }
@@ -82,6 +87,19 @@ foreach ($name in @('package.json', 'pnpm-lock.yaml', 'cordis.patch.yml', 'cordi
 # them a restored package.json can point at a missing directory.
 if (Copy-Optional (Join-Path $profileDir 'local') (Join-Path $dest 'profile\local')) {
   $copied += 'profile\local'
+}
+
+# Non-secret panel data owned by the profile: attached local roots and the
+# restored UI state. SSH keys and connection profiles live outside the profile
+# (~/.dsh/bpnd-ide/ssh) and are deliberately not copied here.
+$profileData = Join-Path $profileDir 'bpnd-ide'
+if (Test-Path -LiteralPath $profileData) {
+  $dataTarget = Join-Path $dest 'profile\bpnd-ide'
+  foreach ($name in @('roots.json', 'ui-state.json')) {
+    if (Copy-Optional (Join-Path $profileData $name) (Join-Path $dataTarget $name)) {
+      $copied += "profile\bpnd-ide\$name"
+    }
+  }
 }
 
 foreach ($name in @('package.json', 'client.js', 'index.js', 'cordis.patch.yml')) {
@@ -168,7 +186,7 @@ $json = $manifest | ConvertTo-Json -Depth 5
 $devBackups = @(Get-ChildItem -LiteralPath $backupRoot -Directory -ErrorAction SilentlyContinue |
   Where-Object { $_.Name -like 'dev-*' } |
   Sort-Object Name -Descending)
-if ($devBackups.Count -gt $Keep) {
+if ($Keep -gt 0 -and $devBackups.Count -gt $Keep) {
   $devBackups | Select-Object -Skip $Keep | ForEach-Object {
     Remove-Item -LiteralPath $_.FullName -Recurse -Force
   }

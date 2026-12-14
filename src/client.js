@@ -493,6 +493,19 @@ window.__ModuleLoader__.load({
         sshHidePassword: 'Hide password',
         sshReconnecting: 'Reconnecting…',
         sshAuthRequired: 'Password required again',
+        agentLogTitle: 'Agent commands',
+        agentLogEmpty: 'No commands yet',
+        agentLogRunning: 'running…',
+        agentLogHide: 'Hide',
+        agentLogTruncated: '…output truncated',
+        sudoTitle: 'Sudo password',
+        sudoHint: 'Used once for this command. Not saved and never shown in the chat.',
+        sudoSubmit: 'Run',
+        sudoSubmitting: 'Running…',
+        sudoEmpty: 'Enter the password',
+        sudoWrongPassword: 'Wrong password',
+        sudoFailed: 'Could not run the command',
+        sudoWaiting: 'waiting for the sudo password…',
         sshHostKeyNeeded: 'Server confirmation needed',
         sshError: 'Error',
         sshIdle: 'Not connected',
@@ -789,6 +802,19 @@ window.__ModuleLoader__.load({
         sshHidePassword: 'Скрыть пароль',
         sshReconnecting: 'Переподключение…',
         sshAuthRequired: 'Нужно ввести пароль снова',
+        agentLogTitle: 'Команды агента',
+        agentLogEmpty: 'Команд пока нет',
+        agentLogRunning: 'выполняется…',
+        agentLogHide: 'Скрыть',
+        agentLogTruncated: '…вывод обрезан',
+        sudoTitle: 'Пароль sudo',
+        sudoHint: 'Используется один раз для этой команды. Не сохраняется и не попадает в чат.',
+        sudoSubmit: 'Выполнить',
+        sudoSubmitting: 'Выполняется…',
+        sudoEmpty: 'Введите пароль',
+        sudoWrongPassword: 'Неверный пароль',
+        sudoFailed: 'Не удалось выполнить команду',
+        sudoWaiting: 'ожидает пароль sudo…',
         sshHostKeyNeeded: 'Нужно подтверждение',
         sshError: 'Ошибка',
         sshIdle: 'Не подключено',
@@ -5627,6 +5653,17 @@ window.__ModuleLoader__.load({
         const fit = new FitAddon()
         terminal.loadAddon(fit)
         terminal.open(host)
+        // xterm 6 can leave its helper textarea dirty after a native paste,
+        // duplicating every following keystroke. Route paste events through
+        // the terminal API so the textarea is reset properly.
+        const onPaste = (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          const clipboard = event.clipboardData
+          const text = clipboard && typeof clipboard.getData === 'function' ? clipboard.getData('text') : ''
+          if (typeof text === 'string' && text !== '') terminal.paste(text)
+        }
+        host.addEventListener('paste', onPaste, true)
         termRef.current = terminal
         fitRef.current = fit
         let disposed = false
@@ -5742,6 +5779,7 @@ window.__ModuleLoader__.load({
           clearTimeout(retryTimer)
           cancelAnimationFrame(frame)
           observer?.disconnect()
+          host.removeEventListener('paste', onPaste, true)
           inputDisposable.dispose()
           resizeDisposable.dispose()
           if (terminalId !== undefined) void sshBridge('terminal-close', { terminalId })
@@ -5825,6 +5863,131 @@ window.__ModuleLoader__.load({
         }, 300)
         return () => clearTimeout(timer)
       }, [remote, terminals, activeTerminal, sessionId])
+      const [agentLogOpen, setAgentLogOpen] = useState(false)
+      const [agentLog, setAgentLog] = useState([])
+      const [agentLogTitles, setAgentLogTitles] = useState({})
+      const agentLogAutoOpened = useRef(false)
+
+      // Commands the agent runs on attached SSH sessions refresh while the
+      // panel is visible; the first entry opens the pane on its own.
+      useEffect(() => {
+        let cancelled = false
+        const load = async () => {
+          if (document.visibilityState === 'hidden') return
+          const [result, listed] = await Promise.all([
+            sshBridge('exec-log', {}),
+            sshBridge('list', {}),
+          ])
+          if (cancelled) return
+          if (listed?.ok && Array.isArray(listed.connections)) {
+            const titles = {}
+            for (const connection of listed.connections) {
+              if (connection !== null && typeof connection.id === 'string') {
+                titles[connection.id] = connection.title ?? connection.id
+              }
+            }
+            setAgentLogTitles(titles)
+          }
+          if (!result?.ok) return
+          let value
+          try { value = JSON.parse(result.text) } catch { return }
+          const entries = Array.isArray(value?.entries) ? value.entries : []
+          if (cancelled) return
+          for (const id of [...sudoDismissed.current]) {
+            const entry = entries.find((item) => item !== null && item.id === id)
+            if (entry === undefined || entry.awaitingPassword !== true) sudoDismissed.current.delete(id)
+          }
+          setAgentLog(entries)
+          if (entries.length > 0 && !agentLogAutoOpened.current) {
+            agentLogAutoOpened.current = true
+            setAgentLogOpen(true)
+          }
+        }
+        void load()
+        const timer = window.setInterval(() => { void load() }, 2000)
+        return () => {
+          cancelled = true
+          window.clearInterval(timer)
+        }
+      }, [])
+      const [sudoPrompt, setSudoPrompt] = useState(null)
+      const [sudoPassword, setSudoPassword] = useState('')
+      const [sudoError, setSudoError] = useState('')
+      const [sudoBusy, setSudoBusy] = useState(false)
+      const [sudoShow, setSudoShow] = useState(false)
+      const sudoDismissed = useRef(new Set())
+
+      // A command waiting for the sudo password opens one modal with the exact
+      // command; it closes when the request is no longer pending (done/timeout).
+      useEffect(() => {
+        const pending = agentLog.find((entry) => entry !== null && entry.awaitingPassword === true)
+        if (pending === undefined) {
+          if (sudoPrompt !== null) {
+            setSudoPrompt(null)
+            setSudoPassword('')
+            setSudoError('')
+            setSudoShow(false)
+            setSudoBusy(false)
+          }
+          return
+        }
+        if (sudoDismissed.current.has(pending.id)) return
+        if (sudoPrompt === null || sudoPrompt.id !== pending.id) {
+          setSudoPrompt({ id: pending.id, command: pending.command, connectionId: pending.connectionId })
+          setSudoPassword('')
+          setSudoError('')
+          setSudoShow(false)
+          setSudoBusy(false)
+        }
+      }, [agentLog, sudoPrompt])
+
+      const submitSudo = async () => {
+        if (sudoPrompt === null || sudoBusy) return
+        if (sudoPassword === '') {
+          setSudoError(t('sudoEmpty'))
+          return
+        }
+        const entryId = sudoPrompt.id
+        setSudoBusy(true)
+        setSudoError('')
+        let sent = false
+        try {
+          const result = await sshBridge('exec-sudo', { entryId, password: sudoPassword })
+          if (result?.ok === true) {
+            sent = true
+            setSudoPassword('')
+            return
+          }
+          if (result?.code === 'wrong-password') {
+            setSudoError(t('sudoWrongPassword'))
+            return
+          }
+          if (result?.code === 'not-found' || result?.code === 'cancelled') {
+            sudoDismissed.current.add(entryId)
+            setSudoPrompt(null)
+            setSudoShow(false)
+            return
+          }
+          setSudoError(result?.message ?? result?.code ?? t('sudoFailed'))
+        } finally {
+          if (!sent) {
+            setSudoPassword('')
+            setSudoBusy(false)
+          }
+        }
+      }
+
+      const cancelSudo = () => {
+        if (sudoPrompt === null) return
+        const entryId = sudoPrompt.id
+        sudoDismissed.current.add(entryId)
+        setSudoPrompt(null)
+        setSudoPassword('')
+        setSudoError('')
+        setSudoShow(false)
+        setSudoBusy(false)
+        void sshBridge('exec-sudo-cancel', { entryId })
+      }
       const restoredEditor = useRef(null)
       if (restoredEditor.current === null) {
         const rawEditor = restore !== undefined && restore !== null && restore.editor !== undefined
@@ -7410,6 +7573,14 @@ window.__ModuleLoader__.load({
             className: 'bpnd-title',
             title: workspacePath === '' ? t('title') : workspacePath,
           }, workspacePath === '' ? t('title') : workspacePath),
+          h('button', {
+            type: 'button',
+            className: 'bpnd-menu-btn' + (agentLogOpen ? ' is-open' : ''),
+            title: t('agentLogTitle'),
+            'aria-label': t('agentLogTitle'),
+            'aria-pressed': agentLogOpen,
+            onClick: () => setAgentLogOpen((value) => !value),
+          }, '>_'),
           // Plugin settings live here: the app zoom moved into this menu.
           h('div', { className: 'bpnd-menu-wrap', ref: menuRef, style: { marginLeft: 'auto' } },
             h('button', {
@@ -7582,6 +7753,43 @@ window.__ModuleLoader__.load({
                 )),
               ),
             ),
+            agentLogOpen ? h('section', { className: 'bpnd-agent-pane' },
+              h('div', { className: 'bpnd-agent-head' },
+                h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
+                h('span', { className: 'bpnd-agent-count' }, String(agentLog.length)),
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-agent-close',
+                  title: t('agentLogHide'),
+                  'aria-label': t('agentLogHide'),
+                  onClick: () => setAgentLogOpen(false),
+                }, '\u00d7'),
+              ),
+              h('div', { className: 'bpnd-agent-list' },
+                agentLog.length === 0
+                  ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
+                  : agentLog.map((entry) => h('div', {
+                    key: entry.id,
+                    className: 'bpnd-agent-entry'
+                      + (entry.running ? ' is-running' : '')
+                      + (!entry.running && entry.error !== undefined ? ' is-error' : ''),
+                  },
+                    h('div', { className: 'bpnd-agent-cmd' }, `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`),
+                    h('div', { className: 'bpnd-agent-meta' },
+                      entry.awaitingPassword === true
+                        ? t('sudoWaiting')
+                        : entry.running
+                          ? t('agentLogRunning')
+                          : entry.error !== undefined
+                            ? `${entry.error}${entry.message ? `: ${entry.message}` : ''}`
+                            : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`),
+                    entry.stdout !== '' || entry.stderr !== ''
+                      ? h('pre', { className: 'bpnd-agent-out' },
+                        `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`)
+                      : null,
+                  )),
+              ),
+            ) : null,
           ),
         ),
         h('div', {
@@ -7603,6 +7811,61 @@ window.__ModuleLoader__.load({
         dropHint ? h('div', {
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
+        sudoPrompt === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('sudoTitle')),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${agentLogTitles[sudoPrompt.connectionId] ?? sudoPrompt.connectionId}: ${sudoPrompt.command}`),
+            h('div', { className: 'bpnd-dialog-sub' }, t('sudoHint')),
+            h('div', { className: 'bpnd-pwd-wrap' },
+              h('input', {
+                type: sudoShow ? 'text' : 'password',
+                className: 'bpnd-dialog-input',
+                autoFocus: true,
+                autoComplete: 'off',
+                spellCheck: false,
+                value: sudoPassword,
+                disabled: sudoBusy,
+                onChange: (event) => setSudoPassword(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  void submitSudo()
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-pwd-eye',
+                title: t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
+                'aria-label': t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
+                'aria-pressed': sudoShow,
+                onClick: () => setSudoShow((value) => !value),
+              }, h('svg', {
+                viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+                strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+              },
+                h('path', { d: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z' }),
+                h('circle', { cx: 12, cy: 12, r: 2.8 }))),
+            ),
+            sudoError === '' ? null : h('div', { className: 'bpnd-dialog-error' }, sudoError),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                disabled: sudoBusy,
+                onClick: cancelSudo,
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                disabled: sudoBusy,
+                onClick: () => { void submitSudo() },
+              }, sudoBusy ? t('sudoSubmitting') : t('sudoSubmit')),
+            ),
+          ),
+        ),
         copyConfirm === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -11966,6 +12229,10 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-input { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; color: inherit; font: inherit; padding: .4em .6em; outline: none; }
       .bpnd-dialog-input:focus { border-color: rgba(112,168,255,.95); }
       .bpnd-dialog-error { margin-top: .45em; color: #e5534b; font-size: .9em; }
+      .bpnd-pwd-wrap { position: relative; display: flex; align-items: center; margin: .35em 0 .6em; }
+      .bpnd-pwd-wrap .bpnd-dialog-input { padding-right: 2.4em; }
+      .bpnd-pwd-eye { position: absolute; right: .3em; top: 50%; transform: translateY(-50%); width: 1.9em; height: 1.9em; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: .55; cursor: pointer; }
+      .bpnd-pwd-eye:hover, .bpnd-pwd-eye[aria-pressed="true"] { opacity: 1; background: rgba(127,127,127,.18); }
       .bpnd-dialog-actions { display: flex; justify-content: flex-end; gap: .5em; margin-top: .8em; }
       .bpnd-dialog-btn { background: transparent; border: 1px solid rgba(127,127,127,.35); color: inherit; border-radius: 5px; font: inherit; font-size: .95em; padding: .25em .9em; cursor: pointer; }
       .bpnd-dialog-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); }
@@ -11976,6 +12243,21 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-btn:disabled { opacity: .5; cursor: default; }
       .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
+      .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 50vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
+      .bpnd-agent-head { display: flex; align-items: center; gap: .5em; padding: .25em .6em; border-bottom: 1px solid rgba(127,127,127,.2); }
+      .bpnd-agent-title { font-size: .85em; font-weight: 600; opacity: .8; }
+      .bpnd-agent-count { font-size: .75em; opacity: .45; }
+      .bpnd-agent-close { margin-left: auto; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; opacity: .6; }
+      .bpnd-agent-close:hover { opacity: 1; background: rgba(127,127,127,.15); }
+      .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.35; }
+      .bpnd-agent-entry { padding: .3em 0 .45em; border-bottom: 1px solid rgba(127,127,127,.14); }
+      .bpnd-agent-entry:last-child { border-bottom: 0; }
+      .bpnd-agent-cmd { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
+      .bpnd-agent-meta { opacity: .5; font-size: .9em; margin: .1em 0 .2em; }
+      .bpnd-agent-entry.is-error .bpnd-agent-meta { color: #e5534b; opacity: .9; }
+      .bpnd-agent-entry.is-running .bpnd-agent-meta { color: #d29922; opacity: .9; }
+      .bpnd-agent-out { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 12em; overflow: auto; }
+      .bpnd-agent-empty { opacity: .5; padding: .4em 0; }
       .bpnd-terminal-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow: auto; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: inherit; opacity: .72; }
       .bpnd-terminal-tab.is-active { opacity: 1; background: rgba(127,127,127,.16); }

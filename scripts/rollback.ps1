@@ -13,6 +13,9 @@
       be closed; the script refuses to touch the profile otherwise.
     - -BackupDir: use a specific dev-* backup instead of the newest one.
     - -RestoreGit: also restore damaged git metadata (-Full only).
+    - -Install: run pnpm install in the profile after a full restore (-Full
+      only); needed when the restored package.json/lock differ from the
+      currently installed profile dependencies.
 
   The delegated script makes a safety backup and validates every restored
   JavaScript file with node --check.
@@ -28,6 +31,7 @@ param(
   [switch]$Full,
   [switch]$Force,
   [switch]$RestoreGit,
+  [switch]$Install,
   [string]$BackupDir = ''
 )
 
@@ -54,6 +58,7 @@ if (-not $Full) {
   $arguments.Force = $true
 }
 if ($RestoreGit) { $arguments.RestoreGit = $true }
+if ($Install) { $arguments.Install = $true }
 
 & (Join-Path $PSScriptRoot 'profile-rollback.ps1') @arguments
 

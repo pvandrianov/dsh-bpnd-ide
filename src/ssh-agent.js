@@ -15,7 +15,7 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './copy.js'
 import { CONNECTION_ID_RE, readBinding } from './ssh-binding.js'
-import { fsAction, getConnection, listConnections, sameWorkspace, withRemote } from './ssh-host.js'
+import { execAction, fsAction, getConnection, listConnections, sameWorkspace, withRemote } from './ssh-host.js'
 
 export const TOOL_NAME = 'bpnd_ssh'
 
@@ -497,6 +497,25 @@ async function executeTool(ctx, args, exec) {
     if (action === 'hash') return await hashRemote(id, args)
     if (action === 'upload') return await upload(workspace, id, args)
     if (action === 'download') return await download(workspace, id, args)
+    if (action === 'exec') {
+      const command = typeof args.command === 'string' ? args.command : ''
+      if (command.trim() === '') return fail('invalid-command', 'Укажите command')
+      const result = await execAction(id, {
+        command,
+        timeoutMs: args.timeoutMs,
+        sudo: args.sudo === true,
+      })
+      if (!result || result.ok !== true) {
+        return fail(result?.code ?? 'failed', result?.message ?? 'Команда не выполнена')
+      }
+      let value
+      try {
+        value = result.text === undefined ? {} : JSON.parse(result.text)
+      } catch {
+        return fail('failed', 'Некорректный ответ удалённой стороны')
+      }
+      return { ok: true, ...value }
+    }
   } catch (error) {
     const code = error && typeof error.code === 'string' ? error.code : 'failed'
     return fail(code, reason(error))
@@ -535,6 +554,10 @@ export function createSshTool(ctx) {
       '`read` returns text, `hash` returns the remote SHA-256, `write` saves text,',
       '`search` matches lines under a remote folder, `mkdir`, `rename`/`move`, `delete`',
       'and remote-to-remote `copy` mirror the panel file actions; `delete` needs `confirm: true`.',
+      '`exec` runs a shell command in the connected session and returns its exit code,',
+      'stdout and stderr as `exitCode`, `stdout` and `stderr`; the command and its output also appear in the BPND IDE command log.',
+      'With `sudo: true` the command runs as root: the panel asks the user for the sudo password,',
+      'which is sent to sudo over stdin, never stored and never returned to the model.',
       'Local paths follow the local user permissions; a relative path resolves from the workspace.',
       'Passwords are never stored: connect a disconnected session in the BPND IDE panel first.',
     ].join(' '),
@@ -545,7 +568,7 @@ export function createSshTool(ctx) {
           type: 'string',
           enum: [
             'sessions', 'list', 'stat', 'read', 'hash', 'search', 'write',
-            'mkdir', 'rename', 'move', 'delete', 'copy', 'upload', 'download',
+            'mkdir', 'rename', 'move', 'delete', 'copy', 'upload', 'download', 'exec',
           ],
           description: 'Operation. `sessions` needs nothing else; every other action needs `connection`.',
         },
@@ -613,6 +636,18 @@ export function createSshTool(ctx) {
           type: 'boolean',
           description: 'For `upload` and `download`: replace an existing file instead of failing with `exists`.',
         },
+        command: {
+          type: 'string',
+          description: 'For `exec`: the shell command to run on the remote host.',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'For `exec`: command timeout in milliseconds, up to 115000; default 60000.',
+        },
+        sudo: {
+          type: 'boolean',
+          description: 'For `exec`: run the command as root via sudo. The panel prompts the user for the sudo password; never put a password into `command`.',
+        },
       },
       required: ['action'],
       additionalProperties: false,
@@ -634,6 +669,11 @@ export function createSshTool(ctx) {
           entries: { type: 'array', items: { type: 'object', additionalProperties: true } },
           kind: { type: 'string' },
           size: { type: 'number' },
+          exitCode: { type: 'number' },
+          stdout: { type: 'string' },
+          stderr: { type: 'string' },
+          truncated: { type: 'boolean' },
+          durationMs: { type: 'number' },
         },
         additionalProperties: true,
       },
@@ -641,7 +681,7 @@ export function createSshTool(ctx) {
         return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
       },
     },
-    timeoutMs: 120000,
+    timeoutMs: 300000,
     isConcurrencySafe: () => false,
     presentCall(args) {
       const action = typeof args?.action === 'string' ? args.action : 'ssh'

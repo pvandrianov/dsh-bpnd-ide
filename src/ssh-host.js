@@ -54,6 +54,7 @@ const liveClients = new Set()
  * sockets owned by a host process that no longer shows them.
  */
 export function closeAllSshSessions() {
+  cancelPendingSudo(undefined, 'cancelled', 'Плагин выгружен')
   for (const terminal of terminals.values()) {
     try { terminal.stream.close() } catch { /* already closed */ }
   }
@@ -455,6 +456,7 @@ async function attemptSession(record, connection, credentials = {}) {
     client.on('close', () => {
       liveClients.delete(client)
       if (record.client !== client) return
+      cancelPendingSudo(record.id, 'not-connected', 'SSH-сессия закрыта')
       closeTerminalsOf(record.id)
       record.client = undefined
       if (record.manual) {
@@ -1201,6 +1203,258 @@ function closeTerminal(terminalId) {
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
 
+const EXEC_LOG_LIMIT = 200
+const EXEC_OUTPUT_LIMIT = 256 * 1024
+const EXEC_TIMEOUT_DEFAULT = 60000
+const EXEC_TIMEOUT_MAX = 115000
+const SUDO_WAIT_MS = 180000
+const execLog = []
+/** Commands waiting for the user to type the sudo password in the panel. */
+const pendingSudo = new Map()
+let execSeq = 0
+
+function recordExec(entry) {
+  execLog.push(entry)
+  while (execLog.length > EXEC_LOG_LIMIT) execLog.shift()
+}
+
+/** Recent agent commands for the panel log; `sinceId` returns newer entries. */
+export function execLogSnapshot(sinceId) {
+  if (typeof sinceId !== 'string' || sinceId === '') return execLog.slice()
+  const index = execLog.findIndex((entry) => entry.id === sinceId)
+  return index < 0 ? execLog.slice() : execLog.slice(index + 1)
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`
+}
+
+/** Run one command on the record's connection; no log, no sudo handling. */
+function runRemoteCommand(record, command, options = {}) {
+  return new Promise((resolve) => {
+    let settled = false
+    let stream
+    let timer
+    const out = []
+    const err = []
+    let bytes = 0
+    let truncated = false
+    const timeoutMs = Math.min(EXEC_TIMEOUT_MAX, Math.max(1000, Number(options.timeoutMs) || EXEC_TIMEOUT_DEFAULT))
+    const finish = (code) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      resolve({
+        ok: true,
+        code: typeof code === 'number' ? code : null,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        truncated,
+      })
+    }
+    const failExec = (code, message) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      resolve({ ok: false, code, message })
+    }
+    const append = (target, chunk) => {
+      if (truncated) return
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      const room = EXEC_OUTPUT_LIMIT - bytes
+      if (data.length > room) {
+        if (room > 0) {
+          target.push(data.subarray(0, room))
+          bytes += room
+        }
+        truncated = true
+        try { stream?.close() } catch { /* already closed */ }
+        return
+      }
+      target.push(data)
+      bytes += data.length
+    }
+    try {
+      record.client.exec(command, (error, channel) => {
+        if (error) {
+          failExec('exec-failed', String(error.message ?? error))
+          return
+        }
+        stream = channel
+        channel.on('data', (chunk) => append(out, chunk))
+        channel.stderr.on('data', (chunk) => append(err, chunk))
+        channel.on('close', (code) => finish(code))
+        channel.on('error', (error) => failExec('exec-failed', String(error.message ?? error)))
+        if (options.stdin !== undefined) {
+          try {
+            channel.write(options.stdin)
+            channel.end()
+          } catch { /* the channel closed before the password was sent */ }
+        }
+      })
+      timer = setTimeout(() => {
+        try { stream?.close() } catch { /* already closed */ }
+        failExec('timeout', `Команда не завершилась за ${timeoutMs} мс`)
+      }, timeoutMs)
+    } catch (error) {
+      failExec('exec-failed', String(error.message ?? error))
+    }
+  })
+}
+
+function applyExecResult(entry, result) {
+  entry.running = false
+  entry.finishedAt = new Date().toISOString()
+  entry.code = result.code ?? null
+  entry.stdout = result.stdout ?? ''
+  entry.stderr = result.stderr ?? ''
+  entry.truncated = result.truncated === true
+}
+
+function execResultResponse(entry) {
+  return {
+    ok: true,
+    text: JSON.stringify({
+      id: entry.id,
+      command: entry.command,
+      exitCode: entry.code,
+      stdout: entry.stdout,
+      stderr: entry.stderr,
+      truncated: entry.truncated,
+      durationMs: Date.parse(entry.finishedAt) - Date.parse(entry.startedAt),
+    }),
+  }
+}
+
+function failEntry(entry, code, message) {
+  entry.running = false
+  entry.awaitingPassword = false
+  entry.finishedAt = new Date().toISOString()
+  entry.error = code
+  if (message !== undefined) entry.message = message
+}
+
+/** Run a command and finish the given log entry. */
+async function runEntry(entry, record, command, timeoutMs) {
+  const result = await runRemoteCommand(record, command, { timeoutMs })
+  if (!result.ok) {
+    failEntry(entry, result.code ?? 'exec-failed', result.message)
+    return { ok: false, code: result.code ?? 'exec-failed', message: result.message }
+  }
+  applyExecResult(entry, result)
+  return execResultResponse(entry)
+}
+
+function armSudoTimeout(entryId, pending) {
+  pending.timer = setTimeout(() => {
+    pendingSudo.delete(entryId)
+    failEntry(pending.entry, 'sudo-password-timeout', 'Пароль sudo не введён')
+    pending.resolve({ ok: false, code: 'sudo-password-timeout', message: 'Пароль sudo не введён' })
+  }, SUDO_WAIT_MS)
+}
+
+/**
+ * Run one command in a connected session and capture its output. Every call is
+ * kept in the in-memory log the BPND panel shows. With `sudo: true` the command
+ * runs as root: the panel asks the user for the password, the host passes it to
+ * `sudo -S` through stdin and never stores or logs it.
+ */
+export async function execAction(id, payload) {
+  if (!validId(id)) return { ok: false, code: 'invalid', message: 'Некорректный id' }
+  const record = records.get(id)
+  if (!record || !record.client) {
+    return { ok: false, code: 'not-connected', message: 'Нет активного SSH-соединения' }
+  }
+  const command = typeof payload?.command === 'string' ? payload.command : ''
+  if (command.trim() === '') return { ok: false, code: 'invalid-command', message: 'Пустая команда' }
+  const timeoutMs = Math.min(EXEC_TIMEOUT_MAX, Math.max(1000, Number(payload?.timeoutMs) || EXEC_TIMEOUT_DEFAULT))
+  const sudo = payload?.sudo === true
+  const entry = {
+    id: `exec-${++execSeq}`,
+    connectionId: id,
+    command,
+    sudo,
+    startedAt: new Date().toISOString(),
+    finishedAt: '',
+    code: null,
+    stdout: '',
+    stderr: '',
+    truncated: false,
+    running: true,
+    awaitingPassword: false,
+    timeoutMs,
+  }
+  recordExec(entry)
+  if (!sudo) return await runEntry(entry, record, command, timeoutMs)
+  // A cached sudo ticket needs no password; otherwise the panel asks for it.
+  const probe = await runRemoteCommand(record, 'sudo -n true', { timeoutMs: 15000 })
+  if (probe.ok && probe.code === 0) {
+    return await runEntry(entry, record, `sudo -n /bin/bash -c ${shellQuote(command)}`, timeoutMs)
+  }
+  return await new Promise((resolve) => {
+    const pending = { entry, record, resolve, timer: undefined, timeoutMs }
+    pendingSudo.set(entry.id, pending)
+    entry.awaitingPassword = true
+    armSudoTimeout(entry.id, pending)
+  })
+}
+
+/**
+ * The panel submits the sudo password for one waiting command. The password is
+ * used once here, sent to sudo over stdin, and never kept in the log or state.
+ */
+export async function submitSudoPassword(entryId, password) {
+  const pending = typeof entryId === 'string' ? pendingSudo.get(entryId) : undefined
+  if (pending === undefined) {
+    return { ok: false, code: 'not-found', message: 'Запрос пароля уже не актуален' }
+  }
+  const text = typeof password === 'string' ? password : ''
+  if (text === '') return { ok: false, code: 'empty-password', message: 'Пароль не введён' }
+  const { entry, record, resolve, timer, timeoutMs } = pending
+  clearTimeout(timer)
+  const wrapped = `LC_ALL=C sudo -S -p '' /bin/bash -c ${shellQuote(entry.command)}`
+  const result = await runRemoteCommand(record, wrapped, { timeoutMs, stdin: `${text}\n` })
+  if (!result.ok) {
+    clearTimeout(pending.timer)
+    pendingSudo.delete(entryId)
+    failEntry(entry, result.code ?? 'exec-failed', result.message)
+    resolve({ ok: false, code: result.code ?? 'exec-failed', message: result.message })
+    return { ok: false, code: result.code ?? 'exec-failed', message: result.message }
+  }
+  // sudo writes "Sorry, try again." on a wrong password and runs nothing.
+  if (/Sorry, try again|incorrect password attempts|no password was provided/iu.test(result.stderr ?? '')) {
+    armSudoTimeout(entryId, pending)
+    return { ok: false, code: 'wrong-password', message: 'Неверный пароль sudo' }
+  }
+  clearTimeout(pending.timer)
+  pendingSudo.delete(entryId)
+  entry.awaitingPassword = false
+  applyExecResult(entry, result)
+  resolve(execResultResponse(entry))
+  return { ok: true, text: JSON.stringify({ ok: true }) }
+}
+
+/** The user dismissed the password prompt of one waiting command. */
+export function cancelSudoPassword(entryId) {
+  const pending = typeof entryId === 'string' ? pendingSudo.get(entryId) : undefined
+  if (pending === undefined) return { ok: true, text: JSON.stringify({ ok: true }) }
+  clearTimeout(pending.timer)
+  pendingSudo.delete(entryId)
+  failEntry(pending.entry, 'cancelled', 'Ввод пароля отменён')
+  pending.resolve({ ok: false, code: 'cancelled', message: 'Ввод пароля отменён' })
+  return { ok: true, text: JSON.stringify({ ok: true }) }
+}
+
+function cancelPendingSudo(connectionId, code, message) {
+  for (const [entryId, pending] of [...pendingSudo]) {
+    if (connectionId !== undefined && pending.entry.connectionId !== connectionId) continue
+    clearTimeout(pending.timer)
+    pendingSudo.delete(entryId)
+    failEntry(pending.entry, code, message)
+    pending.resolve({ ok: false, code, message })
+  }
+}
+
 async function handle(action, body) {
   switch (action) {
     case 'list': return await list()
@@ -1264,6 +1518,19 @@ async function handle(action, body) {
     case 'terminal-close': {
       return closeTerminal(body.terminalId)
     }
+    case 'exec': {
+      if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      return await execAction(body.id, body)
+    }
+    case 'exec-log': {
+      return { ok: true, text: JSON.stringify({ entries: execLogSnapshot(body.sinceId) }) }
+    }
+    case 'exec-sudo': {
+      return await submitSudoPassword(body.entryId, body.password)
+    }
+    case 'exec-sudo-cancel': {
+      return cancelSudoPassword(body.entryId)
+    }
     default:
       return { ok: false, error: 'unknown-action', message: 'Неизвестная операция' }
   }
@@ -1312,6 +1579,10 @@ export const __internals = {
   terminals,
   closeAllSshSessions,
   fsAction,
+  execAction,
+  execLogSnapshot,
+  submitSudoPassword,
+  cancelSudoPassword,
   resolveRemotePath,
   homePlatform,
   decodeRemoteFile,
