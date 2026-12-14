@@ -3891,6 +3891,11 @@ window.__ModuleLoader__.load({
         note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
         isOpen ? renderEntries(id, rootTarget, 1) : null,
         error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
+        isOpen && connected ? h('div', {
+          // One empty row closes the session tree; the block itself is the
+          // drop target, so this is the comfortable place to land a drag.
+          className: 'bpnd-tail bpnd-att-tail' + (dropTarget === rootTarget ? ' is-drop-copy' : ''),
+        }) : null,
         menu === null ? null : h('div', {
           className: 'bpnd-menu bpnd-ctx-menu bpnd-ssh-ctx',
           role: 'menu',
@@ -4630,6 +4635,31 @@ window.__ModuleLoader__.load({
         dropInto('', copy, event)
       }
 
+      // A one-row tail closes the list: it is a plain, comfortable target for
+      // dropping a remote entry onto this area's root.
+      const tailDragOver = (event) => {
+        event.stopPropagation()
+        const effect = overDir('', event.ctrlKey, event)
+        if (effect !== 'move' && effect !== 'copy') return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = effect
+      }
+
+      const tailDragLeave = () => leaveDir('')
+
+      const tailDrop = (event) => {
+        event.stopPropagation()
+        if (hasCopyType(event, 'ssh')) {
+          event.preventDefault()
+          dropInto('', true, event)
+          return
+        }
+        const copy = event.ctrlKey === true
+        if (!canDrop('', copy)) return
+        event.preventDefault()
+        dropInto('', copy, event)
+      }
+
       const startMarquee = (event) => {
         if (event.button !== 0) return
         const target = event.target
@@ -4923,7 +4953,18 @@ window.__ModuleLoader__.load({
           className: 'bpnd-rows',
           role: 'tree',
           style: { fontSize: `${BASE_PX * treeZoom * BASE_SCALE}px` },
-        }, footer === undefined ? rows : [...rows, h(React.Fragment, { key: 'bpnd-attached' }, footer)]),
+        },
+          rows,
+          h('div', {
+            key: 'bpnd-tail',
+            className: 'bpnd-tail'
+              + (dropDir === '' ? (dropCopy ? ' is-drop-copy' : ' is-drop') : ''),
+            onDragOver: tailDragOver,
+            onDragLeave: tailDragLeave,
+            onDrop: tailDrop,
+          }),
+          footer === undefined ? null : h(React.Fragment, { key: 'bpnd-attached' }, footer),
+        ),
         marquee === null ? null : h('div', {
           className: 'bpnd-marquee',
           style: {
@@ -11242,6 +11283,12 @@ window.__ModuleLoader__.load({
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
       .bpnd-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-rows > * { flex: 0 0 auto; }
+      /* One row of empty space closes each tree area: a comfortable place to
+         drop a dragged entry onto that area's root. */
+      .bpnd-tail { flex: 0 0 auto; height: ${pxEm(27.95)}; margin: .1em .35em .25em; border-radius: 5px; border: 1px dashed transparent; transition: background .12s ease, border-color .12s ease; }
+      .bpnd-tail.is-drop { border-color: rgba(112,168,255,.4); background: rgba(112,168,255,.07); }
+      .bpnd-tail.is-drop-copy { border-color: rgba(124,207,138,.45); background: rgba(124,207,138,.08); }
+      .bpnd-att-tail { margin: .1em .35em .35em; }
       .bpnd-attached { display: block; padding-bottom: .4em; }
       .bpnd-attached-ssh { flex: 1 0 auto; }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }

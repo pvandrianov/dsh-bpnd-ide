@@ -976,7 +976,7 @@ function copyDescriptor(value) {
     return { kind: 'local', path: value.path }
   }
   if (value.kind === 'ssh') {
-    if (typeof value.connectionId !== 'string' || !SSH_BINDING_ID_RE.test(value.connectionId)) return undefined
+    if (typeof value.connectionId !== 'string' || !CONNECTION_ID_RE.test(value.connectionId)) return undefined
     if (typeof value.path !== 'string' || value.path === '' || value.path.includes('\u0000')) return undefined
     if (!isAbsolute(value.path)) return undefined
     return { kind: 'ssh', connectionId: value.connectionId, path: value.path }

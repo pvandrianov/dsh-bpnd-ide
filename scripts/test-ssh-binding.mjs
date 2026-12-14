@@ -84,6 +84,18 @@ try {
   assert.equal(migrated.ssh.length, 1)
   assert.equal(migrated.ssh[0].root, '/home/tester')
 
+  // A copy descriptor must accept an SSH source and fail as a result, not throw.
+  const scan = await __internals.handleCommand(ctxA, {
+    agent: { id: 'probe' },
+    rawInput: JSON.stringify({
+      action: 'copy-scan',
+      source: { kind: 'ssh', connectionId, path: '/home/tester/file.txt' },
+      target: { kind: 'local', path: '' },
+    }),
+  })
+  assert.equal(scan.kind, 'error')
+  assert.equal(scan.text, 'not-connected')
+
   console.log('ok   project SSH binding v2 is exclusive per workspace and supports many sessions')
 } finally {
   await rm(workspaceA, remove)
