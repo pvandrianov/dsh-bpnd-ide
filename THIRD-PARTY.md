@@ -19,3 +19,21 @@ build-time script kept outside the repository.
 `pdfjs-dist` (Mozilla, Apache License 2.0) renders PDF documents inside the
 panel. The worker is generated into `src/pdf-worker.data.js` at build time and
 is not committed; only the source code of the plugin is tracked.
+
+## Bundled libraries
+
+These packages are installed from npm and either bundled into `client.js` or
+loaded by the Host half:
+
+- `ssh2` (MIT, <https://github.com/mscdex/ssh2>) — SSH connections, SFTP and
+  PTY channels of the Host half.
+- CodeMirror 6 and Lezer (`@codemirror/*`, `@lezer/*`, MIT,
+  <https://github.com/codemirror/dev>) — editor, search and syntax
+  highlighting.
+- `marked` (MIT, <https://github.com/markedjs/marked>) — Markdown rendering of
+  previews.
+- `dompurify` (Apache License 2.0 or MPL 2.0,
+  <https://github.com/cure53/DOMPurify>) — sanitizing of rendered Markdown and
+  HTML.
+- `@xterm/xterm` and `@xterm/addon-fit` (MIT,
+  <https://github.com/xtermjs/xterm.js>) — SSH terminal tabs.
