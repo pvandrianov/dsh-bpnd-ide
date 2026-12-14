@@ -1379,16 +1379,17 @@ window.__ModuleLoader__.load({
       const folder = item.kind === 'folder'
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
-      // The chip keeps the `@ssh://…` token for the panel's own openReference
-      // handler; the message carries the resource address, because that is the
-      // form the chat renders as a clickable link.
+      // An SSH reference travels as a resource address: DSH stores the chip's
+      // `ref` as the message text, and only that form can be turned into a
+      // clickable link by the chat. The panel's openReference handler parses it.
       const ssh = parseSshPath(item.path)
+      const address = ssh === null ? null : sshAddressOf(ssh.connectionId, ssh.path)
       return {
         source: 'reference',
-        ref: token,
+        ref: address ?? token,
         label: folder ? `${name}/` : name,
         appearance: folder ? 'folder' : 'file',
-        clipboardText: ssh === null ? token : sshAddressOf(ssh.connectionId, ssh.path),
+        clipboardText: address ?? token,
       }
     }
 
@@ -1442,6 +1443,7 @@ window.__ModuleLoader__.load({
         // full range from `clipboardText`.
         label: `#L${rangeLabel} · ${nameOf(path)}`,
         path,
+        range: rangeToken,
       }
     }
 
@@ -3527,7 +3529,10 @@ window.__ModuleLoader__.load({
               onDragStart: (event) => {
                 event.dataTransfer.effectAllowed = 'copy'
                 const reference = sshPathOf(id, path)
-                event.dataTransfer.setData('text/plain', referenceToken(reference, isDir))
+                // The resource address, not the `@ssh://…` token: a composer
+                // without the bridge drops this text natively, and the address
+                // is the form the chat can open and link.
+                event.dataTransfer.setData('text/plain', sshAddressOf(id, path))
                 setCopyPayload(event, {
                   kind: 'ssh',
                   connectionId: id,
@@ -3726,7 +3731,7 @@ window.__ModuleLoader__.load({
             ? (event) => {
               event.dataTransfer.effectAllowed = 'copy'
               const reference = sshPathOf(id, rootTarget)
-              event.dataTransfer.setData('text/plain', referenceToken(reference, true))
+              event.dataTransfer.setData('text/plain', sshAddressOf(id, rootTarget))
               setCopyPayload(event, { kind: 'ssh', connectionId: id, path: rootTarget, itemKind: 'dir' })
               if (typeof onReferenceDrag === 'function') {
                 onReferenceDrag([{ path: reference, kind: 'folder' }])
@@ -9930,14 +9935,19 @@ window.__ModuleLoader__.load({
 
       /** Insert one selection reference as a native composer chip. */
       const pushReference = useCallback((info) => {
+        // An SSH selection travels as the clickable resource address with the
+        // range as its `#L…` fragment; the local path keeps the `@path#L…` token
+        // that the core file source understands.
+        const ssh = parseSshPath(info.path)
+        const address = ssh === null ? null : sshAddressOf(`${ssh.connectionId}`, `${ssh.path}#${info.range ?? ''}`)
         const reference = {
           // A dedicated source serializes the full range to the model; the
           // core file source would send only the path.
           source: 'bpnd-ide',
-          ref: info.token,
+          ref: address ?? info.token,
           label: info.label,
           appearance: 'file',
-          clipboardText: info.token,
+          clipboardText: address ?? info.token,
         }
         const ok = typeof insertChatRefs === 'function' ? insertChatRefs(sessionId, [reference]) : false
         if (!ok) {
@@ -11352,6 +11362,9 @@ window.__ModuleLoader__.load({
             },
             openReference: (session, reference) => {
               const target = referenceTargetOf(reference.ref)
+                ?? (typeof reference.ref === 'string' && reference.ref.startsWith('dsh-resource://')
+                  ? linkTargetOf(reference.ref)
+                  : null)
               if (target === null) return false
               const sidebar = pluginContext?.get?.('sidebarRight')
               if (sidebar === undefined) return false
