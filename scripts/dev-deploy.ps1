@@ -80,11 +80,19 @@ function Restore-Build {
   }
   $src = Join-Path $buildBackup 'src'
   if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src') -Recurse -Force
+    $dest = Join-Path $repoRoot 'src'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    foreach ($child in Get-ChildItem -LiteralPath $src -Force) {
+      Copy-Item -LiteralPath $child.FullName -Destination $dest -Recurse -Force
+    }
   }
   $src = Join-Path $buildBackup 'locale'
   if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'locale') -Recurse -Force
+    $dest = Join-Path $repoRoot 'locale'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    foreach ($child in Get-ChildItem -LiteralPath $src -Force) {
+      Copy-Item -LiteralPath $child.FullName -Destination $dest -Recurse -Force
+    }
   }
 }
 
@@ -111,7 +119,13 @@ if ($buildCode -ne 0) {
   throw "Build failed with exit code $buildCode; the previous client.js was restored."
 }
 
-$checks = @('index.js', 'client.js', 'src\ssh-host.js', 'src\copy.js', 'src\roots.js')
+$checks = @('index.js', 'client.js')
+$srcDir = Join-Path $repoRoot 'src'
+if (Test-Path -LiteralPath $srcDir) {
+  foreach ($file in Get-ChildItem -LiteralPath $srcDir -Recurse -Filter '*.js' -File) {
+    $checks += 'src\' + $file.FullName.Substring($srcDir.Length + 1)
+  }
+}
 foreach ($name in $checks) {
   & $node --check (Join-Path $repoRoot $name)
   if ($LASTEXITCODE -ne 0) {
@@ -121,7 +135,7 @@ foreach ($name in $checks) {
 }
 
 if (-not $SkipTests) {
-  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ssh-unload.mjs', 'test-ssh-paths.mjs', 'test-ssh-binding.mjs', 'test-ssh-text.mjs', 'test-copy.mjs')) {
+  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ui-state.mjs', 'test-ssh-unload.mjs', 'test-ssh-terminal.mjs', 'test-ssh-paths.mjs', 'test-ssh-binding.mjs', 'test-ssh-agent.mjs', 'test-ssh-text.mjs', 'test-copy.mjs')) {
     & $node (Join-Path $repoRoot ('scripts\' + $test))
     if ($LASTEXITCODE -ne 0) {
       Restore-Build
@@ -152,11 +166,11 @@ if (-not (Test-Path -LiteralPath $linkPath)) {
     Write-Warning "node_modules\dsh-bpnd-ide is not a junction: $($item.LinkType)"
   } else {
     $repoFull = [IO.Path]::GetFullPath($repoRoot)
-    $matches = $false
+    $targetOk = $false
     foreach ($target in @($item.Target)) {
-      if ([IO.Path]::GetFullPath($target) -ieq $repoFull) { $matches = $true }
+      if ([IO.Path]::GetFullPath($target) -ieq $repoFull) { $targetOk = $true }
     }
-    if (-not $matches) { Write-Warning "Junction target does not match the repository: $($item.Target)" }
+    if (-not $targetOk) { Write-Warning "Junction target does not match the repository: $($item.Target)" }
   }
 }
 

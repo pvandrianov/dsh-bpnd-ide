@@ -488,6 +488,9 @@ window.__ModuleLoader__.load({
         sshLoading: 'Loading…',
         sshConnected: 'Connected',
         sshConnecting: 'Connecting…',
+        sshAttempting: 'Attempting to connect…',
+        sshShowPassword: 'Show password',
+        sshHidePassword: 'Hide password',
         sshReconnecting: 'Reconnecting…',
         sshAuthRequired: 'Password required again',
         sshHostKeyNeeded: 'Server confirmation needed',
@@ -585,6 +588,7 @@ window.__ModuleLoader__.load({
         terminalNew: 'New terminal',
         terminalClose: 'Close terminal',
         terminalOpenFailed: 'Could not open the terminal',
+        terminalWaiting: 'Waiting for the SSH connection…',
         terminalClosed: 'Session closed',
         createAction: 'Create',
         sshEntryDeleteTitle: 'Delete this object?',
@@ -780,6 +784,9 @@ window.__ModuleLoader__.load({
         sshLoading: 'Загрузка…',
         sshConnected: 'Подключено',
         sshConnecting: 'Подключение…',
+        sshAttempting: 'Идёт попытка подключения…',
+        sshShowPassword: 'Показать пароль',
+        sshHidePassword: 'Скрыть пароль',
         sshReconnecting: 'Переподключение…',
         sshAuthRequired: 'Нужно ввести пароль снова',
         sshHostKeyNeeded: 'Нужно подтверждение',
@@ -877,6 +884,7 @@ window.__ModuleLoader__.load({
         terminalNew: 'Новый терминал',
         terminalClose: 'Закрыть терминал',
         terminalOpenFailed: 'Не удалось открыть терминал',
+        terminalWaiting: 'Ожидание SSH-подключения…',
         terminalClosed: 'Сессия закрыта',
         createAction: 'Создать',
         sshEntryDeleteTitle: 'Удалить объект?',
@@ -985,6 +993,164 @@ window.__ModuleLoader__.load({
         }
       } catch { /* ignore broken or unavailable storage */ }
       return local
+    }
+
+    /** Small JSON slots in localStorage; broken or blocked storage reads as null. */
+    function readStoreSlot(key) {
+      try {
+        const raw = localStorage.getItem(key)
+        return raw === null ? null : JSON.parse(raw)
+      } catch {
+        return null
+      }
+    }
+
+    function writeStoreSlot(key, value) {
+      try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* quota or blocked */ }
+    }
+
+    /** Terminal tabs of one DSH session, with the host terminal ids for reuse. */
+    function normalizeTerminalState(raw) {
+      const items = []
+      if (raw !== null && Array.isArray(raw.items)) {
+        for (const item of raw.items) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.key !== 'string' || typeof item.connectionId !== 'string') continue
+          if (items.some((known) => known.key === item.key)) continue
+          items.push({
+            key: item.key,
+            connectionId: item.connectionId,
+            title: typeof item.title === 'string' && item.title !== '' ? item.title : item.connectionId,
+            ...(typeof item.terminalId === 'string' && item.terminalId !== '' ? { terminalId: item.terminalId } : null),
+          })
+        }
+      }
+      const active = typeof raw?.active === 'string' && items.some((item) => item.key === raw.active)
+        ? raw.active
+        : (items.at(-1)?.key ?? '')
+      return { items, active }
+    }
+
+    function loadTerminalState(sessionId) {
+      return normalizeTerminalState(readStoreSlot(`bpnd-ide.terminals.v1:${sessionId ?? ''}`))
+    }
+
+    /** Expanded remote folders and the chosen root of one bound session. */
+    function normalizeSshTreeState(raw) {
+      return {
+        rootPath: typeof raw?.rootPath === 'string' ? raw.rootPath : '',
+        expanded: Array.isArray(raw?.expanded)
+          ? raw.expanded.filter((path) => typeof path === 'string')
+          : [],
+      }
+    }
+
+    function loadSshTreeState(sessionId, connectionId) {
+      return normalizeSshTreeState(readStoreSlot(`bpnd-ide.sshTree.v1:${sessionId ?? ''}:${connectionId}`))
+    }
+
+    /** Expanded folders of the local workspace tree. */
+    function loadLocalTreeState(sessionId) {
+      const raw = readStoreSlot(`bpnd-ide.tree.v1:${sessionId ?? ''}`)
+      return Array.isArray(raw?.expanded)
+        ? raw.expanded.filter((path) => typeof path === 'string' && path !== '' && !path.startsWith('/') && !path.split('/').includes('..'))
+        : []
+    }
+
+    /** Open documents, split areas and active tabs of one session. */
+    function normalizeEditorState(raw) {
+      const empty = {
+        groups: [{ id: 'g0' }],
+        docs: [],
+        layout: { type: 'leaf', groupId: 'g0' },
+        groupActive: {},
+        activeGroupId: 'g0',
+      }
+      if (raw === null || typeof raw !== 'object') return empty
+      const savedGroups = []
+      if (Array.isArray(raw.groups)) {
+        for (const item of raw.groups) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.id !== 'string' || item.id === '') continue
+          if (savedGroups.includes(item.id)) continue
+          savedGroups.push(item.id)
+          if (savedGroups.length >= 9) break
+        }
+      }
+      const docs = []
+      const seen = new Set()
+      if (Array.isArray(raw.docs)) {
+        for (const doc of raw.docs) {
+          if (doc === null || typeof doc !== 'object') continue
+          if (typeof doc.path !== 'string' || doc.path === '') continue
+          if (!savedGroups.includes(doc.group)) continue
+          const key = `${doc.path}\u0000${doc.group}`
+          if (seen.has(key)) continue
+          if (docs.length >= 60) break
+          seen.add(key)
+          docs.push({ path: doc.path, group: doc.group })
+        }
+      }
+      const used = savedGroups.filter((id) => docs.some((doc) => doc.group === id))
+      if (used.length === 0) return empty
+      const remap = new Map(used.map((id, index) => [id, `g${index}`]))
+      const inverse = new Map(used.map((id, index) => [`g${index}`, id]))
+      const groups = used.map((id, index) => ({ id: `g${index}` }))
+      const nextDocs = docs.map((doc, index) => ({
+        id: `d${index + 1}`,
+        path: doc.path,
+        dirty: false,
+        group: remap.get(doc.group),
+      }))
+      const readNode = (node, depth) => {
+        if (node === null || typeof node !== 'object' || depth > 8) return null
+        if (node.type === 'leaf') {
+          return typeof node.groupId === 'string' && remap.has(node.groupId)
+            ? { type: 'leaf', groupId: remap.get(node.groupId) }
+            : null
+        }
+        if (node.type !== 'split' || (node.direction !== 'row' && node.direction !== 'column')) return null
+        if (!Array.isArray(node.children) || node.children.length < 2) return null
+        const children = node.children.map((child) => readNode(child, depth + 1))
+        if (children.some((child) => child === null)) return null
+        const sizes = Array.isArray(node.sizes) && node.sizes.length === children.length
+          && node.sizes.every((size) => Number.isFinite(size) && size > 0)
+          ? node.sizes.map(Number)
+          : children.map(() => 1)
+        return { type: 'split', direction: node.direction, children, sizes }
+      }
+      const leavesOf = (node) => (node.type === 'leaf' ? [node.groupId] : node.children.flatMap(leavesOf))
+      let layout = readNode(raw.layout, 0)
+      if (layout !== null) {
+        const leaves = leavesOf(layout)
+        const all = groups.map((group) => group.id)
+        if (leaves.length !== all.length || new Set(leaves).size !== leaves.length
+          || !all.every((id) => leaves.includes(id))) layout = null
+      }
+      if (layout === null) {
+        layout = groups.length === 1
+          ? { type: 'leaf', groupId: groups[0].id }
+          : {
+            type: 'split',
+            direction: 'row',
+            children: groups.map((group) => ({ type: 'leaf', groupId: group.id })),
+            sizes: groups.map(() => 1),
+          }
+      }
+      const savedActive = raw.groupActive !== null && typeof raw.groupActive === 'object' ? raw.groupActive : {}
+      const groupActive = {}
+      for (const group of groups) {
+        const original = inverse.get(group.id)
+        const wanted = original === undefined ? undefined : savedActive[original]
+        const groupDocs = nextDocs.filter((doc) => doc.group === group.id)
+        groupActive[group.id] = typeof wanted === 'string' && groupDocs.some((doc) => doc.path === wanted)
+          ? wanted
+          : (groupDocs[0]?.path ?? '')
+      }
+      const wantedActive = typeof raw.activeGroupId === 'string' && remap.has(raw.activeGroupId)
+        ? remap.get(raw.activeGroupId)
+        : groups[0].id
+      return { groups, docs: nextDocs, layout, groupActive, activeGroupId: wantedActive }
     }
 
     let settingsForm
@@ -1314,6 +1480,23 @@ window.__ModuleLoader__.load({
         at += part.length
       }
       return { bytes: merged, size: size ?? total }
+    }
+
+    /**
+     * Binary read for a restored SSH preview: the tab may mount before the
+     * session reconnects, so wait for the connection instead of failing once.
+     */
+    async function readImageBytesWhenConnected(remote, sessionId, path, signal) {
+      let data = await readImageBytes(remote, sessionId, path, signal)
+      if (parseSshPath(path) === null || data.code !== 'not-connected') return data
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (signal?.aborted) return data
+        await new Promise((resolve) => setTimeout(resolve, 3000))
+        if (signal?.aborted) return data
+        data = await readImageBytes(remote, sessionId, path, signal)
+        if (data.code !== 'not-connected') return data
+      }
+      return data
     }
 
     /** Filesystems are case-insensitive on Windows, so names compare lowercased. */
@@ -3376,10 +3559,19 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root. The parent SshFolders owns the list of
      * workspace bindings; this component owns only one session tree.
      */
-    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, sshClipboard, onSshClipboard, onSshPaste }) {
-      const [expanded, setExpanded] = useState(() => new Set())
+    function SshSession({ sessionId, remote, binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
+      const restoredTree = useRef(null)
+      if (restoredTree.current === null) {
+        const saved = restoreSsh !== undefined && restoreSsh !== null
+          && restoreSsh[`sshTree:${binding.connectionId}`] !== undefined
+          ? normalizeSshTreeState(restoreSsh[`sshTree:${binding.connectionId}`])
+          : loadSshTreeState(sessionId, binding.connectionId)
+        restoredTree.current = saved
+      }
+      const [expanded, setExpanded] = useState(() => new Set(restoredTree.current.expanded
+        .map((path) => `${binding.connectionId}\u0000${path}`)))
       const [children, setChildren] = useState(() => new Map())
-      const [rootPath, setRootPath] = useState('')
+      const [rootPath, setRootPath] = useState(() => restoredTree.current.rootPath)
       const [homePath, setHomePath] = useState('')
       const [homePlatform, setHomePlatform] = useState('')
       const [activePath, setActivePath] = useState('')
@@ -3392,6 +3584,8 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState(() => new Set())
       const [selectAnchor, setSelectAnchor] = useState('')
       const alive = useRef(true)
+      /** True once the root listing of this mount has been requested. */
+      const rootLoaded = useRef(false)
       /** Latest "reload every listed folder" closure for timers and the header. */
       const reloadRef = useRef(() => {})
       const id = binding.connectionId
@@ -3521,7 +3715,11 @@ window.__ModuleLoader__.load({
       }, [menu])
 
       // Replacing the bound connection must not leave the previous tree behind.
+      const previousBinding = useRef(binding.connectionId)
       useEffect(() => {
+        if (previousBinding.current === binding.connectionId) return
+        previousBinding.current = binding.connectionId
+        rootLoaded.current = false
         setExpanded(new Set())
         setChildren(new Map())
         setRootPath('')
@@ -3552,14 +3750,21 @@ window.__ModuleLoader__.load({
         setChildren((prev) => new Map(prev).set(keyOf(id, resolved), Array.isArray(data.entries) ? data.entries : []))
         if (typeof data.home === 'string' && data.home !== '') setHomePath(data.home)
         if (typeof data.platform === 'string' && data.platform !== '') setHomePlatform(data.platform)
-        if (asRoot === true) setRootPath(resolved)
+        if (asRoot === true) {
+          rootLoaded.current = true
+          setRootPath(resolved)
+        }
       }, [binding, t])
 
       // Resolve the remote home early, so the root is already a valid drop
       // target even before the user expands the tree.
       useEffect(() => {
-        if (binding === null || !connected || rootPath !== '') return
-        void load(id, binding.root || '', true)
+        if (binding === null || !connected || rootLoaded.current) return
+        void load(id, rootPath !== '' ? rootPath : (binding.root || ''), true)
+      }, [binding, connected, id, rootPath])
+
+      useEffect(() => {
+        if (binding === null || !connected || homePath !== '') return
         void (async () => {
           const result = await sshBridge('fs', { id, sub: 'home' })
           if (!alive.current || !result?.ok) return
@@ -3567,10 +3772,39 @@ window.__ModuleLoader__.load({
             const data = JSON.parse(result.text)
             if (typeof data.home === 'string' && data.home !== '') setHomePath(data.home)
             if (typeof data.platform === 'string' && data.platform !== '') setHomePlatform(data.platform)
-            if (typeof data.home === 'string' && data.home !== '') setRootPath(data.home)
+            if (typeof data.home === 'string' && data.home !== '' && rootPath === '') setRootPath(data.home)
           } catch { /* the list below still resolves it */ }
         })()
-      }, [binding, connected, id, rootPath])
+      }, [binding, connected, homePath, id, rootPath])
+
+      // Restore expanded folders: once the root is listed, fetch every folder
+      // that was open before the page refresh.
+      useEffect(() => {
+        if (!connected || !rootLoaded.current) return
+        for (const key of expanded) {
+          if (!key.startsWith(`${id}\u0000`)) continue
+          const path = key.slice(id.length + 1)
+          if (path === '' || path === rootPath || children.has(key)) continue
+          void load(id, path)
+        }
+      }, [children, connected, expanded, id, load, rootPath])
+
+      // Remember expanded folders and the chosen root across a refresh.
+      useEffect(() => {
+        const paths = [...expanded]
+          .filter((key) => key.startsWith(`${id}\u0000`))
+          .map((key) => key.slice(id.length + 1))
+        const value = { rootPath, expanded: paths }
+        writeStoreSlot(`bpnd-ide.sshTree.v1:${sessionId ?? ''}:${id}`, value)
+        const timer = setTimeout(() => {
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { [`sshTree:${id}`]: value },
+          }, 10000).catch(() => {})
+        }, 300)
+        return () => clearTimeout(timer)
+      }, [expanded, id, remote, rootPath, sessionId])
 
       /** Reload every folder the tree has already listed. */
       const reloadListed = useCallback(() => {
@@ -4337,7 +4571,7 @@ window.__ModuleLoader__.load({
      * All SSH roots attached to this workspace. The binding file holds a list;
      * each session renders its own header, root and tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, sshClipboard, onSshClipboard, onSshPaste }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
       const [bindings, setBindings] = useState([])
       const [connections, setConnections] = useState([])
       const alive = useRef(true)
@@ -4378,6 +4612,8 @@ window.__ModuleLoader__.load({
       if (bindings.length === 0) return null
       return h(React.Fragment, null,
         bindings.map((binding) => h(SshSession, {
+          sessionId,
+          remote,
           key: binding.connectionId,
           binding,
           connection: connections.find((item) => item.id === binding.connectionId) ?? null,
@@ -4392,6 +4628,7 @@ window.__ModuleLoader__.load({
           openDocsUnder,
           forgetDocs,
           renameDocs,
+          restoreSsh,
           sshClipboard,
           onSshClipboard,
           onSshPaste,
@@ -4410,8 +4647,14 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Tree({ sessionId, remote, workspacePath, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
-      const [expanded, setExpanded] = useState(() => new Set(['']))
+    function Tree({ sessionId, remote, workspacePath, restoreTree, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
+      const restoredExpanded = useRef(null)
+      if (restoredExpanded.current === null) {
+        restoredExpanded.current = Array.isArray(restoreTree?.expanded)
+          ? restoreTree.expanded.filter((path) => typeof path === 'string' && path !== '' && !path.startsWith('/') && !path.split('/').includes('..'))
+          : loadLocalTreeState(sessionId)
+      }
+      const [expanded, setExpanded] = useState(() => new Set(['', ...restoredExpanded.current]))
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
       const [dropDir, setDropDir] = useState(null)
@@ -4615,7 +4858,25 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         watch('')
         void load('', false)
+        for (const path of restoredExpanded.current) {
+          void load(path, false)
+          watch(path)
+        }
       }, [watch, load])
+
+      // Expanded local folders survive a page refresh.
+      useEffect(() => {
+        const value = { expanded: [...expanded].filter((path) => path !== '') }
+        writeStoreSlot(`bpnd-ide.tree.v1:${sessionId ?? ''}`, value)
+        const timer = setTimeout(() => {
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { localTree: value },
+          }, 10000).catch(() => {})
+        }, 300)
+        return () => clearTimeout(timer)
+      }, [expanded, remote, sessionId])
 
       const toggle = useCallback((path) => {
         if (expanded.has(path)) {
@@ -5344,10 +5605,12 @@ window.__ModuleLoader__.load({
      * the Host. Output is polled in small windows so the existing request bridge
      * works without a second streaming endpoint.
      */
-    function TerminalPane({ connectionId, t, dark, active }) {
+    function TerminalPane({ connectionId, initialTerminalId, onTerminalId, t, dark, active }) {
       const hostRef = useRef(null)
       const termRef = useRef(null)
       const fitRef = useRef(null)
+      const onTerminalIdRef = useRef(onTerminalId)
+      onTerminalIdRef.current = onTerminalId
 
       useEffect(() => {
         const host = hostRef.current
@@ -5370,6 +5633,8 @@ window.__ModuleLoader__.load({
         let terminalId
         let cursor = 0
         let timer
+        let retryTimer
+        let waitingShown = false
         const fitNow = () => {
           try { fit.fit() } catch { /* hidden pane */ }
         }
@@ -5416,7 +5681,20 @@ window.__ModuleLoader__.load({
             try { opened = JSON.parse(result.text).terminalId } catch { opened = undefined }
           }
           if (typeof opened !== 'string') {
-            if (!disposed) terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
+            // A refreshed page may restore tabs before the connection is back:
+            // keep waiting quietly and open the shell once it reconnects.
+            if (!disposed) {
+              if (!waitingShown) {
+                waitingShown = true
+                terminal.write(`\r\n${t('terminalWaiting')}\r\n`)
+              }
+              if (retryTimer === undefined) {
+                retryTimer = setTimeout(() => {
+                  retryTimer = undefined
+                  if (!disposed) void open()
+                }, 2500)
+              }
+            }
             return
           }
           // The tab can be closed while the shell is still opening: close the
@@ -5426,6 +5704,7 @@ window.__ModuleLoader__.load({
             return
           }
           terminalId = opened
+          if (typeof onTerminalIdRef.current === 'function') onTerminalIdRef.current(opened)
           void poll()
         }
 
@@ -5437,11 +5716,30 @@ window.__ModuleLoader__.load({
           if (terminalId === undefined) return
           void sshBridge('terminal-resize', { terminalId, cols, rows })
         })
-        void open()
+        // A refreshed page reattaches to the shell that is still alive on the
+        // host; only a missing one (DSH restarted, shell exited) is reopened.
+        const start = async () => {
+          if (typeof initialTerminalId === 'string' && initialTerminalId !== '') {
+            const probe = await sshBridge('terminal-read', { terminalId: initialTerminalId, cursor: 0 })
+            if (disposed) return
+            if (probe?.ok) {
+              let probeData
+              try { probeData = JSON.parse(probe.text) } catch { probeData = undefined }
+              if (probeData?.closed !== true) {
+                terminalId = initialTerminalId
+                void poll()
+                return
+              }
+            }
+          }
+          await open()
+        }
+        void start()
 
         return () => {
           disposed = true
           clearTimeout(timer)
+          clearTimeout(retryTimer)
           cancelAnimationFrame(frame)
           observer?.disconnect()
           inputDisposable.dispose()
@@ -5477,7 +5775,7 @@ window.__ModuleLoader__.load({
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
      */
-    function IdePanel({ sessionId, remote, t, signal, insertChatRefs }) {
+    function IdePanel({ sessionId, remote, t, signal, insertChatRefs, restore }) {
       const zoom = useSettingsValue('zoom')
       const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
@@ -5491,25 +5789,69 @@ window.__ModuleLoader__.load({
       const [copyConfirm, setCopyConfirm] = useState(null)
       const [copyProgress, setCopyProgress] = useState(null)
       const copyStopRef = useRef(false)
-      const [terminals, setTerminals] = useState([])
-      const [activeTerminal, setActiveTerminal] = useState('')
+      const restoredTerminals = useRef(null)
+      if (restoredTerminals.current === null) {
+        restoredTerminals.current = restore !== undefined && restore !== null && restore.terminals !== undefined
+          ? normalizeTerminalState(restore.terminals)
+          : loadTerminalState(sessionId)
+      }
+      const [terminals, setTerminals] = useState(() => restoredTerminals.current.items)
+      const [activeTerminal, setActiveTerminal] = useState(() => restoredTerminals.current.active)
       const [terminalHeight, setTerminalHeight] = useState(230)
       const [terminalResizing, setTerminalResizing] = useState(false)
-      const terminalSeq = useRef(0)
-      const [docs, setDocs] = useState([])
+      const terminalSeq = useRef(restoredTerminals.current.items.reduce((max, item) => {
+        const number = Number(String(item.key).replace(/^term-/u, ''))
+        return Number.isFinite(number) && number > max ? number : max
+      }, 0))
+      // Terminal tabs survive a page refresh; the host terminal id lets a live
+      // shell be reattached instead of spawning a new one.
+      useEffect(() => {
+        const value = {
+          active: activeTerminal,
+          items: terminals.map((term) => ({
+            key: term.key,
+            connectionId: term.connectionId,
+            title: term.title,
+            ...(typeof term.terminalId === 'string' && term.terminalId !== '' ? { terminalId: term.terminalId } : null),
+          })),
+        }
+        writeStoreSlot(`bpnd-ide.terminals.v1:${sessionId ?? ''}`, value)
+        const timer = setTimeout(() => {
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { terminals: value },
+          }, 10000).catch(() => {})
+        }, 300)
+        return () => clearTimeout(timer)
+      }, [remote, terminals, activeTerminal, sessionId])
+      const restoredEditor = useRef(null)
+      if (restoredEditor.current === null) {
+        const rawEditor = restore !== undefined && restore !== null && restore.editor !== undefined
+          ? restore.editor
+          : readStoreSlot(`bpnd-ide.editor.v1:${sessionId ?? ''}`)
+        restoredEditor.current = normalizeEditorState(rawEditor)
+      }
+      const [docs, setDocs] = useState(() => restoredEditor.current.docs)
       const docsRef = useRef(docs)
       // Up to three vertical editor groups; each document belongs to one group
       // and each group remembers its own active tab.
-      const [groups, setGroups] = useState(() => [{ id: 'g0' }])
+      const [groups, setGroups] = useState(() => restoredEditor.current.groups)
       const groupsRef = useRef(groups)
-      const [activeGroupId, setActiveGroupId] = useState('g0')
+      const [activeGroupId, setActiveGroupId] = useState(() => restoredEditor.current.activeGroupId)
       const activeGroupIdRef = useRef(activeGroupId)
       activeGroupIdRef.current = activeGroupId
-      const [groupActive, setGroupActive] = useState({})
+      const [groupActive, setGroupActive] = useState(() => restoredEditor.current.groupActive)
       const groupActiveRef = useRef(groupActive)
       groupActiveRef.current = groupActive
-      const groupSeq = useRef(0)
-      const docSeq = useRef(0)
+      const groupSeq = useRef(restoredEditor.current.groups.reduce((max, group) => {
+        const number = Number(String(group.id).replace(/^g/u, ''))
+        return Number.isFinite(number) && number > max ? number : max
+      }, 0))
+      const docSeq = useRef(restoredEditor.current.docs.reduce((max, doc) => {
+        const number = Number(String(doc.id).replace(/^d/u, ''))
+        return Number.isFinite(number) && number > max ? number : max
+      }, 0))
       // Dirty buffers are cached while a document remounts because the layout
       // tree changed (a split turns the leaf into a branch).
       const docCacheRef = useRef(new Map())
@@ -5526,9 +5868,29 @@ window.__ModuleLoader__.load({
         savePulseSeq.current += 1
         setSavePulse({ ...payload, seq: savePulseSeq.current })
       }, [])
-      const [layout, setLayout] = useState(() => ({ type: 'leaf', groupId: 'g0' }))
+      const [layout, setLayout] = useState(() => restoredEditor.current.layout)
       const layoutRef = useRef(layout)
       layoutRef.current = layout
+      // Open documents and the split layout survive a refresh and a DSH restart;
+      // the files themselves are read back from disk (unsaved edits are not kept).
+      useEffect(() => {
+        const value = {
+          docs: docs.map((doc) => ({ path: doc.path, group: doc.group })),
+          groups: groups.map((group) => ({ id: group.id })),
+          layout,
+          groupActive,
+          activeGroupId,
+        }
+        writeStoreSlot(`bpnd-ide.editor.v1:${sessionId ?? ''}`, value)
+        const timer = setTimeout(() => {
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { editor: value },
+          }, 10000).catch(() => {})
+        }, 300)
+        return () => clearTimeout(timer)
+      }, [docs, groups, layout, groupActive, activeGroupId, remote, sessionId])
       const [layoutResizing, setLayoutResizing] = useState(false)
       const [layoutDirection, setLayoutDirection] = useState('row')
       const layoutDrag = useRef(null)
@@ -7102,6 +7464,7 @@ window.__ModuleLoader__.load({
               sessionId,
               remote,
               workspacePath,
+              restoreTree: restore?.localTree,
               onOpen: open,
               onContextMenu: showTreeMenu,
               t,
@@ -7145,6 +7508,7 @@ window.__ModuleLoader__.load({
             openDocsUnder,
             forgetDocs,
             renameDocs,
+            restoreSsh: restore,
             sshClipboard,
             onSshClipboard: keepSshRows,
             onSshPaste: pasteSshClipboard,
@@ -7204,6 +7568,12 @@ window.__ModuleLoader__.load({
                 },
                   h(TerminalPane, {
                     connectionId: term.connectionId,
+                    initialTerminalId: term.terminalId,
+                    onTerminalId: (terminalId) => {
+                      setTerminals((prev) => prev.map((item) => item.key === term.key
+                        ? { ...item, terminalId }
+                        : item))
+                    },
                     t,
                     dark,
                     active: term.key === activeTerminal,
@@ -9124,7 +9494,7 @@ window.__ModuleLoader__.load({
         setBytes(undefined)
         setDimensions(undefined)
         void (async () => {
-          const data = await readImageBytes(remote, sessionId, path, signal)
+          const data = await readImageBytesWhenConnected(remote, sessionId, path, signal)
           if (!alive) return
           if (data.tooLarge === true) {
             setStatus('tooLarge')
@@ -9287,7 +9657,7 @@ window.__ModuleLoader__.load({
         setBytes(undefined)
         docRef.current = null
         void (async () => {
-          const data = await readImageBytes(remote, sessionId, path, signal)
+          const data = await readImageBytesWhenConnected(remote, sessionId, path, signal)
           if (!alive) return
           if (data.tooLarge === true) {
             setStatus('tooLarge')
@@ -10044,6 +10414,37 @@ window.__ModuleLoader__.load({
         // is a rename and must keep the edited text and undo history.
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [sessionId])
+
+      // A restored SSH document may mount before its connection is back: retry
+      // the initial read for a couple of minutes instead of staying in error.
+      useEffect(() => {
+        if (status !== 'error' || parseSshPath(path) === null) return undefined
+        let attempts = 0
+        let cancelled = false
+        const timer = window.setInterval(async () => {
+          attempts += 1
+          if (attempts > 40) {
+            window.clearInterval(timer)
+            return
+          }
+          const data = await readRef.current()
+          if (cancelled || !alive.current || data.error !== undefined || data.tooLarge === true) return
+          window.clearInterval(timer)
+          textRef.current = data.text
+          setPreviewText(data.text)
+          hashRef.current = data.hash
+          setEncoding(data.encoding)
+          setEol(data.eol)
+          setBytes(data.bytes)
+          if (typeof data.mtime === 'number') mtimeRef.current = data.mtime
+          loadedRef.current = true
+          setStatus('ready')
+        }, 3000)
+        return () => {
+          cancelled = true
+          window.clearInterval(timer)
+        }
+      }, [status, path])
 
       /** Position the floating "Add to Chat" button at the live selection. */
       const refreshSelection = useCallback((view) => {
@@ -11467,6 +11868,31 @@ window.__ModuleLoader__.load({
         [address, props.sessionId],
       )
       const linkSent = useRef(false)
+      const [restore, setRestore] = useState(undefined)
+
+      // The profile keeps terminal tabs and expanded folders; it survives a
+      // page reload, a changed port and a browser without local storage.
+      useEffect(() => {
+        let cancelled = false
+        void (async () => {
+          let stored = {}
+          try {
+            const result = await runFileAction(props.remote, props.sessionId, {
+              action: 'ui-state',
+              op: 'get',
+            }, 10000)
+            if (result?.ok) {
+              const parsed = JSON.parse(result.text)
+              if (parsed !== null && typeof parsed === 'object'
+                && parsed.state !== null && typeof parsed.state === 'object') {
+                stored = parsed.state
+              }
+            }
+          } catch { /* an older host: browser storage is the fallback */ }
+          if (!cancelled) setRestore(stored)
+        })()
+        return () => { cancelled = true }
+      }, [props.remote, props.sessionId])
 
       useEffect(() => {
         if (linkTarget === null || linkSent.current) return
@@ -11481,12 +11907,14 @@ window.__ModuleLoader__.load({
       }, [linkTarget, info, props.sessionId])
 
       if (linkTarget !== null) return null
+      if (restore === undefined) return null
       return h(PanelBoundary, null, h(IdePanel, {
         sessionId: props.sessionId,
         remote: props.remote,
         t,
         signal: info?.tab?.signal,
         insertChatRefs: props.insertChatRefs,
+        restore,
       }))
     }
 

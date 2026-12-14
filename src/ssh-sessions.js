@@ -76,6 +76,8 @@ export function startSshSessions(ctx, translate) {
   let connectPassphraseEl = null
   let connectKeyHintEl = null
   let connectErrorEl = null
+  let connectStatusEl = null
+  let connectGoEl = null
   let hostkeyDialogEl = null
   let hostkeyTextEl = null
   let hostkeyErrorEl = null
@@ -310,6 +312,8 @@ export function startSshSessions(ctx, translate) {
     connectPassphraseEl.value = ''
     if (connectKeyEl) connectKeyEl.value = ''
     connectErrorEl.textContent = ''
+    if (connectStatusEl) connectStatusEl.textContent = ''
+    resetPasswordVisibility()
     if (keyMode) {
       connectKeyHintEl.textContent = connection.hasKey
         ? t('sshKeyHintSaved')
@@ -327,34 +331,78 @@ export function startSshSessions(ctx, translate) {
     else connectDialogEl.removeAttribute('open')
   }
 
+  let connectBusy = false
+
   async function submitConnect() {
     const pending = pendingConnect
-    if (!pending || !pending.connection) return
+    if (!pending || !pending.connection || connectBusy) return
     const connection = pending.connection
     connectErrorEl.textContent = ''
-    let keyContent = ''
-    if (connection.auth === 'key' && connectKeyEl && connectKeyEl.files && connectKeyEl.files[0]) {
-      keyContent = await connectKeyEl.files[0].text()
+    // Show the attempt at once: a wrong password and the host key prompt can
+    // take seconds before the host answers.
+    connectBusy = true
+    if (connectStatusEl) connectStatusEl.textContent = t('sshAttempting')
+    if (connectGoEl) {
+      connectGoEl.disabled = true
+      connectGoEl.textContent = t('sshConnecting')
     }
-    const credentials = {
-      password: connectPasswordEl ? connectPasswordEl.value : '',
-      passphrase: connectPassphraseEl ? connectPassphraseEl.value : '',
-      keyContent,
+    const cancelButton = connectDialogEl ? connectDialogEl.querySelector('.c-cancel') : null
+    if (cancelButton) cancelButton.disabled = true
+    try {
+      let keyContent = ''
+      if (connection.auth === 'key' && connectKeyEl && connectKeyEl.files && connectKeyEl.files[0]) {
+        keyContent = await connectKeyEl.files[0].text()
+      }
+      const credentials = {
+        password: connectPasswordEl ? connectPasswordEl.value : '',
+        passphrase: connectPassphraseEl ? connectPassphraseEl.value : '',
+        keyContent,
+      }
+      const result = await connect(connection, credentials)
+      if (result && result.ok === true) {
+        pendingConnect = null
+        closeConnectDialog()
+        await refresh()
+        return
+      }
+      if (result && result.needsHostKey) {
+        pendingConnect = { connection, ...credentials }
+        closeConnectDialog()
+        openHostKeyDialog(connection, result)
+        return
+      }
+      connectErrorEl.textContent = errorText(result)
+    } finally {
+      connectBusy = false
+      if (connectStatusEl) connectStatusEl.textContent = ''
+      if (connectGoEl) {
+        connectGoEl.disabled = false
+        connectGoEl.textContent = t('sshConnect')
+      }
+      if (cancelButton) cancelButton.disabled = false
     }
-    const result = await connect(connection, credentials)
-    if (result && result.ok === true) {
-      pendingConnect = null
-      closeConnectDialog()
-      await refresh()
-      return
+  }
+
+  function setEyeState(button, input, visible) {
+    input.type = visible ? 'text' : 'password'
+    button.setAttribute('aria-pressed', visible ? 'true' : 'false')
+    const label = t(visible ? 'sshHidePassword' : 'sshShowPassword')
+    button.title = label
+    button.setAttribute('aria-label', label)
+  }
+
+  function togglePasswordVisibility(button) {
+    const input = button.parentElement && button.parentElement.querySelector('input')
+    if (!input) return
+    setEyeState(button, input, input.type === 'password')
+  }
+
+  function resetPasswordVisibility() {
+    if (!shadow) return
+    for (const button of shadow.querySelectorAll('.pwd-eye')) {
+      const input = button.parentElement && button.parentElement.querySelector('input')
+      if (input) setEyeState(button, input, false)
     }
-    if (result && result.needsHostKey) {
-      pendingConnect = { connection, ...credentials }
-      closeConnectDialog()
-      openHostKeyDialog(connection, result)
-      return
-    }
-    connectErrorEl.textContent = errorText(result)
   }
 
   function openHostKeyDialog(connection, result) {
@@ -692,12 +740,18 @@ export function startSshSessions(ctx, translate) {
       '.field span{font-size:12px;opacity:.65;}',
       '.field input{height:30px;padding:0 8px;border-radius:6px;color:inherit;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 4%,transparent);outline:none;}',
       '.field input:focus{border-color:color-mix(in srgb,currentColor 45%,transparent);}',
+      '.pwd-wrap{position:relative;display:block;}',
+      '.pwd-wrap input{width:100%;padding-right:34px;}',
+      '.pwd-eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;opacity:.55;cursor:pointer;}',
+      '.pwd-eye:hover,.pwd-eye[aria-pressed="true"]{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.auth{display:flex;gap:14px;margin:4px 0 12px;font-size:13px;}',
       '.auth label,.key-mode label{display:flex;align-items:center;gap:6px;cursor:pointer;}',
       '.key-box{border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:8px;padding:10px 10px 0;margin-bottom:8px;}',
       '.key-mode{display:flex;gap:14px;font-size:12px;margin:2px 0 10px;}',
       '.hint{font-size:11px;line-height:16px;opacity:.55;margin:0 0 8px;}',
       '.form-error{min-height:16px;font-size:12px;color:#e5534b;margin-bottom:8px;}',
+      '.form-status{min-height:16px;font-size:12px;opacity:.7;margin-bottom:6px;}',
+      '.form-status:empty{display:none;}',
       '.actions{display:flex;justify-content:flex-end;gap:8px;}',
       '.btn{appearance:none;height:30px;padding:0 12px;border-radius:6px;cursor:pointer;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:transparent;color:inherit;}',
       '.btn:hover{background:color-mix(in srgb,currentColor 8%,transparent);}',
@@ -749,12 +803,13 @@ export function startSshSessions(ctx, translate) {
       '<dialog class="modal connect-modal">',
       '<div class="card">',
       '<div class="card-title connect-title">' + escapeHtml(t('sshConnect')) + '</div>',
-      '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><input class="c-password" type="password" autocomplete="off"></label>',
+      '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><span class="pwd-wrap"><input class="c-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '<div class="row-key">',
       '<div class="hint key-hint"></div>',
       '<label class="field"><span>' + escapeHtml(t('sshKeyOtherFile')) + '</span><input class="c-key" type="file"></label>',
-      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><input class="c-passphrase" type="password" autocomplete="off"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><span class="pwd-wrap"><input class="c-passphrase" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '</div>',
+      '<div class="form-status c-status"></div>',
       '<div class="form-error c-error"></div>',
       '<div class="actions">',
       '<button class="btn c-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
@@ -803,6 +858,8 @@ export function startSshSessions(ctx, translate) {
     connectPassphraseEl = shadow.querySelector('.c-passphrase')
     connectKeyHintEl = shadow.querySelector('.key-hint')
     connectErrorEl = shadow.querySelector('.c-error')
+    connectStatusEl = shadow.querySelector('.c-status')
+    connectGoEl = shadow.querySelector('.c-go')
     hostkeyDialogEl = shadow.querySelector('.hk-modal')
     hostkeyTextEl = shadow.querySelector('.hk-text')
     hostkeyErrorEl = shadow.querySelector('.hk-error')
@@ -847,6 +904,9 @@ export function startSshSessions(ctx, translate) {
     if (connectCancel) connectCancel.addEventListener('click', closeConnectDialog)
     const connectGo = shadow.querySelector('.c-go')
     if (connectGo) connectGo.addEventListener('click', () => { void submitConnect() })
+    for (const eye of shadow.querySelectorAll('.pwd-eye')) {
+      eye.addEventListener('click', () => togglePasswordVisibility(eye))
+    }
     if (connectDialogEl) {
       connectDialogEl.addEventListener('click', (event) => { if (event.target === connectDialogEl) closeConnectDialog() })
       connectDialogEl.addEventListener('keydown', (event) => {

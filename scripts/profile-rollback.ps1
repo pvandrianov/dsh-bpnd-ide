@@ -68,6 +68,16 @@ $profileDir = Join-Path $dshHome (Join-Path 'profiles' $ProfileName)
 
 if (-not (Test-Path -LiteralPath $profileDir)) { throw "Profile directory not found: $profileDir" }
 
+# Copy the contents, not the directory itself: Copy-Item -Destination <existing
+# dir> -Recurse nests the source inside it (src\src, refs\refs, local\local).
+function Copy-DirectoryContents([string]$Source, [string]$Target) {
+  if (-not (Test-Path -LiteralPath $Source)) { return }
+  New-Item -ItemType Directory -Force -Path $Target | Out-Null
+  foreach ($child in Get-ChildItem -LiteralPath $Source -Force) {
+    Copy-Item -LiteralPath $child.FullName -Destination $Target -Recurse -Force
+  }
+}
+
 if (-not $Force) {
   $running = @(Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.ProcessName -like '*DeepSeek*' })
@@ -156,7 +166,7 @@ if (-not $PluginOnly) {
   }
   $srcLocal = Join-Path $profileBackup 'local'
   if (Test-Path -LiteralPath $srcLocal) {
-    Copy-Item -LiteralPath $srcLocal -Destination (Join-Path $profileDir 'local') -Recurse -Force
+    Copy-DirectoryContents $srcLocal (Join-Path $profileDir 'local')
   }
 
   $pkgPath = Join-Path $profileDir 'package.json'
@@ -173,13 +183,9 @@ if (Test-Path -LiteralPath $pluginBackup) {
     }
   }
   $src = Join-Path $pluginBackup 'src'
-  if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src') -Recurse -Force
-  }
+  Copy-DirectoryContents $src (Join-Path $repoRoot 'src')
   $src = Join-Path $pluginBackup 'locale'
-  if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'locale') -Recurse -Force
-  }
+  Copy-DirectoryContents $src (Join-Path $repoRoot 'locale')
 } else {
   Write-Warning "Backup has no plugin\ directory; only the profile was restored."
 }
@@ -196,7 +202,7 @@ if ($RestoreGit) {
     }
     $src = Join-Path $gitBackup 'refs'
     if (Test-Path -LiteralPath $src) {
-      Copy-Item -LiteralPath $src -Destination (Join-Path $gitDir 'refs') -Recurse -Force
+      Copy-DirectoryContents $src (Join-Path $gitDir 'refs')
     }
   } else {
     Write-Warning "Backup has no git\ directory; git metadata was not restored."
@@ -211,12 +217,18 @@ if (-not (Test-Path -LiteralPath $node)) {
   $node = $command.Source
 }
 
-foreach ($name in @('index.js', 'client.js', 'src\ssh-host.js', 'src\copy.js', 'src\roots.js')) {
-  $file = Join-Path $repoRoot $name
-  if (Test-Path -LiteralPath $file) {
-    & $node --check $file
-    if ($LASTEXITCODE -ne 0) { throw "node --check failed for $name after restore." }
+# Check every source the installed panel is built from, not just a fixed list:
+# new src modules must not slip into a backup without syntax validation.
+$checks = @('index.js', 'client.js')
+$srcDir = Join-Path $repoRoot 'src'
+if (Test-Path -LiteralPath $srcDir) {
+  foreach ($file in Get-ChildItem -LiteralPath $srcDir -Recurse -Filter '*.js' -File) {
+    $checks += 'src\' + $file.FullName.Substring($srcDir.Length + 1)
   }
+}
+foreach ($name in $checks) {
+  & $node --check (Join-Path $repoRoot $name)
+  if ($LASTEXITCODE -ne 0) { throw "node --check failed for $name after restore." }
 }
 
 $linkPath = Join-Path $profileDir 'node_modules\dsh-bpnd-ide'

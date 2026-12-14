@@ -66,7 +66,14 @@ if ($backups.Count -eq 0) {
     'plugin\index.js',
     'plugin\src\client.js',
     'plugin\src\ssh-host.js',
+    'plugin\src\ssh-agent.js',
+    'plugin\src\ssh-binding.js',
+    'plugin\src\ssh-sessions.js',
+    'plugin\src\settings-migrations.js',
+    'plugin\src\seti-icons.js',
+    'plugin\src\roots.js',
     'plugin\src\copy.js',
+    'plugin\src\pdf-worker.data.js',
     'plugin\src\xterm-css.data.js'
   )
   foreach ($name in $required) {

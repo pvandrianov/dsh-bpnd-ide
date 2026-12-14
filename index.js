@@ -252,6 +252,84 @@ async function saveRoots() {
   }
 }
 
+/** Path of the profile-owned panel state (terminal tabs, expanded folders). */
+function uiStateStorePath() {
+  const override = process.env.BPND_IDE_UI_STATE_FILE
+  if (typeof override === 'string' && override !== '') return override
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir !== '') {
+    return join(profileDir, 'bpnd-ide', 'ui-state.json')
+  }
+  const profile = process.env.DSH_PROFILE ?? 'desktop'
+  return join(homedir(), '.dsh', 'profiles', profile, 'bpnd-ide', 'ui-state.json')
+}
+
+/** Read the panel state; a missing or broken file reads as empty. */
+async function loadUiState() {
+  let text
+  try {
+    text = await readFile(uiStateStorePath(), 'utf8')
+  } catch {
+    return { sessions: {} }
+  }
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed !== null && typeof parsed === 'object' && parsed.sessions !== null
+      && typeof parsed.sessions === 'object' && !Array.isArray(parsed.sessions)) {
+      return { sessions: parsed.sessions }
+    }
+  } catch { /* a broken file is replaced on the next save */ }
+  return { sessions: {} }
+}
+
+/** Write the panel state atomically: the profile survives restarts and ports. */
+async function saveUiState(doc) {
+  const file = uiStateStorePath()
+  const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(temporary, JSON.stringify(doc), 'utf8')
+    await rename(temporary, file)
+    return true
+  } catch (error) {
+    console.warn('[bpnd-ide] cannot persist panel state:', error)
+    try { await unlink(temporary) } catch { /* never created */ }
+    return false
+  }
+}
+
+const UI_STATE_MAX_SESSIONS = 50
+const UI_STATE_MAX_BYTES = 256 * 1024
+
+/** Restore payload of one session: terminal tabs, expanded folders, SSH trees. */
+async function uiStateAction(ctx, invocation, request) {
+  const requested = typeof request?.sessionId === 'string' && request.sessionId !== '' ? request.sessionId : ''
+  const agentId = typeof invocation?.agent?.id === 'string' ? invocation.agent.id : ''
+  const sessionId = requested !== '' ? requested : agentId
+  if (!/^[A-Za-z0-9_.-]{1,128}$/u.test(sessionId)) return { kind: 'error', text: 'invalid-request' }
+  if (request?.op === 'get') {
+    const doc = await loadUiState()
+    return { kind: 'ok', text: JSON.stringify({ ok: true, state: doc.sessions[sessionId] ?? {} }) }
+  }
+  if (request?.op === 'patch') {
+    const patch = request.patch
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { kind: 'error', text: 'invalid-request' }
+    }
+    if (JSON.stringify(patch).length > UI_STATE_MAX_BYTES) return { kind: 'error', text: 'too-large' }
+    const doc = await loadUiState()
+    const previous = doc.sessions[sessionId]
+    const merged = { ...(previous !== null && typeof previous === 'object' ? previous : {}), ...patch }
+    delete doc.sessions[sessionId]
+    doc.sessions[sessionId] = merged
+    const keys = Object.keys(doc.sessions)
+    for (const key of keys.slice(0, Math.max(0, keys.length - UI_STATE_MAX_SESSIONS))) delete doc.sessions[key]
+    const saved = await saveUiState(doc)
+    return saved ? { kind: 'ok', text: JSON.stringify({ ok: true }) } : { kind: 'error', text: 'write-failed' }
+  }
+  return { kind: 'error', text: 'invalid-request' }
+}
+
 /** Cordis service used to grant write access to a live Session; optional. */
 let sandboxPolicy
 
@@ -1385,6 +1463,7 @@ async function handleCommand(ctx, invocation) {
   if (request?.action === 'copy-item') return copyItemAction(ctx, invocation, request)
   if (request?.action === 'roots') return rootsInfo(ctx, invocation)
   if (request?.action === 'ssh-binding') return sshBinding(ctx, invocation, request)
+  if (request?.action === 'ui-state') return uiStateAction(ctx, invocation, request)
   if (request?.action === 'pick') return pickDirectory(ctx, invocation)
   if (request?.action === 'attach') return attachRoot(ctx, invocation, request)
   if (request?.action === 'roots-sync') return syncRoots(ctx, invocation, request)
@@ -1556,4 +1635,5 @@ export const __internals = {
   rootsInfo,
   syncRoots,
   sshBinding,
+  uiState: uiStateAction,
 }
