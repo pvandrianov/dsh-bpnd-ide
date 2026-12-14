@@ -1208,9 +1208,6 @@ window.__ModuleLoader__.load({
 
     /** How one opened file is presented: text, markdown preview, html, image. */
     function viewKindOf(path) {
-      // Remote SSH files open in the text editor in this slice; images and PDFs
-      // still read through the local workspace service.
-      if (parseSshPath(path) !== null) return 'text'
       const extension = extensionOf(path)
       if (IMAGE_EXTENSIONS.has(extension)) return 'image'
       if (PDF_EXTENSIONS.has(extension)) return 'pdf'
@@ -1235,34 +1232,66 @@ window.__ModuleLoader__.load({
       return DOMPurify.sanitize(marked.parse(text), { USE_PROFILES: { html: true } })
     }
 
-    /** Read image bytes in bounded windows; the Remote refuses one window above 2 MiB. */
+    /**
+     * Read image or PDF bytes in bounded windows. Local files go through the
+     * workspace service, remote `ssh://` files through the SSH bridge; both
+     * are read in PAGE_CHUNK slices so a big file never arrives as one body.
+     */
     async function readImageBytes(remote, sessionId, path, signal) {
+      const ssh = parseSshPath(path)
       const readBytes = remote?.workspaceFiles?.readBytes
-      if (typeof readBytes !== 'function') return { error: 'unavailable' }
+      if (ssh === null && typeof readBytes !== 'function') return { error: 'unavailable' }
       const parts = []
       let offset = 0
       let size
       try {
         for (let page = 0; page < 64; page += 1) {
-          const result = await readBytes(
-            sessionId,
-            path,
-            { range: { offset, length: PAGE_CHUNK } },
-            signal,
-          )
-          if (!result || result.ok !== true) {
-            return { error: 'read-failed', code: result?.error?.code }
+          let data
+          let eof
+          let pageSize
+          if (ssh !== null) {
+            if (signal?.aborted) return { error: 'request-failed' }
+            const result = await sshBridge('fs', {
+              id: ssh.connectionId,
+              sub: 'read',
+              path: ssh.path,
+              offset,
+              length: PAGE_CHUNK,
+            })
+            if (!result?.ok) return { error: 'read-failed', code: result?.code }
+            let value
+            try { value = JSON.parse(result.text) } catch { return { error: 'read-failed' } }
+            pageSize = value?.bytes
+            eof = value?.eof === true
+            data = new Uint8Array()
+            if (value?.data) {
+              try { data = Uint8Array.from(atob(value.data), (char) => char.charCodeAt(0)) } catch {
+                return { error: 'read-failed' }
+              }
+            }
+          } else {
+            const result = await readBytes(
+              sessionId,
+              path,
+              { range: { offset, length: PAGE_CHUNK } },
+              signal,
+            )
+            if (!result || result.ok !== true) {
+              return { error: 'read-failed', code: result?.error?.code }
+            }
+            const value = result.value
+            if (value === undefined || value === null) return { error: 'read-failed' }
+            pageSize = value.bytes
+            eof = value.eof === true
+            data = asBytes(value.data)
+            if (data === undefined) return { error: 'read-failed' }
           }
-          const value = result.value
-          if (value === undefined || value === null) return { error: 'read-failed' }
-          if (typeof value.bytes === 'number') size = value.bytes
+          if (typeof pageSize === 'number') size = pageSize
           if (size !== undefined && size > IMAGE_LIMIT) return { tooLarge: true, size }
-          const data = asBytes(value.data)
-          if (data === undefined) return { error: 'read-failed' }
           parts.push(data)
           offset += data.length
           if (offset > IMAGE_LIMIT) return { tooLarge: true, size }
-          if (value.eof === true || data.length === 0) break
+          if (eof || data.length === 0) break
         }
       } catch (cause) {
         return { error: String(cause?.message ?? cause) || 'read-failed' }
