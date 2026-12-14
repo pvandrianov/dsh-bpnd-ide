@@ -1379,12 +1379,16 @@ window.__ModuleLoader__.load({
       const folder = item.kind === 'folder'
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
+      // The chip keeps the `@ssh://…` token for the panel's own openReference
+      // handler; the message carries the resource address, because that is the
+      // form the chat renders as a clickable link.
+      const ssh = parseSshPath(item.path)
       return {
         source: 'reference',
         ref: token,
         label: folder ? `${name}/` : name,
         appearance: folder ? 'folder' : 'file',
-        clipboardText: token,
+        clipboardText: ssh === null ? token : sshAddressOf(ssh.connectionId, ssh.path),
       }
     }
 
@@ -1613,6 +1617,30 @@ window.__ModuleLoader__.load({
      * (`#L12:4`). A chat link without a fragment opens the file at the top.
      */
     function linkTargetOf(address, sessionId) {
+      if (typeof address === 'string' && address.startsWith('dsh-resource://ssh/')) {
+        const rest = address.slice('dsh-resource://ssh/'.length)
+        const slash = rest.indexOf('/')
+        if (slash < 0) return null
+        let connectionId
+        let remote
+        try {
+          connectionId = decodeURIComponent(rest.slice(0, slash))
+          remote = rest.slice(slash + 1).split('/').map((part) => decodeURIComponent(part)).join('/')
+        } catch {
+          return null
+        }
+        if (connectionId === '' || remote === '') return null
+        let line = 1
+        let column = 1
+        const fragment = /#L(\d+)(?::(\d+))?/.exec(remote)
+        if (fragment !== null) {
+          line = Number(fragment[1])
+          column = Number(fragment[2] ?? 1)
+          remote = remote.slice(0, fragment.index)
+        }
+        if (remote === '') return null
+        return { path: sshPathOf(connectionId, remote), line, column }
+      }
       if (typeof address !== 'string' || !address.startsWith(FILE_ADDRESS_PREFIX)) return null
       const parts = address.slice(FILE_ADDRESS_PREFIX.length).split('/')
       if (parts.length < 3 || parts[0] !== 'session') return null
@@ -1639,6 +1667,12 @@ window.__ModuleLoader__.load({
       }
       if (path === '') return null
       return { path, line, column }
+    }
+
+    /** Clickable DSH address of one remote file, the form chat links use. */
+    function sshAddressOf(connectionId, path) {
+      const encoded = String(path).split('/').map((part) => encodeURIComponent(part)).join('/')
+      return `dsh-resource://ssh/${encodeURIComponent(connectionId)}/${encoded}`
     }
 
     /**
@@ -3218,7 +3252,7 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root. The parent SshFolders owns the list of
      * workspace bindings; this component owns only one session tree.
      */
-    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached }) {
+    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onReferenceDrag }) {
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
@@ -3492,12 +3526,17 @@ window.__ModuleLoader__.load({
               draggable: true,
               onDragStart: (event) => {
                 event.dataTransfer.effectAllowed = 'copy'
+                const reference = sshPathOf(id, path)
+                event.dataTransfer.setData('text/plain', referenceToken(reference, isDir))
                 setCopyPayload(event, {
                   kind: 'ssh',
                   connectionId: id,
                   path,
                   itemKind: isDir ? 'dir' : 'file',
                 })
+                if (typeof onReferenceDrag === 'function') {
+                  onReferenceDrag([{ path: reference, kind: isDir ? 'folder' : 'file' }])
+                }
               },
               onDragOver: isDir
                 ? (event) => {
@@ -3686,7 +3725,12 @@ window.__ModuleLoader__.load({
           onDragStart: connected && rootTarget !== ''
             ? (event) => {
               event.dataTransfer.effectAllowed = 'copy'
+              const reference = sshPathOf(id, rootTarget)
+              event.dataTransfer.setData('text/plain', referenceToken(reference, true))
               setCopyPayload(event, { kind: 'ssh', connectionId: id, path: rootTarget, itemKind: 'dir' })
+              if (typeof onReferenceDrag === 'function') {
+                onReferenceDrag([{ path: reference, kind: 'folder' }])
+              }
             }
             : undefined,
           onDragOver: connected && rootTarget !== ''
@@ -3931,7 +3975,7 @@ window.__ModuleLoader__.load({
      * All SSH roots attached to this workspace. The binding file holds a list;
      * each session renders its own header, root and tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag }) {
       const [bindings, setBindings] = useState([])
       const [connections, setConnections] = useState([])
       const alive = useRef(true)
@@ -3982,6 +4026,7 @@ window.__ModuleLoader__.load({
           onOpen,
           onCrossDrop,
           onOpenTerminal,
+          onReferenceDrag,
           onDetached: (connectionId) => {
             setBindings((prev) => prev.filter((item) => item.connectionId !== connectionId))
           },
@@ -6591,6 +6636,7 @@ window.__ModuleLoader__.load({
             onOpen: open,
             onCrossDrop: startCrossCopy,
             onOpenTerminal: openTerminal,
+            onReferenceDrag: startReferenceDrag,
           }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
@@ -11346,7 +11392,12 @@ window.__ModuleLoader__.load({
           // `#L` line revealed) instead of handing the address to another viewer.
           // The second pattern is the same set of files and is only longer, so
           // the router prefers us to a type that claims `session/**` as well.
-          patterns: ['dsh-resource://file/session/**', 'dsh-resource://file/session/**/*'],
+          patterns: [
+            'dsh-resource://file/session/**',
+            'dsh-resource://file/session/**/*',
+            'dsh-resource://ssh/**',
+            'dsh-resource://ssh/**/*',
+          ],
           priority: 'extension',
           // Tree clicks never go through routing: they open in this panel's own
           // document area, so the claimed addresses only serve chat links.
