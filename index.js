@@ -42,6 +42,8 @@ import {
   withRemote,
 } from './src/ssh-host.js'
 import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './src/copy.js'
+import { CONNECTION_ID_RE, readBinding, writeBinding } from './src/ssh-binding.js'
+import { createSshTool } from './src/ssh-agent.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -131,11 +133,6 @@ async function resolveParent(baseReal, dir) {
   }
 }
 
-/** Project-local SSH binding: `<workspace>/.bpnd-ide/workspace.json`. */
-const SSH_BINDING_DIR = '.bpnd-ide'
-const SSH_BINDING_FILE = 'workspace.json'
-const SSH_BINDING_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
-
 /**
  * Read or write the SSH binding of the receiving Session's workspace. The file
  * holds only the connection id, the chosen root and a timestamp: profiles and
@@ -144,41 +141,8 @@ const SSH_BINDING_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
 async function sshBinding(ctx, invocation, request) {
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
-  const dir = join(workspace.baseReal, SSH_BINDING_DIR)
-  const file = join(dir, SSH_BINDING_FILE)
-
-  const read = async () => {
-    try {
-      const parsed = JSON.parse(await readFile(file, 'utf8'))
-      const value = parsed && typeof parsed === 'object' ? parsed : {}
-      const source = Array.isArray(value.ssh)
-        ? value.ssh
-        : (value.ssh && typeof value.ssh === 'object' ? [value.ssh] : [])
-      const seen = new Set()
-      const ssh = []
-      for (const item of source) {
-        if (item === null || typeof item !== 'object') continue
-        if (typeof item.connectionId !== 'string' || !SSH_BINDING_ID_RE.test(item.connectionId)) continue
-        if (seen.has(item.connectionId)) continue
-        seen.add(item.connectionId)
-        ssh.push({
-          connectionId: item.connectionId,
-          root: typeof item.root === 'string' ? item.root.slice(0, 1024) : '',
-          attachedAt: typeof item.attachedAt === 'string' ? item.attachedAt : '',
-        })
-      }
-      return { version: 2, ssh }
-    } catch {
-      return { version: 2, ssh: [] }
-    }
-  }
-
-  const write = async (ssh) => {
-    await mkdir(dir, { recursive: true })
-    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(temporary, JSON.stringify({ version: 2, ssh }, null, 2) + '\n', 'utf8')
-    await rename(temporary, file)
-  }
+  const read = () => readBinding(workspace.baseReal)
+  const write = (ssh) => writeBinding(workspace.baseReal, ssh)
 
   if (request?.op === 'get') {
     const value = await read()
@@ -213,7 +177,7 @@ async function sshBinding(ctx, invocation, request) {
   }
 
   if (request?.op === 'set') {
-    const connectionId = typeof request.connectionId === 'string' && SSH_BINDING_ID_RE.test(request.connectionId)
+    const connectionId = typeof request.connectionId === 'string' && CONNECTION_ID_RE.test(request.connectionId)
       ? request.connectionId
       : ''
     if (connectionId === '') return { kind: 'error', text: 'invalid-connection' }
@@ -1568,6 +1532,13 @@ export function apply(ctx, config) {
       recordInput: false,
       handler: (invocation) => handleCommand(child, invocation),
     }), 'bpnd-ide: create command')
+  })
+
+  // The model-facing entry point of the same SSH layer. It registers through
+  // `ctx.tools`, so the Agent sees `bpnd_ssh` in its tool list and the tool
+  // runs Host-side against sessions attached to the Session's workspace.
+  ctx.inject(['tools', 'sessions'], (child) => {
+    child.effect(() => child.tools.register(createSshTool(child)), 'bpnd-ide: agent ssh tool')
   })
 }
 

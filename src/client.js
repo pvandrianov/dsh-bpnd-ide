@@ -3232,6 +3232,8 @@ window.__ModuleLoader__.load({
       const [edit, setEdit] = useState(null)
       const [removeTarget, setRemoveTarget] = useState(null)
       const alive = useRef(true)
+      /** Latest "reload every listed folder" closure for timers and the header. */
+      const reloadRef = useRef(() => {})
       const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
 
@@ -3306,17 +3308,45 @@ window.__ModuleLoader__.load({
         })()
       }, [binding, connected, id, rootPath])
 
-      // A copy changes the tree behind our back; reload every folder we have
-      // already listed so the new entries appear without a manual refresh.
-      useEffect(() => {
-        if (binding === null || !connected) return
+      /** Reload every folder the tree has already listed. */
+      const reloadListed = useCallback(() => {
         const paths = new Set([rootPath || binding.root || ''])
         for (const key of children.keys()) {
           const sep = key.indexOf('\u0000')
           if (sep >= 0) paths.add(key.slice(sep + 1))
         }
         for (const path of paths) void load(id, path)
-      }, [refreshSerial])
+      }, [binding, children, id, load, rootPath])
+      reloadRef.current = reloadListed
+
+      // A copy changes the tree behind our back; reload every folder we have
+      // already listed so the new entries appear without a manual refresh.
+      useEffect(() => {
+        if (!connected) return
+        reloadRef.current()
+      }, [refreshSerial, connected])
+
+      // SFTP has no change feed: poll the folders already listed, so a file the
+      // agent or another tool drops on the server appears on its own. A hidden
+      // page skips the round trip; coming back to the page reloads at once.
+      useEffect(() => {
+        if (!connected) return undefined
+        const tick = () => {
+          if (document.visibilityState === 'hidden') return
+          reloadRef.current()
+        }
+        const timer = window.setInterval(tick, 5000)
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') reloadRef.current()
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        window.addEventListener('focus', onVisible)
+        return () => {
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+          window.removeEventListener('focus', onVisible)
+        }
+      }, [connected])
 
       const toggle = (id, path) => {
         const key = keyOf(id, path)
@@ -3618,6 +3648,16 @@ window.__ModuleLoader__.load({
                 void toggleRoot()
               },
             }, rootPath === homePath ? '~' : '/') : null,
+            connected ? h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-refresh',
+              title: t('refresh'),
+              'aria-label': t('refresh'),
+              onClick: (event) => {
+                event.stopPropagation()
+                reloadRef.current()
+              },
+            }, h(RefreshIcon)) : null,
             h('span', { className: 'bpnd-att-badge' }, 'SSH'),
             h('button', {
               type: 'button',
@@ -3712,6 +3752,13 @@ window.__ModuleLoader__.load({
                 onOpenTerminal({ id, title: connection?.title ?? title })
               },
             }, t('sshOpenTerminal')) : null,
+            connected ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                reloadRef.current()
+              },
+            }, t('refresh')) : null,
             connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -3754,6 +3801,13 @@ window.__ModuleLoader__.load({
                   onOpenTerminal({ id, title: connection?.title ?? title })
                 },
               }, t('sshOpenTerminal')) : null,
+              connected ? h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  reloadRef.current()
+                },
+              }, t('refresh')) : null,
               connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -4173,6 +4227,28 @@ window.__ModuleLoader__.load({
         if (refreshSerial === 0) return
         refreshRef.current()
       }, [refreshSerial])
+
+      // A safety net for the change feed: the Host stream can end silently, and
+      // then the tree stayed frozen until a manual refresh. Re-reading the
+      // folders already listed is cheap, so poll them while the page is visible
+      // and refresh at once when the page becomes visible again.
+      useEffect(() => {
+        const tick = () => {
+          if (document.visibilityState === 'hidden') return
+          refreshRef.current()
+        }
+        const timer = window.setInterval(tick, 5000)
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') refreshRef.current()
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        window.addEventListener('focus', onVisible)
+        return () => {
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+          window.removeEventListener('focus', onVisible)
+        }
+      }, [])
 
       // Expand the folder a create action targeted, so its new child is visible.
       useEffect(() => {

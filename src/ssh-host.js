@@ -674,7 +674,7 @@ async function removeRemotePath(sftp, path) {
   await sftpCall(sftp, 'unlink', path)
 }
 
-async function fsAction(id, payload) {
+export async function fsAction(id, payload) {
   const record = records.get(id)
   if (!record || !record.client) {
     return { ok: false, code: 'not-connected', message: 'Нет активного SSH-соединения' }
@@ -884,6 +884,17 @@ async function list() {
   const connections = []
   for (const connection of doc.connections) connections.push(await publicConnection(connection))
   return { ok: true, connections, consent: await readConsent() }
+}
+
+/**
+ * Every stored profile with its live state, without secrets.
+ * The agent tool narrows this to the sessions a project has attached.
+ */
+export async function listConnections() {
+  const doc = await loadConnections()
+  const connections = []
+  for (const connection of doc.connections) connections.push(await publicConnection(connection))
+  return connections
 }
 
 async function create(body) {
