@@ -431,6 +431,8 @@ window.__ModuleLoader__.load({
         deleteFolderWarning: 'The folder and all its contents will be deleted permanently.',
         deleteError: 'Could not delete the entry',
         deleteWarning: 'The entry will be deleted permanently. Folders are deleted with all contents.',
+        deleteOpenTabs: 'These files are open in the panel. Deleting closes their tabs in every area and discards unsaved changes.',
+        deleteCloseTabs: 'Close tabs and delete',
         deleted: 'Deleted',
         rename: 'Rename',
         renameError: 'Could not rename the entry',
@@ -590,6 +592,7 @@ window.__ModuleLoader__.load({
         sshDetachTitle: 'Detach the SSH session?',
         sshDetachText: 'The session is removed from this project. The SSH connection stays active and can be attached to another workspace.',
         sshDetachConfirm: 'Detach',
+        sshDetachFailed: 'Could not detach the SSH session',
         sshAttachedElsewhere: 'attached to another workspace',
         sshMissingConnection: 'SSH connection not found',
       },
@@ -718,6 +721,8 @@ window.__ModuleLoader__.load({
         deleteFolderWarning: 'Папка будет удалена со всем содержимым. Восстановить нельзя.',
         deleteError: 'Не удалось удалить запись',
         deleteWarning: 'Запись будет удалена безвозвратно. Папки — со всем содержимым.',
+        deleteOpenTabs: 'Эти файлы открыты в панели. Удаление закроет их вкладки во всех областях и потеряет несохранённые изменения.',
+        deleteCloseTabs: 'Закрыть вкладки и удалить',
         deleted: 'Удалено',
         rename: 'Переименовать',
         renameError: 'Не удалось переименовать запись',
@@ -877,6 +882,7 @@ window.__ModuleLoader__.load({
         sshDetachTitle: 'Отсоединить SSH-сессию?',
         sshDetachText: 'Сессия будет откреплена от этого проекта. SSH-соединение останется активным, и её можно будет прикрепить к другому workspace.',
         sshDetachConfirm: 'Отсоединить',
+        sshDetachFailed: 'Не удалось отсоединить SSH-сессию',
         sshAttachedElsewhere: 'привязана к другому workspace',
         sshMissingConnection: 'SSH-подключение не найдено',
       },
@@ -3366,7 +3372,7 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root. The parent SshFolders owns the list of
      * workspace bindings; this component owns only one session tree.
      */
-    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onReferenceDrag }) {
+    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs }) {
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
@@ -3378,7 +3384,9 @@ window.__ModuleLoader__.load({
       const [dropTarget, setDropTarget] = useState(null)
       const [menu, setMenu] = useState(null)
       const [edit, setEdit] = useState(null)
-      const [removeTarget, setRemoveTarget] = useState(null)
+      const [removeTargets, setRemoveTargets] = useState(null)
+      const [selected, setSelected] = useState(() => new Set())
+      const [selectAnchor, setSelectAnchor] = useState('')
       const alive = useRef(true)
       /** Latest "reload every listed folder" closure for timers and the header. */
       const reloadRef = useRef(() => {})
@@ -3386,6 +3394,32 @@ window.__ModuleLoader__.load({
       const connected = connection !== null && connection.state === 'connected'
 
       const keyOf = (id, path) => `${id}\u0000${path}`
+
+      /** Rows currently rendered, in visual order; the basis of range selection. */
+      const visibleRows = useCallback(() => {
+        const values = []
+        const walk = (dir) => {
+          const entries = children.get(keyOf(id, dir))
+          if (entries === undefined) return
+          for (const entry of entries) {
+            const path = joinFsPath(dir, entry.name)
+            const isDir = entry.kind === 'folder'
+            values.push({ path, isDir })
+            if (isDir && expanded.has(keyOf(id, path))) walk(path)
+          }
+        }
+        walk(rootPath || binding.root || '')
+        return values
+      }, [binding, children, expanded, id, rootPath])
+
+      /** Open the delete dialog for a set of remote paths. */
+      const requestDelete = (paths, fallbackIsDir) => {
+        const rows = new Map(visibleRows().map((row) => [row.path, row.isDir]))
+        setRemoveTargets(paths.map((path) => ({
+          path,
+          isDir: rows.get(path) === true || (paths.length === 1 && fallbackIsDir === true),
+        })))
+      }
 
       useEffect(() => {
         alive.current = true
@@ -3551,20 +3585,29 @@ window.__ModuleLoader__.load({
         reloadDir(dir)
       }
 
-      const deleteTarget = async () => {
-        if (removeTarget === null) return
-        const target = removeTarget
-        setRemoveTarget(null)
-        const result = await sshBridge('fs', { id, sub: 'delete', path: target.path })
-        if (!result?.ok) {
-          const code = result?.code
-          setError(code === 'protected'
-            ? t('readOnly')
-            : `${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
-          return
+      const deleteTargets = async () => {
+        if (removeTargets === null || removeTargets.length === 0) return
+        const targets = removeTargets
+        setRemoveTargets(null)
+        for (const target of targets) {
+          const result = await sshBridge('fs', { id, sub: 'delete', path: target.path })
+          if (!result?.ok) {
+            const code = result?.code
+            setError(code === 'protected'
+              ? t('readOnly')
+              : `${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
+            return
+          }
+          if (typeof forgetDocs === 'function') forgetDocs(sshPathOf(id, target.path))
+          setSelected((prev) => {
+            if (!prev.has(target.path)) return prev
+            const next = new Set(prev)
+            next.delete(target.path)
+            return next
+          })
+          reloadDir(parentDirOf(target.path))
         }
         setActivePath('')
-        reloadDir(parentDirOf(target.path))
       }
 
       const openMenu = (event, target) => {
@@ -3580,17 +3623,17 @@ window.__ModuleLoader__.load({
       }
 
       const detach = async () => {
-        const result = await sshBridge('ssh-binding', {
-          op: 'clear',
-          connectionId: binding.connectionId,
-        })
-        if (!result?.ok) {
-          setError(t('sshAttachFailed'))
+        if (typeof onDetach !== 'function') return
+        const detached = await onDetach(binding.connectionId)
+        if (detached !== true) {
+          setError(t('sshDetachFailed'))
           return
         }
         setDetachOpen(false)
         setExpanded(new Set())
         setChildren(new Map())
+        setSelected(new Set())
+        setSelectAnchor('')
         setRootPath('')
         setError('')
         if (typeof onDetached === 'function') onDetached(binding.connectionId)
@@ -3629,7 +3672,9 @@ window.__ModuleLoader__.load({
           const isOpen = expanded.has(keyOf(id, path))
           return h(React.Fragment, { key: `${id}:${path}` },
             h('div', {
-              className: 'bpnd-att-row' + (dropTarget === path ? ' is-copy-target' : ''),
+              className: 'bpnd-att-row'
+                + (dropTarget === path ? ' is-copy-target' : '')
+                + (selected.has(path) ? ' is-selected' : ''),
               style: {
                 paddingLeft: indent(depth),
                 ...(dropTarget === path ? { background: 'rgba(76, 141, 255, 0.16)' } : null),
@@ -3637,22 +3682,49 @@ window.__ModuleLoader__.load({
               title: path,
               role: isDir ? 'treeitem' : undefined,
               'aria-expanded': isDir ? isOpen : undefined,
+              'aria-selected': selected.has(path),
+              tabIndex: 0,
+              onKeyDown: (event) => {
+                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+                  event.preventDefault()
+                  setSelected(new Set(visibleRows().map((row) => row.path)))
+                  return
+                }
+                if (event.key === 'Escape') {
+                  setSelected(new Set())
+                  setSelectAnchor('')
+                  return
+                }
+                if (event.key !== 'Delete') return
+                event.preventDefault()
+                event.stopPropagation()
+                const paths = selected.has(path) ? outermostPaths([...selected]) : [path]
+                requestDelete(paths, isDir)
+              },
               draggable: true,
               onDragStart: (event) => {
                 event.dataTransfer.effectAllowed = 'copy'
-                const reference = sshPathOf(id, path)
-                // The resource address, not the `@ssh://…` token: a composer
-                // without the bridge drops this text natively, and the address
-                // is the form the chat can open and link.
-                event.dataTransfer.setData('text/plain', sshAddressOf(id, path))
+                const rows = visibleRows()
+                const chosen = selected.has(path) && selected.size > 1
+                  ? rows.filter((row) => selected.has(row.path))
+                  : [{ path, isDir }]
+                const outer = new Set(outermostPaths(chosen.map((row) => row.path)))
+                const items = chosen.filter((row) => outer.has(row.path))
+                // The resource address is what a composer without the bridge
+                // drops natively, and the form the chat can open and link.
+                event.dataTransfer.setData('text/plain', items.map((row) => sshAddressOf(id, row.path)).join(' '))
                 setCopyPayload(event, {
                   kind: 'ssh',
                   connectionId: id,
                   path,
                   itemKind: isDir ? 'dir' : 'file',
+                  items: items.map((row) => ({ path: row.path, itemKind: row.isDir ? 'dir' : 'file' })),
                 })
                 if (typeof onReferenceDrag === 'function') {
-                  onReferenceDrag([{ path: reference, kind: isDir ? 'folder' : 'file' }])
+                  onReferenceDrag(items.map((row) => ({
+                    path: sshPathOf(id, row.path),
+                    kind: row.isDir ? 'folder' : 'file',
+                  })))
                 }
               },
               onDragOver: isDir
@@ -3687,12 +3759,33 @@ window.__ModuleLoader__.load({
                 }
                 : undefined,
               onContextMenu: (event) => openMenu(event, { path, isDir, isRoot: false }),
-              onClick: isDir
-                ? () => { setActivePath(path); toggle(id, path) }
-                : () => {
-                  setActivePath(path)
-                  if (typeof onOpen === 'function') onOpen(sshPathOf(id, path))
-                },
+              onClick: (event) => {
+                setActivePath(path)
+                if (event.ctrlKey || event.metaKey) {
+                  setSelected((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(path)) next.delete(path)
+                    else next.add(path)
+                    return next
+                  })
+                  setSelectAnchor(path)
+                  return
+                }
+                if (event.shiftKey && selectAnchor !== '') {
+                  const rows = visibleRows().map((row) => row.path)
+                  const from = rows.indexOf(selectAnchor)
+                  const to = rows.indexOf(path)
+                  if (from >= 0 && to >= 0) {
+                    const [lo, hi] = from <= to ? [from, to] : [to, from]
+                    setSelected(new Set(rows.slice(lo, hi + 1)))
+                    return
+                  }
+                }
+                setSelected(new Set([path]))
+                setSelectAnchor(path)
+                if (isDir) toggle(id, path)
+                else if (typeof onOpen === 'function') onOpen(sshPathOf(id, path))
+              },
             },
               iconTheme === ICON_THEME_VSCODE && depth > 0
                 ? h('span', { className: 'bpnd-guides', 'aria-hidden': true },
@@ -3734,6 +3827,8 @@ window.__ModuleLoader__.load({
         setRootPath(target)
         setActivePath('')
         setDropTarget(null)
+        setSelected(new Set())
+        setSelectAnchor('')
         setChildren(new Map())
         setExpanded(new Set([keyOf(id, target)]))
         void load(id, target, true)
@@ -3754,6 +3849,11 @@ window.__ModuleLoader__.load({
           && (rootTarget === payload.path || rootTarget.startsWith(`${payload.path}/`))) return false
         return true
       }
+
+      /** Open tabs a delete of the staged targets would close. */
+      const removeDocs = removeTargets !== null && typeof openDocsUnder === 'function'
+        ? openDocsUnder(removeTargets.map((target) => sshPathOf(id, target.path)))
+        : []
 
       return h('div', {
         className: 'bpnd-attached bpnd-attached-ssh',
@@ -3844,7 +3944,13 @@ window.__ModuleLoader__.load({
               event.dataTransfer.effectAllowed = 'copy'
               const reference = sshPathOf(id, rootTarget)
               event.dataTransfer.setData('text/plain', sshAddressOf(id, rootTarget))
-              setCopyPayload(event, { kind: 'ssh', connectionId: id, path: rootTarget, itemKind: 'dir' })
+              setCopyPayload(event, {
+                kind: 'ssh',
+                connectionId: id,
+                path: rootTarget,
+                itemKind: 'dir',
+                items: [{ path: rootTarget, itemKind: 'dir' }],
+              })
               if (typeof onReferenceDrag === 'function') {
                 onReferenceDrag([{ path: reference, kind: 'folder' }])
               }
@@ -3881,7 +3987,7 @@ window.__ModuleLoader__.load({
             ? (event) => openMenu(event, { path: rootTarget, isDir: true, isRoot: true })
             : undefined,
           onClick: connected
-            ? () => { setActivePath(''); toggle(id, rootTarget) }
+            ? () => { setActivePath(''); setSelected(new Set()); setSelectAnchor(''); toggle(id, rootTarget) }
             : undefined,
         },
           connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
@@ -3996,7 +4102,8 @@ window.__ModuleLoader__.load({
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
                 setMenu(null)
-                setRemoveTarget({ path: menu.path, isDir: menu.isDir })
+                const paths = selected.has(menu.path) ? outermostPaths([...selected]) : [menu.path]
+                requestDelete(paths, menu.isDir)
               },
             }, t('delete')) : null,
           ),
@@ -4043,27 +4150,34 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        removeTarget === null ? null : h('div', {
+        removeTargets === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setRemoveTarget(null)
+            if (event.target === event.currentTarget) setRemoveTargets(null)
           },
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
-            h('div', { className: 'bpnd-dialog-title' }, t('sshEntryDeleteTitle')),
-            h('div', { className: 'bpnd-dialog-sub' }, removeTarget.path),
+            h('div', { className: 'bpnd-dialog-title' }, removeTargets.length > 1
+              ? `${t('sshEntryDeleteTitle')} (${removeTargets.length})`
+              : t('sshEntryDeleteTitle')),
+            removeTargets.length === 1
+              ? h('div', { className: 'bpnd-dialog-sub' }, removeTargets[0].path)
+              : h('div', { className: 'bpnd-dialog-list' }, removeTargets.map((target) => h('div', { key: target.path }, target.path))),
             h('div', { className: 'bpnd-dialog-sub' }, t('sshEntryDeleteText')),
+            removeDocs.length === 0 ? null : h('div', { className: 'bpnd-dialog-warning' }, t('deleteOpenTabs')),
+            removeDocs.length === 0 ? null : h('div', { className: 'bpnd-dialog-list' },
+              removeDocs.map((doc) => h('div', { key: doc.path }, `${doc.path}${doc.dirty ? ' •' : ''}`))),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
                 className: 'bpnd-dialog-btn',
-                onClick: () => setRemoveTarget(null),
+                onClick: () => setRemoveTargets(null),
               }, t('cancel')),
               h('button', {
                 type: 'button',
                 className: 'bpnd-dialog-btn is-danger',
-                onClick: () => { void deleteTarget() },
-              }, t('delete')),
+                onClick: () => { void deleteTargets() },
+              }, removeDocs.length > 0 ? t('deleteCloseTabs') : t('delete')),
             ),
           ),
         ),
@@ -4097,7 +4211,7 @@ window.__ModuleLoader__.load({
      * All SSH roots attached to this workspace. The binding file holds a list;
      * each session renders its own header, root and tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs }) {
       const [bindings, setBindings] = useState([])
       const [connections, setConnections] = useState([])
       const alive = useRef(true)
@@ -4149,6 +4263,16 @@ window.__ModuleLoader__.load({
           onCrossDrop,
           onOpenTerminal,
           onReferenceDrag,
+          openDocsUnder,
+          forgetDocs,
+          onDetach: async (connectionId) => {
+            const result = await runFileAction(remote, sessionId, {
+              action: 'ssh-binding',
+              op: 'clear',
+              connectionId,
+            }, 10000)
+            return result?.ok === true
+          },
           onDetached: (connectionId) => {
             setBindings((prev) => prev.filter((item) => item.connectionId !== connectionId))
           },
@@ -4445,7 +4569,12 @@ window.__ModuleLoader__.load({
         if (!inSelection) onSelectionChange([path], path)
         event.dataTransfer.effectAllowed = 'copyMove'
         event.dataTransfer.setData('text/plain', dragItems.map((item) => referenceToken(item.path, item.kind === 'folder')).join(' '))
-        setCopyPayload(event, { kind: 'local', path, itemKind: isDir ? 'dir' : 'file' })
+        setCopyPayload(event, {
+          kind: 'local',
+          path,
+          itemKind: isDir ? 'dir' : 'file',
+          items: dragItems.map((item) => ({ path: item.path, itemKind: item.kind === 'folder' ? 'dir' : 'file' })),
+        })
         onReferenceDrag?.(dragItems)
         setDragging({ items: dragItems, source: path })
       }
@@ -5822,6 +5951,17 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      /** Open tabs that a delete of these paths (file or folder) would close. */
+      const openDocsUnder = useCallback((paths) => {
+        const values = []
+        for (const doc of docsRef.current) {
+          if (paths.some((path) => doc.path === path || doc.path.startsWith(`${path}/`))) {
+            values.push({ path: doc.path, dirty: doc.dirty === true })
+          }
+        }
+        return values
+      }, [])
+
       /** Follow a rename in every open document tab and in the active tabs. */
       const renameDocs = useCallback((oldPath, newPath) => {
         const prev = docsRef.current
@@ -6238,40 +6378,46 @@ window.__ModuleLoader__.load({
         if (confirm === null) return
         setCopyConfirm(null)
         copyStopRef.current = false
+        const groups = confirm.groups
+        const total = groups.reduce((sum, group) => sum + group.scan.items.length, 0)
         let done = 0
         let skipped = 0
         const errors = []
-        setCopyProgress({ phase: 'running', done, total: confirm.scan.items.length, current: '', errors, skipped })
-        for (const item of confirm.scan.items) {
-          if (copyStopRef.current) break
-          setCopyProgress((prev) => prev === null ? prev : { ...prev, current: item.rel === '' ? confirm.scan.name : item.rel })
-          const result = await runFileAction(remote, sessionId, {
-            action: 'copy-item',
-            source: confirm.source,
-            target: confirm.target,
-            rel: item.rel,
-            kind: item.kind,
-            replaceAll: confirm.replaceAll,
-          }, 120000)
-          if (!result?.ok) {
-            errors.push({ rel: item.rel === '' ? confirm.scan.name : item.rel, code: result?.code ?? 'copy-failed' })
-          } else {
-            let value
-            try {
-              value = JSON.parse(result.text)
-            } catch {
-              value = undefined
+        setCopyProgress({ phase: 'running', done, total, current: '', errors, skipped })
+        for (const group of groups) {
+          for (const item of group.scan.items) {
+            if (copyStopRef.current) break
+            const label = item.rel === '' ? group.scan.name : `${group.scan.name}/${item.rel}`
+            setCopyProgress((prev) => prev === null ? prev : { ...prev, current: label })
+            const result = await runFileAction(remote, sessionId, {
+              action: 'copy-item',
+              source: group.source,
+              target: confirm.target,
+              rel: item.rel,
+              kind: item.kind,
+              replaceAll: confirm.replaceAll,
+            }, 120000)
+            if (!result?.ok) {
+              errors.push({ rel: label, code: result?.code ?? 'copy-failed' })
+            } else {
+              let value
+              try {
+                value = JSON.parse(result.text)
+              } catch {
+                value = undefined
+              }
+              if (value?.status === 'skipped') skipped += 1
+              if (value?.status === 'error') errors.push({ rel: label, code: value.code ?? 'copy-failed' })
             }
-            if (value?.status === 'skipped') skipped += 1
-            if (value?.status === 'error') errors.push({ rel: item.rel === '' ? confirm.scan.name : item.rel, code: value.code ?? 'copy-failed' })
+            done += 1
+            setCopyProgress((prev) => prev === null ? prev : { ...prev, done, errors: [...errors], skipped })
           }
-          done += 1
-          setCopyProgress((prev) => prev === null ? prev : { ...prev, done, errors: [...errors], skipped })
+          if (copyStopRef.current) break
         }
         setCopyProgress({
           phase: copyStopRef.current ? 'stopped' : 'done',
           done,
-          total: confirm.scan.items.length,
+          total,
           errors,
           skipped,
         })
@@ -6309,33 +6455,40 @@ window.__ModuleLoader__.load({
 
       const startCrossCopy = async (payload, target) => {
         if (payload === null || typeof payload !== 'object') return
-        const source = payload.kind === 'local'
-          ? { kind: 'local', path: payload.path }
-          : { kind: 'ssh', connectionId: payload.connectionId, path: payload.path }
+        const chosen = Array.isArray(payload.items) && payload.items.length > 0
+          ? payload.items
+          : [{ path: payload.path, itemKind: payload.itemKind }]
+        const sources = chosen.map((item) => (payload.kind === 'local'
+          ? { kind: 'local', path: item.path }
+          : { kind: 'ssh', connectionId: payload.connectionId, path: item.path }))
         setCopyProgress({ phase: 'scanning', done: 0, total: 0, errors: [], skipped: 0 })
-        const result = await runFileAction(remote, sessionId, {
-          action: 'copy-scan',
-          source,
-          target,
-        }, 120000)
-        if (!result?.ok) {
-          const code = result?.code === undefined ? '' : ` (${result.code})`
-          setCopyProgress({ phase: 'error', message: copyErrorText(result?.code) + code, errors: [], done: 0, total: 0, skipped: 0 })
-          return
+        const groups = []
+        for (const source of sources) {
+          const result = await runFileAction(remote, sessionId, {
+            action: 'copy-scan',
+            source,
+            target,
+          }, 120000)
+          if (!result?.ok) {
+            const code = result?.code === undefined ? '' : ` (${result.code})`
+            setCopyProgress({ phase: 'error', message: copyErrorText(result?.code) + code, errors: [], done: 0, total: 0, skipped: 0 })
+            return
+          }
+          let scan
+          try {
+            scan = JSON.parse(result.text)
+          } catch {
+            setCopyProgress({ phase: 'error', message: t('copyFailed'), errors: [], done: 0, total: 0, skipped: 0 })
+            return
+          }
+          if (Array.isArray(scan.items) && scan.items.length > 0) groups.push({ source, scan })
         }
-        let scan
-        try {
-          scan = JSON.parse(result.text)
-        } catch {
-          setCopyProgress({ phase: 'error', message: t('copyFailed'), errors: [], done: 0, total: 0, skipped: 0 })
-          return
-        }
-        if (!Array.isArray(scan.items) || scan.items.length === 0) {
+        if (groups.length === 0) {
           setCopyProgress({ phase: 'done', message: t('copyNoItems'), done: 0, total: 0, errors: [], skipped: 0 })
           return
         }
         setCopyProgress(null)
-        setCopyConfirm({ source, target, scan, replaceAll: false })
+        setCopyConfirm({ target, groups, replaceAll: false })
       }
 
       const pasteInto = (dir) => {
@@ -6653,6 +6806,17 @@ window.__ModuleLoader__.load({
 
       const statusText = pasteBusy || renaming?.error || creating?.error || copyNotice?.text
         || (watchFailed ? t('watchOff') : '')
+      const copyGroups = copyConfirm === null ? [] : copyConfirm.groups
+      const copyNames = copyGroups.map((group) => group.scan.name)
+      const copyTotals = copyGroups.reduce((sum, group) => ({
+        dirs: sum.dirs + group.scan.dirs,
+        files: sum.files + group.scan.files,
+        bytes: sum.bytes + group.scan.bytes,
+        merges: sum.merges + (group.scan.merges?.length ?? 0),
+        symlinks: sum.symlinks + (group.scan.symlinks ?? 0),
+      }), { dirs: 0, files: 0, bytes: 0, merges: 0, symlinks: 0 })
+      const copyConflicts = copyGroups.flatMap((group) => (group.scan.conflicts ?? [])
+        .map((conflict) => ({ ...conflict, name: group.scan.name })))
       const statusTone = pasteBusy
         ? ''
         : renaming?.error || creating?.error || copyNotice?.error
@@ -6795,6 +6959,8 @@ window.__ModuleLoader__.load({
             onCrossDrop: startCrossCopy,
             onOpenTerminal: openTerminal,
             onReferenceDrag: startReferenceDrag,
+            openDocsUnder,
+            forgetDocs,
           }),
         ),
               onAttachFolder: () => setAttachSerial((value) => value + 1),
@@ -6887,35 +7053,36 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('copyTitle')),
-            h('div', { className: 'bpnd-dialog-sub' }, `${t('copySource')}: ${copyConfirm.scan.name}`),
+            h('div', { className: 'bpnd-dialog-sub' }, `${t('copySource')}: ${copyNames.slice(0, 5).join(', ')}`
+              + (copyNames.length > 5 ? ` … +${copyNames.length - 5}` : '')),
             h('div', { className: 'bpnd-dialog-sub' },
               `${t('copyTarget')}: ${copyConfirm.target.kind === 'local' && copyConfirm.target.path === ''
                 ? workspacePath
                 : copyConfirm.target.path}`),
             h('div', { className: 'bpnd-dialog-sub' },
-              `${copyConfirm.scan.dirs} ${t('copyDirs')} · ${copyConfirm.scan.files} ${t('copyFiles')} · ${formatBytes(copyConfirm.scan.bytes)}`),
-            copyConfirm.scan.merges?.length > 0
+              `${copyTotals.dirs} ${t('copyDirs')} · ${copyTotals.files} ${t('copyFiles')} · ${formatBytes(copyTotals.bytes)}`),
+            copyTotals.merges > 0
               ? h('div', { className: 'bpnd-dialog-sub' },
-                `${t('copyMerge')}: ${copyConfirm.scan.merges.length}`)
+                `${t('copyMerge')}: ${copyTotals.merges}`)
               : null,
-            copyConfirm.scan.symlinks > 0
+            copyTotals.symlinks > 0
               ? h('div', { className: 'bpnd-dialog-sub' },
-                `${t('copySymlinks')}: ${copyConfirm.scan.symlinks}`)
+                `${t('copySymlinks')}: ${copyTotals.symlinks}`)
               : null,
-            copyConfirm.scan.conflicts.length === 0 ? null : h('div', { className: 'bpnd-dialog-warning' },
-              `${t('copyConflicts')}: ${copyConfirm.scan.conflicts.length}`),
-            copyConfirm.scan.conflicts.length === 0 ? null : h('div', {
+            copyConflicts.length === 0 ? null : h('div', { className: 'bpnd-dialog-warning' },
+              `${t('copyConflicts')}: ${copyConflicts.length}`),
+            copyConflicts.length === 0 ? null : h('div', {
               style: { maxHeight: '160px', overflow: 'auto', margin: '6px 0', fontSize: '0.95em' },
             },
-              copyConfirm.scan.conflicts.slice(0, 30).map((conflict) => h('div', {
-                key: conflict.rel,
-              }, `${conflict.rel === '' ? copyConfirm.scan.name : conflict.rel}`
+              copyConflicts.slice(0, 30).map((conflict) => h('div', {
+                key: `${conflict.name}:${conflict.rel}`,
+              }, `${conflict.name}${conflict.rel === '' ? '' : `/${conflict.rel}`}`
                 + (conflict.kind === 'type' ? ` · ${t('copyTypeConflict')}` : ''))),
-              copyConfirm.scan.conflicts.length > 30
-                ? h('div', null, `… +${copyConfirm.scan.conflicts.length - 30}`)
+              copyConflicts.length > 30
+                ? h('div', null, `… +${copyConflicts.length - 30}`)
                 : null,
             ),
-            copyConfirm.scan.conflicts.length === 0 ? null : h('label', {
+            copyConflicts.length === 0 ? null : h('label', {
               style: { display: 'flex', gap: '6px', alignItems: 'center', margin: '8px 0' },
             },
               h('input', {
@@ -7164,6 +7331,7 @@ window.__ModuleLoader__.load({
                   const paths = outermostPaths(selected.size > 0 ? [...selected] : [target.path])
                   setDeleteDialog({
                     targets: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
+                    openDocs: openDocsUnder(paths),
                     error: '',
                     busy: false,
                   })
@@ -7203,6 +7371,13 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'bpnd-dialog-sub' }, deleteDialog.targets[0].path)
               : h('div', { className: 'bpnd-dialog-list' }, deleteDialog.targets.map((target) => h('div', { key: target.path }, target.path))),
             h('div', { className: 'bpnd-dialog-warning' }, t('deleteWarning')),
+            deleteDialog.openDocs !== undefined && deleteDialog.openDocs.length > 0
+              ? h('div', { className: 'bpnd-dialog-warning' }, t('deleteOpenTabs'))
+              : null,
+            deleteDialog.openDocs !== undefined && deleteDialog.openDocs.length > 0
+              ? h('div', { className: 'bpnd-dialog-list' },
+                deleteDialog.openDocs.map((doc) => h('div', { key: doc.path }, `${doc.path}${doc.dirty ? ' •' : ''}`)))
+              : null,
             deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, deleteDialog.error),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
@@ -7213,7 +7388,9 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'bpnd-dialog-btn is-danger',
                 disabled: deleteDialog.busy,
                 onClick: () => { void submitDelete() },
-              }, deleteDialog.busy ? t('deleting') : t('delete')),
+              }, deleteDialog.busy
+                ? t('deleting')
+                : (deleteDialog.openDocs !== undefined && deleteDialog.openDocs.length > 0 ? t('deleteCloseTabs') : t('delete'))),
             ),
           ),
         ),
@@ -11300,6 +11477,8 @@ window.__ModuleLoader__.load({
       .bpnd-att-note { padding: .1em .9em .5em; font-size: .85em; opacity: .55; }
       .bpnd-att-row { position: relative; display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .45em; cursor: default; user-select: none; }
       .bpnd-att-row:hover { background: rgba(127,127,127,.12); }
+      .bpnd-att-row.is-selected { background: rgba(112,168,255,.18); }
+      .bpnd-att-row.is-selected:hover { background: rgba(112,168,255,.24); }
       .bpnd-att-row.is-root { cursor: pointer; }
       .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: rgba(0,0,0,.42); }
       .bpnd-att-chev.is-empty { visibility: hidden; }
