@@ -78,17 +78,22 @@ foreach ($name in @('package.json', 'pnpm-lock.yaml', 'cordis.patch.yml', 'cordi
   }
 }
 
+# The profile-local packages are referenced by link: and are small; without
+# them a restored package.json can point at a missing directory.
+if (Copy-Optional (Join-Path $profileDir 'local') (Join-Path $dest 'profile\local')) {
+  $copied += 'profile\local'
+}
+
 foreach ($name in @('package.json', 'client.js', 'index.js', 'cordis.patch.yml')) {
   if (Copy-Optional (Join-Path $repoRoot $name) (Join-Path $dest ("plugin\" + $name))) {
     $copied += "plugin\" + $name
   }
 }
 
-$srcClient = Join-Path $repoRoot 'src\client.js'
-if (Test-Path -LiteralPath $srcClient) {
-  New-Item -ItemType Directory -Force -Path (Join-Path $dest 'plugin\src') | Out-Null
-  Copy-Item -LiteralPath $srcClient -Destination (Join-Path $dest 'plugin\src\client.js') -Force
-  $copied += 'plugin\src\client.js'
+# Copy the whole src tree: host helpers (ssh-host, copy, roots), the client
+# source and the generated xterm CSS all participate in the built plugin.
+if (Copy-Optional (Join-Path $repoRoot 'src') (Join-Path $dest 'plugin\src')) {
+  $copied += 'plugin\src'
 }
 
 if (Copy-Optional (Join-Path $repoRoot 'locale') (Join-Path $dest 'plugin\locale')) {
@@ -122,12 +127,39 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   else { $head = $head.Trim() }
 }
 
+function Get-HarnessFingerprint {
+  $installDir = $null
+  if (-not [string]::IsNullOrWhiteSpace($env:DSH_NODE_EXECUTABLE)) {
+    $installDir = Split-Path -Parent $env:DSH_NODE_EXECUTABLE
+  }
+  if ($installDir -eq $null -or -not (Test-Path -LiteralPath $installDir)) {
+    $installDir = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness'
+  }
+  $version = ''
+  $versionFile = Join-Path $installDir 'version'
+  if (Test-Path -LiteralPath $versionFile) {
+    $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+  }
+  $asar = Join-Path $installDir 'resources\app.asar'
+  $asarInfo = $null
+  if (Test-Path -LiteralPath $asar) {
+    $info = Get-Item -LiteralPath $asar
+    $asarInfo = [ordered]@{
+      length       = $info.Length
+      lastWriteUtc = $info.LastWriteTimeUtc.ToString('o')
+    }
+  }
+  return [ordered]@{ appVersion = $version; asar = $asarInfo; installDir = $installDir }
+}
+
+$harness = Get-HarnessFingerprint
 $manifest = [ordered]@{
   createdAt   = (Get-Date).ToString('o')
   profileName = $ProfileName
   profileDir  = $profileDir
   repoRoot    = $repoRoot
   repoHead    = $head
+  harness     = $harness
   files       = $copied
 }
 $json = $manifest | ConvertTo-Json -Depth 5

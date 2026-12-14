@@ -61,10 +61,9 @@ function Backup-Build {
       Copy-Item -LiteralPath $src -Destination (Join-Path $buildBackup $name) -Force
     }
   }
-  $src = Join-Path $repoRoot 'src\client.js'
+  $src = Join-Path $repoRoot 'src'
   if (Test-Path -LiteralPath $src) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $buildBackup 'src') | Out-Null
-    Copy-Item -LiteralPath $src -Destination (Join-Path $buildBackup 'src\client.js') -Force
+    Copy-Item -LiteralPath $src -Destination (Join-Path $buildBackup 'src') -Recurse -Force
   }
   $src = Join-Path $repoRoot 'locale'
   if (Test-Path -LiteralPath $src) {
@@ -79,9 +78,9 @@ function Restore-Build {
       Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot $name) -Force
     }
   }
-  $src = Join-Path $buildBackup 'src\client.js'
+  $src = Join-Path $buildBackup 'src'
   if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src\client.js') -Force
+    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src') -Recurse -Force
   }
   $src = Join-Path $buildBackup 'locale'
   if (Test-Path -LiteralPath $src) {
@@ -112,7 +111,7 @@ if ($buildCode -ne 0) {
   throw "Build failed with exit code $buildCode; the previous client.js was restored."
 }
 
-$checks = @('index.js', 'client.js')
+$checks = @('index.js', 'client.js', 'src\ssh-host.js', 'src\copy.js', 'src\roots.js')
 foreach ($name in $checks) {
   & $node --check (Join-Path $repoRoot $name)
   if ($LASTEXITCODE -ne 0) {

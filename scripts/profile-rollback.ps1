@@ -30,8 +30,14 @@
   Also restore .git\HEAD, config, index, packed-refs and refs from the backup.
   This rewrites the git index; use it only when git metadata is damaged.
 
+.PARAMETER PluginOnly
+  Restore only the plugin files (built client, index, src, locale) and leave the
+  profile untouched. Useful when the backup was made by a different Harness
+  version and restoring the old profile could downgrade it.
+
 .PARAMETER Force
-  Skip the check for a running Harness process.
+  Skip the check for a running Harness process and the Harness-version mismatch
+  guard.
 
 .EXAMPLE
   powershell -File scripts/profile-rollback.ps1 -Install
@@ -42,6 +48,7 @@ param(
   [string]$BackupDir = '',
   [switch]$Install,
   [switch]$RestoreGit,
+  [switch]$PluginOnly,
   [switch]$Force
 )
 
@@ -84,6 +91,53 @@ if (-not (Test-Path -LiteralPath (Join-Path $profileBackup 'package.json'))) {
   throw "Backup does not contain profile\package.json: $BackupDir"
 }
 
+function Get-CurrentHarnessFingerprint {
+  $installDir = $null
+  if (-not [string]::IsNullOrWhiteSpace($env:DSH_NODE_EXECUTABLE)) {
+    $installDir = Split-Path -Parent $env:DSH_NODE_EXECUTABLE
+  }
+  if ($installDir -eq $null -or -not (Test-Path -LiteralPath $installDir)) {
+    $installDir = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness'
+  }
+  $version = ''
+  $versionFile = Join-Path $installDir 'version'
+  if (Test-Path -LiteralPath $versionFile) {
+    $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+  }
+  $asar = Join-Path $installDir 'resources\app.asar'
+  $asarInfo = $null
+  if (Test-Path -LiteralPath $asar) {
+    $info = Get-Item -LiteralPath $asar
+    $asarInfo = [ordered]@{ length = $info.Length; lastWriteUtc = $info.LastWriteTimeUtc.ToString('o') }
+  }
+  return [ordered]@{ appVersion = $version; asar = $asarInfo }
+}
+
+$manifestPath = Join-Path $BackupDir 'manifest.json'
+if (Test-Path -LiteralPath $manifestPath) {
+  $backupManifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+  if ($backupManifest.harness -ne $null) {
+    $currentHarness = Get-CurrentHarnessFingerprint
+    $oldVersion = [string]$backupManifest.harness.appVersion
+    $oldAsar = $backupManifest.harness.asar
+    $versionChanged = $oldVersion -ne '' -and $currentHarness.appVersion -ne '' -and $oldVersion -ne $currentHarness.appVersion
+    $asarChanged = $oldAsar -ne $null -and $currentHarness.asar -ne $null -and (
+      [string]$oldAsar.length -ne [string]$currentHarness.asar.length -or
+      [string]$oldAsar.lastWriteUtc -ne [string]$currentHarness.asar.lastWriteUtc
+    )
+    if ($versionChanged -or $asarChanged) {
+      $message = "Backup was made with Harness $oldVersion / app.asar $($oldAsar.length), current is $($currentHarness.appVersion) / $($currentHarness.asar.length)."
+      if ($PluginOnly) {
+        Write-Warning "$message Restoring plugin only."
+      } elseif (-not $Force) {
+        throw "$message Refusing to restore the old profile. Use -PluginOnly or -Force."
+      } else {
+        Write-Warning "$message -Force is set; the profile will be restored anyway."
+      }
+    }
+  }
+}
+
 # Safety copy of the current state before overwriting. Validation may fail if
 # the live profile is already broken, so validation is skipped here.
 try {
@@ -93,16 +147,22 @@ try {
   Write-Warning "Safety backup failed: $($_.Exception.Message)"
 }
 
-foreach ($name in @('package.json', 'cordis.patch.yml', 'cordis.yml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'compatibility.json')) {
-  $src = Join-Path $profileBackup $name
-  if (Test-Path -LiteralPath $src) {
-    Copy-Item -LiteralPath $src -Destination (Join-Path $profileDir $name) -Force
+if (-not $PluginOnly) {
+  foreach ($name in @('package.json', 'cordis.patch.yml', 'cordis.yml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'compatibility.json')) {
+    $src = Join-Path $profileBackup $name
+    if (Test-Path -LiteralPath $src) {
+      Copy-Item -LiteralPath $src -Destination (Join-Path $profileDir $name) -Force
+    }
   }
-}
+  $srcLocal = Join-Path $profileBackup 'local'
+  if (Test-Path -LiteralPath $srcLocal) {
+    Copy-Item -LiteralPath $srcLocal -Destination (Join-Path $profileDir 'local') -Recurse -Force
+  }
 
-$pkgPath = Join-Path $profileDir 'package.json'
-$raw = [IO.File]::ReadAllText($pkgPath)
-$null = $raw | ConvertFrom-Json
+  $pkgPath = Join-Path $profileDir 'package.json'
+  $raw = [IO.File]::ReadAllText($pkgPath)
+  $null = $raw | ConvertFrom-Json
+}
 
 $pluginBackup = Join-Path $BackupDir 'plugin'
 if (Test-Path -LiteralPath $pluginBackup) {
@@ -112,10 +172,9 @@ if (Test-Path -LiteralPath $pluginBackup) {
       Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot $name) -Force
     }
   }
-  $src = Join-Path $pluginBackup 'src\client.js'
+  $src = Join-Path $pluginBackup 'src'
   if (Test-Path -LiteralPath $src) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $repoRoot 'src') | Out-Null
-    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src\client.js') -Force
+    Copy-Item -LiteralPath $src -Destination (Join-Path $repoRoot 'src') -Recurse -Force
   }
   $src = Join-Path $pluginBackup 'locale'
   if (Test-Path -LiteralPath $src) {
@@ -152,7 +211,7 @@ if (-not (Test-Path -LiteralPath $node)) {
   $node = $command.Source
 }
 
-foreach ($name in @('index.js', 'client.js')) {
+foreach ($name in @('index.js', 'client.js', 'src\ssh-host.js', 'src\copy.js', 'src\roots.js')) {
   $file = Join-Path $repoRoot $name
   if (Test-Path -LiteralPath $file) {
     & $node --check $file
@@ -161,7 +220,7 @@ foreach ($name in @('index.js', 'client.js')) {
 }
 
 $linkPath = Join-Path $profileDir 'node_modules\dsh-bpnd-ide'
-$needInstall = $Install.IsPresent
+$needInstall = $Install.IsPresent -and -not $PluginOnly
 if (-not (Test-Path -LiteralPath $linkPath)) {
   $needInstall = $true
   Write-Warning "Profile link is missing: $linkPath. Running pnpm install."
