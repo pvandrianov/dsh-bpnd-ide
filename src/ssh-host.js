@@ -63,6 +63,8 @@ export function closeAllSshSessions() {
   }
   liveClients.clear()
   for (const record of records.values()) {
+    clearReconnect(record)
+    record.manual = true
     record.client = undefined
     record.state = 'idle'
     record.message = ''
@@ -74,7 +76,20 @@ export function closeAllSshSessions() {
 function recordFor(id) {
   let record = records.get(id)
   if (record === undefined) {
-    record = { client: undefined, state: 'idle', message: '', reason: '', fingerprint: '', pendingFingerprint: '' }
+    record = {
+      id,
+      client: undefined,
+      state: 'idle',
+      message: '',
+      reason: '',
+      fingerprint: '',
+      pendingFingerprint: '',
+      /** Authentication kind of the profile, for the reconnect decision. */
+      auth: '',
+      manual: false,
+      attempts: 0,
+      reconnectTimer: undefined,
+    }
     records.set(id, record)
   }
   return record
@@ -350,18 +365,13 @@ async function publicConnection(connection) {
   }
 }
 
-async function connect(id, body) {
-  const doc = await loadConnections()
-  const connection = doc.connections.find((item) => item.id === id)
-  if (connection === undefined) {
-    return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
-  }
-  const record = recordFor(id)
-  if (record.state === 'connecting') {
-    return { ok: false, error: 'busy', message: 'Подключение уже выполняется' }
-  }
-  if (record.client) return { ok: true, state: 'connected' }
-
+/**
+ * One connection attempt: builds a client and resolves on ready or the first
+ * failure. Used by a first connect and by every reconnect attempt.
+ */
+async function attemptSession(record, connection, credentials = {}) {
+  const id = record.id
+  record.auth = connection.auth
   let privateKey
   if (connection.auth === 'key') {
     try {
@@ -370,21 +380,15 @@ async function connect(id, body) {
       record.state = 'error'
       record.message = 'Ключ не выбран'
       record.reason = 'key-missing'
-      return { ok: false, error: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
+      return { ok: false, error: 'key-missing', reason: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
     }
   }
 
   const stored = await readHostKey(id)
-  record.state = 'connecting'
-  record.message = ''
-  record.reason = ''
-  record.fingerprint = ''
-  record.pendingFingerprint = ''
-
   const client = new Client()
   liveClients.add(client)
-  const password = typeof body.password === 'string' ? body.password : ''
-  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+  const password = typeof credentials.password === 'string' ? credentials.password : ''
+  const passphrase = typeof credentials.passphrase === 'string' ? credentials.passphrase : ''
   const config = {
     host: connection.host,
     port: connection.port,
@@ -434,6 +438,7 @@ async function connect(id, body) {
         finish({
           ok: false,
           error: 'hostkey',
+          reason: 'hostkey',
           needsHostKey: true,
           fingerprint: record.pendingFingerprint,
           storedFingerprint: stored,
@@ -449,14 +454,23 @@ async function connect(id, body) {
     })
     client.on('close', () => {
       liveClients.delete(client)
-      if (record.client === client) {
-        record.client = undefined
-        if (record.state === 'connected') {
-          record.state = 'idle'
-          record.message = ''
-          record.reason = ''
-        }
+      if (record.client !== client) return
+      closeTerminalsOf(record.id)
+      record.client = undefined
+      if (record.manual) {
+        record.state = 'idle'
+        record.message = ''
+        record.reason = ''
+        return
       }
+      if (record.auth === 'key') {
+        scheduleReconnect(record)
+        return
+      }
+      // A password session cannot reconnect without asking the user again.
+      record.state = 'auth-required'
+      record.reason = 'auth-required'
+      record.message = 'Требуется повторный вход'
     })
     try {
       client.connect(config)
@@ -472,6 +486,94 @@ async function connect(id, body) {
   })
 }
 
+/** Cancel a pending reconnect timer. */
+function clearReconnect(record) {
+  if (record.reconnectTimer !== undefined) {
+    clearTimeout(record.reconnectTimer)
+    record.reconnectTimer = undefined
+  }
+}
+
+/**
+ * Retry an unexpectedly closed key session with a growing pause. Password
+ * sessions never end up here: they wait for the user to enter the password.
+ */
+function scheduleReconnect(record) {
+  if (record.auth !== 'key' || record.manual) return
+  clearReconnect(record)
+  if (record.attempts >= 5) {
+    record.state = 'error'
+    record.reason = 'reconnect-failed'
+    record.message = 'Не удалось переподключиться'
+    return
+  }
+  record.state = 'reconnecting'
+  record.message = ''
+  record.reason = ''
+  const delay = Math.min(15000, 1000 * 2 ** record.attempts)
+  record.attempts += 1
+  record.reconnectTimer = setTimeout(async () => {
+    record.reconnectTimer = undefined
+    if (record.manual || record.auth !== 'key') return
+    if (record.state !== 'reconnecting') return
+    let connection
+    try {
+      const doc = await loadConnections()
+      connection = doc.connections.find((item) => item.id === record.id)
+    } catch {
+      connection = undefined
+    }
+    if (connection === undefined) {
+      record.state = 'idle'
+      return
+    }
+    try {
+      const result = await attemptSession(record, connection, {})
+      if (result.ok) {
+        record.attempts = 0
+        return
+      }
+      if (result.reason === 'hostkey') {
+        record.state = 'error'
+        record.reason = 'hostkey'
+        record.message = 'hostkey'
+        return
+      }
+    } catch {
+      // the next attempt reports the failure
+    }
+    scheduleReconnect(record)
+  }, delay)
+}
+
+async function connect(id, body) {
+  const doc = await loadConnections()
+  const connection = doc.connections.find((item) => item.id === id)
+  if (connection === undefined) {
+    return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+  }
+  const record = recordFor(id)
+  if (record.state === 'connecting' || record.state === 'reconnecting') {
+    return { ok: false, error: 'busy', message: 'Подключение уже выполняется' }
+  }
+  if (record.client) return { ok: true, state: 'connected' }
+  clearReconnect(record)
+  const credentials = {
+    password: typeof body.password === 'string' ? body.password : '',
+    passphrase: typeof body.passphrase === 'string' ? body.passphrase : '',
+  }
+  record.manual = false
+  record.attempts = 0
+  record.state = 'connecting'
+  record.message = ''
+  record.reason = ''
+  record.fingerprint = ''
+  record.pendingFingerprint = ''
+  const result = await attemptSession(record, connection, credentials)
+  if (result.ok) record.attempts = 0
+  return result
+}
+
 function closeTerminalsOf(id) {
   for (const terminal of [...terminals.values()]) {
     if (terminal.connectionId !== id) continue
@@ -483,6 +585,9 @@ function closeTerminalsOf(id) {
 async function disconnect(id) {
   closeTerminalsOf(id)
   const record = recordFor(id)
+  record.manual = true
+  clearReconnect(record)
+  record.attempts = 0
   if (record.client) {
     try { record.client.end() } catch { /* already closed */ }
     record.client = undefined

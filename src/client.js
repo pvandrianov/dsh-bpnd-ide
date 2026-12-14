@@ -488,6 +488,8 @@ window.__ModuleLoader__.load({
         sshLoading: 'Loading…',
         sshConnected: 'Connected',
         sshConnecting: 'Connecting…',
+        sshReconnecting: 'Reconnecting…',
+        sshAuthRequired: 'Password required again',
         sshHostKeyNeeded: 'Server confirmation needed',
         sshError: 'Error',
         sshIdle: 'Not connected',
@@ -778,6 +780,8 @@ window.__ModuleLoader__.load({
         sshLoading: 'Загрузка…',
         sshConnected: 'Подключено',
         sshConnecting: 'Подключение…',
+        sshReconnecting: 'Переподключение…',
+        sshAuthRequired: 'Нужно ввести пароль снова',
         sshHostKeyNeeded: 'Нужно подтверждение',
         sshError: 'Ошибка',
         sshIdle: 'Не подключено',
@@ -3910,7 +3914,11 @@ window.__ModuleLoader__.load({
         ? t('sshMissingConnection')
         : connected
           ? ''
-          : t('sshIdle')
+          : connection.state === 'auth-required'
+            ? t('sshAuthRequired')
+            : connection.state === 'reconnecting'
+              ? t('sshReconnecting')
+              : t('sshIdle')
       const drive = /^\/?([A-Za-z]):\//u.exec(homePath)?.[1] ?? 'C'
       const altRoot = homePlatform === 'windows' ? `${drive}:/` : '/'
       const toggleRoot = () => {

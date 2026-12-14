@@ -37,6 +37,8 @@ function statusInfo(connection, t) {
   const name = connection && typeof connection.state === 'string' ? connection.state : 'idle'
   if (name === 'connected') return { dot: 'on', text: t('sshConnected'), action: 'disconnect', label: t('sshDisconnect') }
   if (name === 'connecting') return { dot: 'busy', text: t('sshConnecting'), action: 'disconnect', label: t('sshCancel') }
+  if (name === 'reconnecting') return { dot: 'busy', text: t('sshReconnecting'), action: 'disconnect', label: t('sshCancel') }
+  if (name === 'auth-required') return { dot: 'warn', text: t('sshAuthRequired'), action: 'connect', label: t('sshConnect') }
   if (name === 'hostkey') return { dot: 'warn', text: t('sshHostKeyNeeded'), action: 'connect', label: t('sshConnect') }
   if (name === 'error') return { dot: 'err', text: t('sshError'), action: 'connect', label: t('sshRetry') }
   return { dot: '', text: t('sshIdle'), action: 'connect', label: t('sshConnect') }
@@ -52,6 +54,8 @@ export function startSshSessions(ctx, translate) {
     connections: [],
     consent: { required: false },
     loaded: false,
+    /** Connections already re-prompted after a dropped password session. */
+    prompted: new Set(),
   }
   let token
   let host = null
@@ -260,6 +264,19 @@ export function startSshSessions(ctx, translate) {
     if (state.consent.required) showConsent()
     else if (consentEl !== null) closeConsent()
     render()
+    // A password session cannot reconnect on its own: ask for the password
+    // again, once per drop.
+    for (const id of [...state.prompted]) {
+      const known = state.connections.find((item) => item.id === id)
+      if (known === undefined || known.state !== 'auth-required') state.prompted.delete(id)
+    }
+    if (pendingConnect === null) {
+      const dropped = state.connections.find((item) => item.state === 'auth-required' && !state.prompted.has(item.id))
+      if (dropped !== undefined) {
+        state.prompted.add(dropped.id)
+        openConnectDialog(dropped)
+      }
+    }
   }
 
   async function connect(connection, credentials) {
