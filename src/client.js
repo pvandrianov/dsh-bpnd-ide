@@ -7536,15 +7536,16 @@ window.__ModuleLoader__.load({
               style: { height: `${terminalHeight}px` },
             },
               h('div', { className: 'bpnd-terminal-tabs' },
-                terminals.map((term) => h('div', {
+                terminals.map((term, index) => h('div', {
                   key: term.key,
                   className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
                 },
                   h('button', {
                     type: 'button',
                     className: 'bpnd-terminal-tab-label',
+                    title: term.title,
                     onClick: () => setActiveTerminal(term.key),
-                  }, `${t('terminalTitle')} · ${term.title}`),
+                  }, `${t('terminalTitle')} ${index + 1}`),
                   h('button', {
                     type: 'button',
                     className: 'bpnd-terminal-tab-close',
