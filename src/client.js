@@ -1482,6 +1482,14 @@ window.__ModuleLoader__.load({
       [data-composer-chip] { margin-inline: .18em; padding-inline: .18em; }
     `
 
+    /** One SSH reference in a user message reads as a compact blue link. */
+    const USER_REF_CSS = `
+      .bpnd-user-ref { display: inline-flex; align-items: center; gap: .2em; max-width: 100%; margin: 0 .08em; padding: 0 .12em; border: 0; border-radius: 4px; background: transparent; color: rgb(112,168,255); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
+      .bpnd-user-ref:hover { text-decoration: underline; background: rgba(112,168,255,.12); }
+      .bpnd-user-ref-icon { opacity: .85; font-size: .95em; }
+      body[data-ds-dark-theme] .bpnd-user-ref { color: rgb(130,180,255); }
+    `
+
     /** Reference chips of the current draft, each with its own remove button. */
     function DraftReferences({ useInput, inputActions, t }) {
       const state = typeof useInput === 'function' ? useInput((value) => value) : undefined
@@ -1675,6 +1683,110 @@ window.__ModuleLoader__.load({
     function sshAddressOf(connectionId, path) {
       const encoded = String(path).split('/').map((part) => encodeURIComponent(part)).join('/')
       return `dsh-resource://ssh/${encodeURIComponent(connectionId)}/${encoded}`
+    }
+
+    /** Parse a `dsh-resource://ssh/<connectionId>/<path>` address. */
+    function sshAddressTarget(address) {
+      const prefix = 'dsh-resource://ssh/'
+      if (typeof address !== 'string' || !address.startsWith(prefix)) return null
+      const rest = address.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash < 0) return null
+      try {
+        const connectionId = decodeURIComponent(rest.slice(0, slash))
+        const path = rest.slice(slash + 1).split('/').map((part) => decodeURIComponent(part)).join('/')
+        if (connectionId === '' || path === '') return null
+        return { connectionId, path }
+      } catch {
+        return null
+      }
+    }
+
+    /** Node id of one SSH reference inside user text. */
+    const SSH_USER_TEXT_ID = 'bpnd-ssh'
+
+    /** Parse one SSH reference in a user message: a resource address or the older token. */
+    function parseSshReferenceText(text) {
+      let rest
+      if (text.startsWith('dsh-resource://ssh/')) rest = text.slice('dsh-resource://ssh/'.length)
+      else if (text.startsWith('@ssh://')) rest = text.slice('@ssh://'.length)
+      else return null
+      const slash = rest.indexOf('/')
+      if (slash < 0) return null
+      let connectionId
+      let path
+      try {
+        connectionId = decodeURIComponent(rest.slice(0, slash))
+        path = rest.slice(slash + 1).split('/').map((part) => decodeURIComponent(part)).join('/')
+      } catch {
+        return null
+      }
+      if (connectionId === '' || path === '') return null
+      let fragment = ''
+      const hash = path.indexOf('#')
+      if (hash >= 0) {
+        fragment = path.slice(hash + 1)
+        path = path.slice(0, hash)
+      }
+      if (path === '') return null
+      const range = /^L(\d+)(?::(\d+))?(?:-L?(\d+)(?::(\d+))?)?/u.exec(fragment)
+      const line = range === null ? 1 : Number(range[1])
+      const column = range === null ? 1 : Number(range[2] ?? 1)
+      const endLine = range !== null && range[3] !== undefined ? Number(range[3]) : undefined
+      const name = path.split('/').at(-1) ?? path
+      const label = fragment === ''
+        ? name
+        : (endLine === undefined ? `#L${line} · ${name}` : `#L${line}–${endLine} · ${name}`)
+      return { connectionId, path, line, column, label }
+    }
+
+    /** One user-text rule that finds SSH references and hands them to the node slot. */
+    const SSH_USER_TEXT_RULE = {
+      id: SSH_USER_TEXT_ID,
+      order: 40,
+      match(text, from) {
+        for (let start = from; start < text.length; start += 1) {
+          const prefix = text.startsWith('dsh-resource://ssh/', start)
+            ? 'dsh-resource://ssh/'
+            : (text.startsWith('@ssh://', start) ? '@ssh://' : '')
+          if (prefix === '') continue
+          let end = start + prefix.length
+          while (end < text.length && !/[\s)\]}>"'`]/u.test(text[end])) end += 1
+          const data = parseSshReferenceText(text.slice(start, end))
+          if (data === null) {
+            start = end
+            continue
+          }
+          return { id: SSH_USER_TEXT_ID, start, end, data }
+        }
+        return undefined
+      },
+    }
+
+    /** Inline chip of one SSH reference in the transcript: a compact blue link. */
+    function SshUserTextNode({ node, raw, interactive, sessionId }) {
+      const data = node.data
+      const open = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (interactive === false) return
+        const sidebar = pluginContext?.get?.('sidebarRight')
+        if (sidebar === undefined) return
+        if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
+        else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+        else return
+        deliverLinkTarget(sessionId, {
+          path: sshPathOf(data.connectionId, data.path),
+          line: data.line,
+          column: data.column,
+        })
+      }
+      return h('button', {
+        type: 'button',
+        className: 'bpnd-user-ref',
+        title: raw,
+        onClick: open,
+      }, h('span', { className: 'bpnd-user-ref-icon', 'aria-hidden': 'true' }, '\u25a4'), data.label)
     }
 
     /**
@@ -11384,6 +11496,65 @@ window.__ModuleLoader__.load({
           id: ID,
           order: 50,
         }, ComposerBridge)), 'bpnd-ide: composer bridge')
+
+        // One user-text rule turns our SSH references in the transcript into a
+        // compact blue link; the keyed inline slot supplies its renderer.
+        // Register the renderer for our text node the way the shipped package
+        // registers its own nodes: through the node seat itself.
+        ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+          name: 'conversation.user.text.node',
+          key: SSH_USER_TEXT_ID,
+          priority: 100,
+        }, SshUserTextNode)), 'bpnd-ide: ssh user text node')
+        ctx.inject(['uiConversation'], (child) => {
+          child.effect(() => child.uiConversation.userText.register(SSH_USER_TEXT_RULE), 'bpnd-ide: ssh user text rule')
+        })
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const style = document.createElement('style')
+          style.dataset.bpndUserRef = 'true'
+          style.textContent = USER_REF_CSS
+          document.head.append(style)
+          return () => style.remove()
+        }, 'bpnd-ide: user reference style')
+
+        // The chat renders a `dsh-resource://ssh/…` reference as a link only
+        // when a provider serves the `ssh` protocol. This one publishes the
+        // remote file's metadata, the job the shipped `file` provider does for
+        // workspace paths.
+        ctx.inject(['resources'], (child) => {
+          child.effect(() => child.resources.register({
+            protocol: 'ssh',
+            async *open(address, { signal }) {
+              const target = sshAddressTarget(address)
+              if (target === null) {
+                yield { ok: false, error: { code: 'ssh-resource/unsupported-address', message: String(address) } }
+                return
+              }
+              if (signal.aborted) return
+              const result = await sshBridge('fs', { id: target.connectionId, sub: 'stat', path: target.path })
+              if (signal.aborted) return
+              if (!result?.ok) {
+                const code = result?.code === 'not-found' ? 'ssh-resource/not-found' : 'ssh-resource/unavailable'
+                yield { ok: false, error: { code, message: 'SSH file is unavailable' } }
+                return
+              }
+              let value
+              try { value = JSON.parse(result.text) } catch { value = undefined }
+              yield {
+                ok: true,
+                value: {
+                  path: target.path,
+                  absolutePath: target.path,
+                  kind: value?.kind === 'folder' ? 'folder' : 'file',
+                  size: typeof value?.size === 'number' ? value.size : 0,
+                  mtime: typeof value?.mtime === 'number' ? value.mtime : 0,
+                  connectionId: target.connectionId,
+                },
+              }
+            },
+          }), 'bpnd-ide: ssh resource provider')
+        })
 
         // Click-to-remove strip for the references currently in the draft. The
         // core chip has no remove button of its own.
