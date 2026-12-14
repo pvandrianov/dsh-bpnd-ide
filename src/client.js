@@ -553,6 +553,7 @@ window.__ModuleLoader__.load({
         sshAttach: 'Attach SSH session…',
         sshAttachTitle: 'Attach an SSH session',
         sshAttachEmpty: 'No active SSH sessions. Connect one in the SSH sessions block first.',
+        sshAttachAllAttached: 'Every connected SSH session is already attached to a project.',
         sshAttachFailed: 'Could not attach the SSH session',
         copyTitle: 'Copy to another tree',
         copySource: 'From',
@@ -839,6 +840,7 @@ window.__ModuleLoader__.load({
         sshAttach: 'Добавить SSH-сессию…',
         sshAttachTitle: 'Добавить SSH-сессию',
         sshAttachEmpty: 'Нет активных SSH-сессий. Сначала подключитесь в блоке SSH-сессий.',
+        sshAttachAllAttached: 'Все подключённые SSH-сессии уже привязаны к проектам.',
         sshAttachFailed: 'Не удалось прикрепить SSH-сессию',
         copyTitle: 'Копирование в другое дерево',
         copySource: 'Откуда',
@@ -3184,12 +3186,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * One explicitly attached SSH root, read from the workspace binding. The
-     * tree knows nothing about other active SSH sessions.
+     * One explicitly attached SSH root. The parent SshFolders owns the list of
+     * workspace bindings; this component owns only one session tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal }) {
-      const [binding, setBinding] = useState(null)
-      const [connection, setConnection] = useState(null)
+    function SshSession({ binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached }) {
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
       const [rootPath, setRootPath] = useState('')
@@ -3203,35 +3203,15 @@ window.__ModuleLoader__.load({
       const [edit, setEdit] = useState(null)
       const [removeTarget, setRemoveTarget] = useState(null)
       const alive = useRef(true)
-      const id = binding?.connectionId ?? ''
+      const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
 
       const keyOf = (id, path) => `${id}\u0000${path}`
 
-      const refreshBinding = useCallback(async () => {
-        const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
-        if (!alive.current) return
-        let ssh = null
-        if (result?.ok) {
-          try {
-            ssh = JSON.parse(result.text)?.ssh ?? null
-          } catch {
-            ssh = null
-          }
-        }
-        if (ssh === null || typeof ssh.connectionId !== 'string') {
-          setBinding(null)
-          setConnection(null)
-          return
-        }
-        setBinding(ssh)
-        const listed = await sshBridge('list')
-        if (!alive.current) return
-        const found = listed?.ok === true && Array.isArray(listed.connections)
-          ? listed.connections.find((item) => item.id === ssh.connectionId) ?? null
-          : null
-        setConnection(found)
-      }, [remote, sessionId])
+      useEffect(() => {
+        alive.current = true
+        return () => { alive.current = false }
+      }, [])
 
       useEffect(() => {
         if (menu === null) return undefined
@@ -3245,24 +3225,7 @@ window.__ModuleLoader__.load({
         }
       }, [menu])
 
-      useEffect(() => {
-        alive.current = true
-        let cancelled = false
-        let timer
-        const tick = async () => {
-          if (cancelled) return
-          await refreshBinding()
-          if (!cancelled) timer = setTimeout(tick, 3000)
-        }
-        void tick()
-        return () => {
-          cancelled = true
-          alive.current = false
-          clearTimeout(timer)
-        }
-      }, [refreshBinding, sshAttachSerial])
-
-      // Replacing the bound session must not leave the previous tree behind.
+      // Replacing the bound connection must not leave the previous tree behind.
       useEffect(() => {
         setExpanded(new Set())
         setChildren(new Map())
@@ -3270,7 +3233,7 @@ window.__ModuleLoader__.load({
         setHomePath('')
         setHomePlatform('')
         setActivePath('')
-      }, [binding?.connectionId])
+      }, [binding.connectionId])
 
       const load = useCallback(async (id, path, asRoot) => {
         const result = await sshBridge('fs', { id, sub: 'list', path })
@@ -3410,23 +3373,20 @@ window.__ModuleLoader__.load({
       }
 
       const detach = async () => {
-        if (binding === null) return
-        const result = await runFileAction(remote, sessionId, {
-          action: 'ssh-binding',
+        const result = await sshBridge('ssh-binding', {
           op: 'clear',
           connectionId: binding.connectionId,
-        }, 10000)
+        })
         if (!result?.ok) {
           setError(t('sshAttachFailed'))
           return
         }
         setDetachOpen(false)
-        setBinding(null)
-        setConnection(null)
         setExpanded(new Set())
         setChildren(new Map())
         setRootPath('')
         setError('')
+        if (typeof onDetached === 'function') onDetached(binding.connectionId)
       }
 
       const chevronFor = (isDir, isOpen) => {
@@ -3539,8 +3499,6 @@ window.__ModuleLoader__.load({
         })
       }
 
-      if (binding === null) return null
-
       const rootTarget = rootPath || binding.root || ''
       const rootLabel = rootTarget === '' ? '~' : rootTarget
       const key = keyOf(id, rootTarget)
@@ -3630,7 +3588,7 @@ window.__ModuleLoader__.load({
                 event.stopPropagation()
                 void toggleRoot()
               },
-            }, rootPath === homePath ? '/' : '~') : null,
+            }, rootPath === homePath ? '~' : '/') : null,
             h('span', { className: 'bpnd-att-badge' }, 'SSH'),
             h('button', {
               type: 'button',
@@ -3717,6 +3675,7 @@ window.__ModuleLoader__.load({
                 void toggleRoot()
               },
             }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+            connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             connected && typeof onOpenTerminal === 'function' ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -3724,6 +3683,7 @@ window.__ModuleLoader__.load({
                 onOpenTerminal({ id, title: connection?.title ?? title })
               },
             }, t('sshOpenTerminal')) : null,
+            connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -3757,6 +3717,7 @@ window.__ModuleLoader__.load({
                   void toggleRoot()
                 },
               }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+              connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
               connected && typeof onOpenTerminal === 'function' ? h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -3764,6 +3725,7 @@ window.__ModuleLoader__.load({
                   onOpenTerminal({ id, title: connection?.title ?? title })
                 },
               }, t('sshOpenTerminal')) : null,
+              connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -3879,6 +3841,68 @@ window.__ModuleLoader__.load({
             ),
           ),
         ) : null,
+      )
+    }
+
+    /**
+     * All SSH roots attached to this workspace. The binding file holds a list;
+     * each session renders its own header, root and tree.
+     */
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal }) {
+      const [bindings, setBindings] = useState([])
+      const [connections, setConnections] = useState([])
+      const alive = useRef(true)
+
+      const refresh = useCallback(async () => {
+        const listed = await sshBridge('list')
+        if (!alive.current) return
+        setConnections(listed?.ok === true && Array.isArray(listed.connections) ? listed.connections : [])
+        const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
+        if (!alive.current || !result?.ok) return
+        let ssh = []
+        try {
+          const value = JSON.parse(result.text)
+          ssh = Array.isArray(value?.ssh) ? value.ssh : []
+        } catch {
+          ssh = []
+        }
+        setBindings(ssh)
+      }, [remote, sessionId])
+
+      useEffect(() => {
+        alive.current = true
+        let cancelled = false
+        let timer
+        const tick = async () => {
+          if (cancelled) return
+          await refresh()
+          if (!cancelled) timer = setTimeout(tick, 3000)
+        }
+        void tick()
+        return () => {
+          cancelled = true
+          alive.current = false
+          clearTimeout(timer)
+        }
+      }, [refresh, sshAttachSerial])
+
+      if (bindings.length === 0) return null
+      return h(React.Fragment, null,
+        bindings.map((binding) => h(SshSession, {
+          key: binding.connectionId,
+          binding,
+          connection: connections.find((item) => item.id === binding.connectionId) ?? null,
+          t,
+          dark,
+          iconTheme,
+          refreshSerial,
+          onOpen,
+          onCrossDrop,
+          onOpenTerminal,
+          onDetached: (connectionId) => {
+            setBindings((prev) => prev.filter((item) => item.connectionId !== connectionId))
+          },
+        })),
       )
     }
 
@@ -4820,17 +4844,21 @@ window.__ModuleLoader__.load({
             cols: terminal.cols,
             rows: terminal.rows,
           })
-          if (disposed) return
-          if (!result?.ok) {
-            terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
+          let opened
+          if (result?.ok) {
+            try { opened = JSON.parse(result.text).terminalId } catch { opened = undefined }
+          }
+          if (typeof opened !== 'string') {
+            if (!disposed) terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
             return
           }
-          try {
-            terminalId = JSON.parse(result.text).terminalId
-          } catch {
-            terminal.write(`\r\n${t('terminalOpenFailed')}\r\n`)
+          // The tab can be closed while the shell is still opening: close the
+          // PTY on the host instead of leaving an unseen session behind.
+          if (disposed) {
+            void sshBridge('terminal-close', { terminalId: opened })
             return
           }
+          terminalId = opened
           void poll()
         }
 
@@ -5003,19 +5031,29 @@ window.__ModuleLoader__.load({
         setMenuOpen(false)
       }, [])
 
-      /** Open the attach dialog: only active SSH sessions are listed. */
+      /**
+       * Open the attach dialog: only free active SSH sessions are listed.
+       * A session that is already bound to a project stays bound, so it cannot
+       * be attached again and is left out of the list.
+       */
       const openSshAttach = useCallback(async () => {
         setMenuOpen(false)
-        setSshAttach({ loading: true, sessions: [], error: '' })
+        setSshAttach({ loading: true, sessions: [], error: '', attached: false })
         const result = await sshBridge('list')
         if (!result?.ok) {
-          setSshAttach({ loading: false, sessions: [], error: t('sshAttachFailed') })
+          setSshAttach({ loading: false, sessions: [], error: t('sshAttachFailed'), attached: false })
           return
         }
-        const sessions = Array.isArray(result.connections)
+        const active = Array.isArray(result.connections)
           ? result.connections.filter((item) => item.state === 'connected')
           : []
-        setSshAttach({ loading: false, sessions, error: '' })
+        const sessions = active.filter((item) => item.attachedWorkspace === '')
+        setSshAttach({
+          loading: false,
+          sessions,
+          error: '',
+          attached: sessions.length !== active.length,
+        })
       }, [t])
 
       /** Persist the chosen session in the workspace binding. */
@@ -6661,7 +6699,8 @@ window.__ModuleLoader__.load({
             sshAttach.loading ? h('div', { className: 'bpnd-dialog-sub' }, t('loading')) : null,
             sshAttach.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, sshAttach.error),
             !sshAttach.loading && sshAttach.error === '' && sshAttach.sessions.length === 0
-              ? h('div', { className: 'bpnd-dialog-sub' }, t('sshAttachEmpty'))
+              ? h('div', { className: 'bpnd-dialog-sub' },
+                t(sshAttach.attached ? 'sshAttachAllAttached' : 'sshAttachEmpty'))
               : null,
             sshAttach.sessions.length === 0 ? null : h('div', {
               style: { display: 'flex', flexDirection: 'column', gap: '6px', margin: '10px 0' },

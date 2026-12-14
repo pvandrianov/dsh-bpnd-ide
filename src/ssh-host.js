@@ -55,7 +55,7 @@ const liveClients = new Set()
  */
 export function closeAllSshSessions() {
   for (const terminal of terminals.values()) {
-    try { terminal.stream.end() } catch { /* already closed */ }
+    try { terminal.stream.close() } catch { /* already closed */ }
   }
   terminals.clear()
   for (const client of liveClients) {
@@ -475,8 +475,8 @@ async function connect(id, body) {
 function closeTerminalsOf(id) {
   for (const terminal of [...terminals.values()]) {
     if (terminal.connectionId !== id) continue
-    try { terminal.stream.end() } catch { /* already closed */ }
     terminals.delete(terminal.id)
+    try { terminal.stream.close() } catch { /* already closed */ }
   }
 }
 
@@ -1077,7 +1077,11 @@ function closeTerminal(terminalId) {
   const terminal = terminals.get(terminalId)
   if (terminal === undefined) return { ok: true, text: JSON.stringify({ ok: true }) }
   terminals.delete(terminalId)
-  try { terminal.stream.end() } catch { /* already closed */ }
+  // Closing the tab must end the remote shell, not just the data stream:
+  // `end()` only sends EOF, and a PTY-backed shell keeps running after it, so
+  // its `pts` stays behind on the server. `close()` sends CHANNEL_CLOSE and
+  // sshd then tears the session down.
+  try { terminal.stream.close() } catch { /* already closed */ }
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
 
@@ -1189,6 +1193,7 @@ export const __internals = {
   list,
   handle,
   liveClients,
+  terminals,
   closeAllSshSessions,
   fsAction,
   resolveRemotePath,

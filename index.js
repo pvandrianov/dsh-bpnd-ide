@@ -151,48 +151,65 @@ async function sshBinding(ctx, invocation, request) {
     try {
       const parsed = JSON.parse(await readFile(file, 'utf8'))
       const value = parsed && typeof parsed === 'object' ? parsed : {}
-      const ssh = value.ssh && typeof value.ssh === 'object' ? value.ssh : null
-      const connectionId = ssh && typeof ssh.connectionId === 'string' && SSH_BINDING_ID_RE.test(ssh.connectionId)
-        ? ssh.connectionId
-        : ''
-      return {
-        version: 1,
-        ssh: connectionId === ''
-          ? null
-          : {
-              connectionId,
-              root: typeof ssh.root === 'string' ? ssh.root.slice(0, 1024) : '',
-              attachedAt: typeof ssh.attachedAt === 'string' ? ssh.attachedAt : '',
-            },
+      const source = Array.isArray(value.ssh)
+        ? value.ssh
+        : (value.ssh && typeof value.ssh === 'object' ? [value.ssh] : [])
+      const seen = new Set()
+      const ssh = []
+      for (const item of source) {
+        if (item === null || typeof item !== 'object') continue
+        if (typeof item.connectionId !== 'string' || !SSH_BINDING_ID_RE.test(item.connectionId)) continue
+        if (seen.has(item.connectionId)) continue
+        seen.add(item.connectionId)
+        ssh.push({
+          connectionId: item.connectionId,
+          root: typeof item.root === 'string' ? item.root.slice(0, 1024) : '',
+          attachedAt: typeof item.attachedAt === 'string' ? item.attachedAt : '',
+        })
       }
+      return { version: 2, ssh }
     } catch {
-      return { version: 1, ssh: null }
+      return { version: 2, ssh: [] }
     }
+  }
+
+  const write = async (ssh) => {
+    await mkdir(dir, { recursive: true })
+    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+    await writeFile(temporary, JSON.stringify({ version: 2, ssh }, null, 2) + '\n', 'utf8')
+    await rename(temporary, file)
   }
 
   if (request?.op === 'get') {
     const value = await read()
-    if (value.ssh !== null) {
-      const connection = await getConnection(value.ssh.connectionId)
+    const visible = []
+    for (const item of value.ssh) {
+      const connection = await getConnection(item.connectionId)
       if (connection && connection.attachedWorkspace !== ''
         && !sameWorkspace(connection.attachedWorkspace, workspace.baseReal)) {
-        // The project file is stale: the session belongs to another workspace.
-        return { kind: 'ok', text: JSON.stringify({ version: 1, ssh: null }) }
+        // The project file is stale: this session belongs to another workspace.
+        continue
       }
+      visible.push(item)
     }
-    return { kind: 'ok', text: JSON.stringify(value) }
+    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: visible }) }
   }
 
   if (request?.op === 'clear') {
     const current = await read()
     const requested = typeof request.connectionId === 'string' ? request.connectionId : ''
-    const connectionId = requested !== '' ? requested : (current.ssh?.connectionId ?? '')
-    if (connectionId !== '') await unbindConnectionFromWorkspace(connectionId, workspace.baseReal)
-    await mkdir(dir, { recursive: true })
-    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(temporary, JSON.stringify({ version: 1, ssh: null }, null, 2) + '\n', 'utf8')
-    await rename(temporary, file)
-    return { kind: 'ok', text: JSON.stringify({ version: 1, ssh: null }) }
+    const next = requested === ''
+      ? []
+      : current.ssh.filter((item) => item.connectionId !== requested)
+    if (requested === '') {
+      for (const item of current.ssh) {
+        await unbindConnectionFromWorkspace(item.connectionId, workspace.baseReal)
+      }
+    } else if (requested !== '' && next.length !== current.ssh.length) {
+      await unbindConnectionFromWorkspace(requested, workspace.baseReal)
+    }
+    await write(next)
+    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: next }) }
   }
 
   if (request?.op === 'set') {
@@ -200,26 +217,28 @@ async function sshBinding(ctx, invocation, request) {
       ? request.connectionId
       : ''
     if (connectionId === '') return { kind: 'error', text: 'invalid-connection' }
-    const value = {
-      version: 1,
-      ssh: {
-        connectionId,
-        root: typeof request.root === 'string' ? request.root.slice(0, 1024) : '',
-        attachedAt: new Date().toISOString(),
-      },
+    const current = await read()
+    const existing = current.ssh.find((item) => item.connectionId === connectionId)
+    const root = typeof request.root === 'string' ? request.root.slice(0, 1024) : (existing?.root ?? '')
+    const entry = {
+      connectionId,
+      root,
+      attachedAt: new Date().toISOString(),
     }
+    const next = existing === undefined
+      ? [...current.ssh, entry]
+      : current.ssh.map((item) => item.connectionId === connectionId ? entry : item)
     const bound = await bindConnectionToWorkspace(connectionId, workspace.baseReal)
     if (!bound.ok) return { kind: 'error', text: bound.error === 'attached-elsewhere' ? 'attached-elsewhere' : bound.error }
     try {
-      await mkdir(dir, { recursive: true })
-      const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
-      await writeFile(temporary, JSON.stringify(value, null, 2) + '\n', 'utf8')
-      await rename(temporary, file)
+      await write(next)
     } catch (error) {
-      await unbindConnectionFromWorkspace(connectionId, workspace.baseReal).catch(() => {})
+      if (existing === undefined) {
+        await unbindConnectionFromWorkspace(connectionId, workspace.baseReal).catch(() => {})
+      }
       throw error
     }
-    return { kind: 'ok', text: JSON.stringify(value) }
+    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: next }) }
   }
 
   return { kind: 'error', text: 'invalid-request' }

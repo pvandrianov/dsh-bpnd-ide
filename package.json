@@ -1,11 +1,11 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.51.0",
+  "version": "0.52.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-text.mjs && node scripts/test-copy.mjs"
+    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-terminal.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-text.mjs && node scripts/test-copy.mjs"
   },
   "exports": {
     ".": "./index.js",

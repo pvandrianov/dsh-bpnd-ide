@@ -300,6 +300,8 @@ export function startSshSessions(ctx, translate) {
     }
     if (typeof connectDialogEl.showModal === 'function') connectDialogEl.showModal()
     else connectDialogEl.setAttribute('open', '')
+    if (!keyMode && connectPasswordEl) connectPasswordEl.focus()
+    else if (keyMode && connectPassphraseEl) connectPassphraseEl.focus()
   }
 
   function closeConnectDialog() {
@@ -350,6 +352,8 @@ export function startSshSessions(ctx, translate) {
     hostkeyErrorEl.textContent = ''
     if (typeof hostkeyDialogEl.showModal === 'function') hostkeyDialogEl.showModal()
     else hostkeyDialogEl.setAttribute('open', '')
+    const go = hostkeyDialogEl.querySelector('.hk-go')
+    if (go) go.focus()
   }
 
   function closeHostKeyDialog() {
@@ -828,6 +832,13 @@ export function startSshSessions(ctx, translate) {
     if (connectGo) connectGo.addEventListener('click', () => { void submitConnect() })
     if (connectDialogEl) {
       connectDialogEl.addEventListener('click', (event) => { if (event.target === connectDialogEl) closeConnectDialog() })
+      connectDialogEl.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return
+        const target = event.target
+        if (target instanceof Element && target.closest('button, input[type="file"]')) return
+        event.preventDefault()
+        void submitConnect()
+      })
     }
 
     const hostkeyCancel = shadow.querySelector('.hk-cancel')
@@ -836,6 +847,13 @@ export function startSshSessions(ctx, translate) {
     if (hostkeyGo) hostkeyGo.addEventListener('click', () => { void trustHostKey() })
     if (hostkeyDialogEl) {
       hostkeyDialogEl.addEventListener('click', (event) => { if (event.target === hostkeyDialogEl) closeHostKeyDialog() })
+      hostkeyDialogEl.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return
+        const target = event.target
+        if (target instanceof Element && target.closest('button')) return
+        event.preventDefault()
+        void trustHostKey()
+      })
     }
 
     const deleteCancel = shadow.querySelector('.del-cancel')
