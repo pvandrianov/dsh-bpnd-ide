@@ -5948,6 +5948,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * xterm palette per scheme. The light theme keeps the stock Tango colours
+     * except for ANSI green: remote prompts commonly emit bold green (`01;32`),
+     * which xterm maps to the neon bright green (#8ae234) — too loud on a white
+     * canvas. Dark keeps the stock palette untouched.
+     */
+    function terminalTheme(dark) {
+      return dark
+        ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
+        : {
+          background: '#ffffff', foreground: '#333333', cursor: '#333333',
+          green: '#166b2d', brightGreen: '#1a7f37',
+        }
+    }
+
+    /**
      * One SSH shell tab: xterm.js in the browser, a PTY-backed shell channel on
      * the Host. Output is polled in small windows so the existing request bridge
      * works without a second streaming endpoint.
@@ -5967,9 +5982,7 @@ window.__ModuleLoader__.load({
           fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
           fontSize: 12,
           scrollback: 4000,
-          theme: dark
-            ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
-            : { background: '#ffffff', foreground: '#333333', cursor: '#333333' },
+          theme: terminalTheme(dark),
         })
         const fit = new FitAddon()
         terminal.loadAddon(fit)
@@ -6115,9 +6128,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (termRef.current !== null) {
-          termRef.current.options.theme = dark
-            ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
-            : { background: '#ffffff', foreground: '#333333', cursor: '#333333' }
+          termRef.current.options.theme = terminalTheme(dark)
         }
       }, [dark])
 
