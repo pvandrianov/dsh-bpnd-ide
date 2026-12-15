@@ -524,10 +524,10 @@ window.__ModuleLoader__.load({
         agentLogTitle: 'Agent commands',
         agentLogEmpty: 'No commands yet',
         agentLogRunning: 'running…',
-        agentLogHide: 'Hide',
+        paneHide: 'Hide',
         agentLogTruncated: '…output truncated',
-        agentLogCollapse: 'Collapse to strip',
-        agentLogExpand: 'Expand',
+        paneCollapse: 'Collapse to strip',
+        paneExpand: 'Expand',
         agentLogFold: 'Collapse output',
         agentLogUnfold: 'Show output',
         agentLogSessions: 'Sessions with commands',
@@ -874,10 +874,10 @@ window.__ModuleLoader__.load({
         agentLogTitle: 'Команды агента',
         agentLogEmpty: 'Команд пока нет',
         agentLogRunning: 'выполняется…',
-        agentLogHide: 'Скрыть',
+        paneHide: 'Скрыть',
         agentLogTruncated: '…вывод обрезан',
-        agentLogCollapse: 'Свернуть в полоску',
-        agentLogExpand: 'Развернуть',
+        paneCollapse: 'Свернуть в полоску',
+        paneExpand: 'Развернуть',
         agentLogFold: 'Свернуть вывод',
         agentLogUnfold: 'Показать вывод',
         agentLogSessions: 'Сессии с командами',
@@ -2784,6 +2784,18 @@ window.__ModuleLoader__.load({
           strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
+    }
+
+    /** Header chevron of a bottom pane: down when expanded, up when collapsed. */
+    function PaneChevron({ collapsed }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      }, h('path', {
+        d: collapsed ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
+      }))
     }
 
     /** Floppy-disk save button on a dirty document tab. */
@@ -6153,8 +6165,13 @@ window.__ModuleLoader__.load({
       // TerminalPane closes its PTY on the host. The window starts open when
       // terminals are restored, as it did before the toggle existed.
       const [terminalsOpen, setTerminalsOpen] = useState(() => restoredTerminals.current.items.length > 0)
+      // Same three states as the Agent commands pane: hidden, a one-line
+      // strip (collapsed) and expanded. The xterm slots stay mounted in all
+      // three so a live shell is never closed by hiding the window.
+      const [terminalPaneCollapsed, setTerminalPaneCollapsed] = useState(false)
       const [terminalHeight, setTerminalHeight] = useState(230)
       const [terminalResizing, setTerminalResizing] = useState(false)
+      const activeTerminalIndex = terminals.findIndex((term) => term.key === activeTerminal)
       const terminalSeq = useRef(restoredTerminals.current.items.reduce((max, item) => {
         const number = Number(String(item.key).replace(/^term-/u, ''))
         return Number.isFinite(number) && number > max ? number : max
@@ -6345,7 +6362,7 @@ window.__ModuleLoader__.load({
         clamp()
         window.addEventListener('resize', clamp)
         return () => window.removeEventListener('resize', clamp)
-      }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length])
+      }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length, terminalPaneCollapsed])
       useEffect(() => {
         const list = agentListRef.current
         if (list === null || !agentLogOpen || agentPaneCollapsed || !agentStickBottom.current) return
@@ -7154,6 +7171,16 @@ window.__ModuleLoader__.load({
         setAgentLogOpen(false)
       }, [])
 
+      const toggleTerminalWindow = useCallback(() => {
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen((value) => !value)
+      }, [])
+
+      const closeTerminalWindow = useCallback(() => {
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen(false)
+      }, [])
+
       const toggleAgentEntry = useCallback((id) => {
         setAgentFolded((prev) => {
           const next = new Set(prev)
@@ -7588,6 +7615,7 @@ window.__ModuleLoader__.load({
           title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
         }])
         setActiveTerminal(key)
+        setTerminalPaneCollapsed(false)
         setTerminalsOpen(true)
       }
 
@@ -8116,7 +8144,7 @@ window.__ModuleLoader__.load({
                 title: t('terminalWindowTitle'),
                 'aria-label': t('terminalWindowTitle'),
                 'aria-pressed': terminalsOpen,
-                onClick: () => setTerminalsOpen((value) => !value),
+                onClick: toggleTerminalWindow,
               }, h(TerminalWindowIcon)),
               h('button', {
                 type: 'button',
@@ -8198,17 +8226,56 @@ window.__ModuleLoader__.load({
           }),
           h('section', { className: 'bpnd-editor-column', ref: editorColumnRef },
             h('section', { className: 'bpnd-editor-pane' }, editor),
-            terminalsOpen && terminals.length > 0 ? h('div', {
+            terminalsOpen && !terminalPaneCollapsed && terminals.length > 0 ? h('div', {
               className: 'bpnd-terminal-splitter',
               role: 'separator',
               'aria-orientation': 'horizontal',
               onMouseDown: startTerminalResize,
             }) : null,
             terminalsOpen || terminals.length > 0 ? h('section', {
-              // Kept mounted while hidden: unmounting closes the host PTY.
-              className: 'bpnd-terminal-pane' + (terminalsOpen ? '' : ' is-hidden'),
-              style: { height: `${terminalHeight}px` },
+              // Kept mounted while hidden or collapsed: unmounting closes the
+              // host PTY, so only the CSS visibility changes.
+              className: 'bpnd-terminal-pane' + (terminalsOpen ? '' : ' is-hidden')
+                + (terminalPaneCollapsed ? ' is-collapsed' : ''),
+              style: terminalPaneCollapsed ? undefined : { height: `${terminalHeight}px` },
             },
+              h('div', {
+                className: 'bpnd-terminal-head' + (terminalPaneCollapsed ? ' is-strip' : ''),
+                title: terminalPaneCollapsed ? t('paneExpand') : undefined,
+                onClick: terminalPaneCollapsed ? () => setTerminalPaneCollapsed(false) : undefined,
+              },
+                h('span', { className: 'bpnd-terminal-title' }, t('terminalWindowTitle')),
+                h('span', { className: 'bpnd-terminal-count' }, String(terminals.length)),
+                terminalPaneCollapsed && terminals.length > 1 && activeTerminalIndex >= 0
+                  ? h('span', {
+                    className: 'bpnd-terminal-strip-session',
+                    title: `${t('terminalTitle')} ${activeTerminalIndex + 1}`,
+                  }, `${t('terminalTitle')} ${activeTerminalIndex + 1}`)
+                  : null,
+                h('div', { className: 'bpnd-terminal-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-toggle',
+                    title: t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-label': t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-expanded': !terminalPaneCollapsed,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setTerminalPaneCollapsed((value) => !value)
+                    },
+                  }, h(PaneChevron, { collapsed: terminalPaneCollapsed })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-close',
+                    title: t('paneHide'),
+                    'aria-label': t('paneHide'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      closeTerminalWindow()
+                    },
+                  }, '\u00d7'),
+                ),
+              ),
               terminals.length === 0 ? null : h('div', { className: 'bpnd-terminal-tabs' },
                 terminals.map((term, index) => h('div', {
                   key: term.key,
@@ -8253,7 +8320,7 @@ window.__ModuleLoader__.load({
                       },
                       t,
                       dark,
-                      active: terminalsOpen && term.key === activeTerminal,
+                      active: terminalsOpen && !terminalPaneCollapsed && term.key === activeTerminal,
                     }),
                   )),
               ),
@@ -8270,7 +8337,7 @@ window.__ModuleLoader__.load({
             },
               h('div', {
                 className: 'bpnd-agent-head' + (agentPaneCollapsed ? ' is-strip' : ''),
-                title: agentPaneCollapsed ? t('agentLogExpand') : undefined,
+                title: agentPaneCollapsed ? t('paneExpand') : undefined,
                 onClick: agentPaneCollapsed ? () => setAgentPaneCollapsed(false) : undefined,
               },
                 h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
@@ -8285,26 +8352,19 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'button',
                     className: 'bpnd-agent-toggle',
-                    title: t(agentPaneCollapsed ? 'agentLogExpand' : 'agentLogCollapse'),
-                    'aria-label': t(agentPaneCollapsed ? 'agentLogExpand' : 'agentLogCollapse'),
+                    title: t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-label': t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
                     'aria-expanded': !agentPaneCollapsed,
                     onClick: (event) => {
                       event.stopPropagation()
                       setAgentPaneCollapsed((value) => !value)
                     },
-                  }, h('svg', {
-                    viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-                    style: { width: '1em', height: '1em' },
-                  }, h('path', {
-                    d: agentPaneCollapsed ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5',
-                    fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
-                    strokeLinecap: 'round', strokeLinejoin: 'round',
-                  }))),
+                  }, h(PaneChevron, { collapsed: agentPaneCollapsed })),
                   h('button', {
                     type: 'button',
                     className: 'bpnd-agent-close',
-                    title: t('agentLogHide'),
-                    'aria-label': t('agentLogHide'),
+                    title: t('paneHide'),
+                    'aria-label': t('paneHide'),
                     onClick: (event) => {
                       event.stopPropagation()
                       closeAgentWindow()
@@ -12923,17 +12983,20 @@ window.__ModuleLoader__.load({
       .bpnd-rail-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.8em; height: 1.8em; min-width: 0; padding: 0; box-sizing: border-box; }
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
       .bpnd-terminal-pane.is-hidden { display: none; }
+      .bpnd-terminal-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
+      .bpnd-terminal-pane.is-collapsed .bpnd-terminal-tabs,
+      .bpnd-terminal-pane.is-collapsed .bpnd-terminal-body { display: none; }
       .bpnd-terminal-empty { color: var(--bpnd-ink-3, #81858c); padding: .6em .7em; font-size: .85em; }
       .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
       .bpnd-agent-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
-      .bpnd-agent-head { display: flex; align-items: center; gap: .5em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.2); min-width: 0; }
-      .bpnd-agent-head.is-strip { cursor: pointer; border-bottom: 0; }
-      .bpnd-agent-title { flex: 0 1 auto; min-width: 0; font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-agent-count { flex: 0 0 auto; font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
-      .bpnd-agent-strip-session { flex: 0 1 auto; min-width: 0; font-size: .78em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-agent-actions { margin-left: auto; display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
-      .bpnd-agent-toggle, .bpnd-agent-close { appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
-      .bpnd-agent-toggle:hover, .bpnd-agent-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-head, .bpnd-terminal-head { display: flex; align-items: center; gap: .5em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.2); min-width: 0; }
+      .bpnd-agent-head.is-strip, .bpnd-terminal-head.is-strip { cursor: pointer; border-bottom: 0; }
+      .bpnd-agent-title, .bpnd-terminal-title { flex: 0 1 auto; min-width: 0; font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-agent-count, .bpnd-terminal-count { flex: 0 0 auto; font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-agent-strip-session, .bpnd-terminal-strip-session { flex: 0 1 auto; min-width: 0; font-size: .78em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-agent-actions, .bpnd-terminal-actions { margin-left: auto; display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
+      .bpnd-agent-toggle, .bpnd-agent-close, .bpnd-terminal-toggle, .bpnd-terminal-close { appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+      .bpnd-agent-toggle:hover, .bpnd-agent-close:hover, .bpnd-terminal-toggle:hover, .bpnd-terminal-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-agent-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.16); }
       .bpnd-agent-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .35em; max-width: 14em; padding: .2em .55em; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; cursor: pointer; white-space: nowrap; }
       .bpnd-agent-tab:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
