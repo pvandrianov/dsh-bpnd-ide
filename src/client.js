@@ -106,8 +106,31 @@ window.__ModuleLoader__.load({
       return `${px / BASE_PX}em`
     }
 
-    /** Dot-files and dot-folders keep their icon slightly muted. */
+    /**
+     * Drag ceiling for one of the two bottom panes: the editor column's real
+     * height minus the other visible pane, the splitter bars and a minimum
+     * editor area. Reading the DOM covers a hidden or empty terminal pane and
+     * the collapsed agent strip without guessing from state.
+     */
+    function bottomPaneMaxHeight(splitter, otherSelectors, minHeight) {
+      const column = splitter.parentElement
+      const measured = column !== null ? column.clientHeight : 0
+      const columnHeight = measured > 0 ? measured : window.innerHeight * 0.72
+      let other = 0
+      if (column !== null) {
+        for (const selector of otherSelectors) {
+          const element = column.querySelector(selector)
+          if (element !== null) other += element.offsetHeight
+        }
+      }
+      const own = splitter.offsetHeight > 0 ? splitter.offsetHeight : 5
+      return Math.max(minHeight, columnHeight - other - own - 100)
+    }
+
+    /** Dot-files and dot-folders keep their icon and name muted. */
     const HIDDEN_ICON_OPACITY = 0.4
+    /** Seti and Office glyphs read thinner, so they keep a slightly higher muted level. */
+    const HIDDEN_SETI_OPACITY = 0.55
 
     /** Names never listed, whatever the hidden toggle says. */
     const ALWAYS_HIDDEN = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', '.idea', '.vscode', '.bpnd-ide'])
@@ -503,6 +526,11 @@ window.__ModuleLoader__.load({
         agentLogRunning: 'running…',
         agentLogHide: 'Hide',
         agentLogTruncated: '…output truncated',
+        agentLogCollapse: 'Collapse to strip',
+        agentLogExpand: 'Expand',
+        agentLogFold: 'Collapse output',
+        agentLogUnfold: 'Show output',
+        agentLogSessions: 'Sessions with commands',
         railLabel: 'Panel windows',
         sudoTitle: 'Sudo password',
         sudoHint: 'Used once for this command. Not saved and never shown in the chat.',
@@ -848,6 +876,11 @@ window.__ModuleLoader__.load({
         agentLogRunning: 'выполняется…',
         agentLogHide: 'Скрыть',
         agentLogTruncated: '…вывод обрезан',
+        agentLogCollapse: 'Свернуть в полоску',
+        agentLogExpand: 'Развернуть',
+        agentLogFold: 'Свернуть вывод',
+        agentLogUnfold: 'Показать вывод',
+        agentLogSessions: 'Сессии с командами',
         railLabel: 'Окна панели',
         sudoTitle: 'Пароль sudo',
         sudoHint: 'Используется один раз для этой команды. Не сохраняется и не попадает в чат.',
@@ -1066,6 +1099,11 @@ window.__ModuleLoader__.load({
     /** Whether the id is the monochrome outline theme. */
     function isContrastTheme(value) {
       return value === ICON_THEME_CONTRAST
+    }
+
+    /** Opacity of a hidden entry's icon and label for the active icon theme. */
+    function hiddenEntryOpacity(theme) {
+      return theme === ICON_THEME_VSCODE ? HIDDEN_SETI_OPACITY : HIDDEN_ICON_OPACITY
     }
 
     /** Local mirror, also the migration source for the old zoom key. */
@@ -2553,7 +2591,7 @@ window.__ModuleLoader__.load({
           height: pxEm(11),
           fontSize: pxEm(11),
           color: fill,
-          opacity: dim ? 0.55 : 1,
+          opacity: dim ? HIDDEN_SETI_OPACITY : 1,
           transform: 'translateY(.07em) scale(2)',
           transformOrigin: 'center',
         },
@@ -2601,7 +2639,7 @@ window.__ModuleLoader__.load({
       return h('span', {
         className: 'bpnd-seti',
         'aria-hidden': true,
-        style: { color: dark ? darkInk : lightInk, opacity: dim ? 0.55 : 1 },
+        style: { color: dark ? darkInk : lightInk, opacity: dim ? HIDDEN_SETI_OPACITY : 1 },
       }, glyph)
     }
 
@@ -3068,7 +3106,10 @@ window.__ModuleLoader__.load({
                 commit(event.currentTarget.value)
               },
             })
-            : h('span', { className: 'bpnd-name' }, node.name),
+            : h('span', {
+              className: 'bpnd-name',
+              style: muted ? { opacity: hiddenEntryOpacity(theme) } : undefined,
+            }, node.name),
         ),
       )
     }
@@ -3555,10 +3596,10 @@ window.__ModuleLoader__.load({
         return h('span', { className: 'bpnd-att-chev' }, h(Chevron, { open: isOpen, theme: iconTheme, dark }))
       }
 
-      const iconFor = (name, isDir) => {
+      const iconFor = (name, isDir, dim = false) => {
         const node = isDir
-          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { theme: iconTheme, dark }))
-          : h(PageIcon, { name, theme: iconTheme, dark })
+          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { dim, theme: iconTheme, dark }))
+          : h(PageIcon, { name, dim, theme: iconTheme, dark })
         return node === null ? null : h('span', { className: 'bpnd-att-icon' }, node)
       }
 
@@ -3577,6 +3618,7 @@ window.__ModuleLoader__.load({
           const path = joinFsPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(path)
+          const hidden = entry.name.startsWith('.')
           return h(React.Fragment, { key: path },
             h('div', {
               className: 'bpnd-att-row',
@@ -3587,8 +3629,11 @@ window.__ModuleLoader__.load({
               onClick: isDir ? () => toggle(path) : undefined,
             },
               chevronFor(isDir, isOpen),
-              iconFor(entry.name, isDir),
-              h('span', { className: 'bpnd-att-name' }, entry.name),
+              iconFor(entry.name, isDir, hidden),
+              h('span', {
+                className: 'bpnd-att-name',
+                style: hidden ? { opacity: hiddenEntryOpacity(iconTheme) } : undefined,
+              }, entry.name),
             ),
             isDir && isOpen ? renderEntries(path, depth + 1) : null,
           )
@@ -4223,10 +4268,10 @@ window.__ModuleLoader__.load({
         return h('span', { className: 'bpnd-att-chev' }, h(Chevron, { open: isOpen, theme: iconTheme, dark }))
       }
 
-      const iconFor = (name, isDir) => {
+      const iconFor = (name, isDir, dim = false) => {
         const node = isDir
-          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { theme: iconTheme, dark }))
-          : h(PageIcon, { name, theme: iconTheme, dark })
+          ? (iconTheme === ICON_THEME_VSCODE ? null : h(FolderIcon, { dim, theme: iconTheme, dark }))
+          : h(PageIcon, { name, dim, theme: iconTheme, dark })
         return node === null ? null : h('span', { className: 'bpnd-att-icon' }, node)
       }
 
@@ -4245,6 +4290,7 @@ window.__ModuleLoader__.load({
           const path = joinFsPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(keyOf(id, path))
+          const hidden = entry.name.startsWith('.')
           return h(React.Fragment, { key: `${id}:${path}` },
             h('div', {
               className: 'bpnd-att-row'
@@ -4388,8 +4434,11 @@ window.__ModuleLoader__.load({
                   }))
                 : null,
               chevronFor(isDir, isOpen),
-              iconFor(entry.name, isDir),
-              h('span', { className: 'bpnd-att-name' }, entry.name),
+              iconFor(entry.name, isDir, hidden),
+              h('span', {
+                className: 'bpnd-att-name',
+                style: hidden ? { opacity: hiddenEntryOpacity(iconTheme) } : undefined,
+              }, entry.name),
             ),
             isDir && isOpen ? renderEntries(id, path, depth + 1) : null,
           )
@@ -6136,6 +6185,18 @@ window.__ModuleLoader__.load({
       const [agentLog, setAgentLog] = useState([])
       const [agentLogTitles, setAgentLogTitles] = useState({})
       const agentLogAutoOpened = useRef(false)
+      // The pane has three states: hidden (closed), a one-line strip
+      // (collapsed) and expanded. Commands keep their own folded outputs.
+      const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
+      const [agentTab, setAgentTab] = useState('')
+      const [agentFolded, setAgentFolded] = useState(() => new Set())
+      const [agentHeight, setAgentHeight] = useState(210)
+      const [agentResizing, setAgentResizing] = useState(false)
+      const agentListRef = useRef(null)
+      const agentStickBottom = useRef(true)
+      const editorColumnRef = useRef(null)
+      const agentTabsId = useRef(null)
+      if (agentTabsId.current === null) agentTabsId.current = `bpnd-agent-log-${Math.random().toString(36).slice(2)}`
 
       // Commands the agent runs on attached SSH sessions refresh while the
       // panel is visible; the first entry opens the pane on its own.
@@ -6169,6 +6230,7 @@ window.__ModuleLoader__.load({
           setAgentLog(entries)
           if (entries.length > 0 && !agentLogAutoOpened.current) {
             agentLogAutoOpened.current = true
+            setAgentPaneCollapsed(false)
             setAgentLogOpen(true)
           }
         }
@@ -6179,6 +6241,116 @@ window.__ModuleLoader__.load({
           window.clearInterval(timer)
         }
       }, [])
+      // One tab per SSH session that has commands; the label is the connection
+      // title from the SSH list and the badge is its command count.
+      const agentSessions = useMemo(() => {
+        const info = new Map()
+        for (const entry of agentLog) {
+          if (entry === null || typeof entry !== 'object' || typeof entry.connectionId !== 'string') continue
+          const session = info.get(entry.connectionId) ?? {
+            id: entry.connectionId,
+            title: agentLogTitles[entry.connectionId] ?? entry.connectionId,
+            count: 0,
+            running: false,
+          }
+          session.count += 1
+          session.title = agentLogTitles[entry.connectionId] ?? session.title
+          if (entry.running === true) session.running = true
+          info.set(entry.connectionId, session)
+        }
+        // Keep the SSH list order for known connections, then append the ones
+        // whose connection record is already gone but whose commands remain.
+        const ordered = []
+        for (const id of Object.keys(agentLogTitles)) {
+          const session = info.get(id)
+          if (session !== undefined) {
+            ordered.push(session)
+            info.delete(id)
+          }
+        }
+        for (const session of info.values()) ordered.push(session)
+        return ordered
+      }, [agentLog, agentLogTitles])
+      const lastAgentEntry = agentLog.length > 0 ? agentLog[agentLog.length - 1] : undefined
+      const newestAgentConnection = lastAgentEntry !== null && lastAgentEntry !== undefined
+        && typeof lastAgentEntry.connectionId === 'string' ? lastAgentEntry.connectionId : ''
+      // A tab whose commands all left the 200-entry log falls back to the newest
+      // session; the first command selects its own connection.
+      const activeAgentTab = agentSessions.some((session) => session.id === agentTab)
+        ? agentTab
+        : (agentSessions.find((session) => session.id === newestAgentConnection)?.id
+          ?? agentSessions[agentSessions.length - 1]?.id ?? '')
+      const activeAgentSession = agentSessions.find((session) => session.id === activeAgentTab)
+      const activeAgentIndex = agentSessions.findIndex((session) => session.id === activeAgentTab)
+      const visibleAgentLog = activeAgentTab === ''
+        ? agentLog
+        : agentLog.filter((entry) => entry !== null && typeof entry === 'object'
+          && entry.connectionId === activeAgentTab)
+      useEffect(() => {
+        if (activeAgentTab === agentTab) return
+        setAgentTab(activeAgentTab)
+      }, [activeAgentTab, agentTab])
+      // Folded outputs are keyed by command id; drop ids that left the log.
+      useEffect(() => {
+        setAgentFolded((prev) => {
+          if (prev.size === 0) return prev
+          const present = new Set()
+          for (const entry of agentLog) {
+            if (entry !== null && typeof entry === 'object' && typeof entry.id === 'string') present.add(entry.id)
+          }
+          let changed = false
+          const next = new Set()
+          for (const id of prev) {
+            if (present.has(id)) next.add(id)
+            else changed = true
+          }
+          return changed ? next : prev
+        })
+      }, [agentLog])
+      // Keep the newest command in view while the reader is at the bottom;
+      // opening the pane, expanding it or switching tabs jumps there.
+      useEffect(() => {
+        if (agentLogOpen && !agentPaneCollapsed) agentStickBottom.current = true
+      }, [agentLogOpen, agentPaneCollapsed, activeAgentTab])
+      // Folding or resizing changes the list height without a scroll event;
+      // refresh the "reader is at the bottom" state so the next poll does not
+      // jump when the reader is no longer at the bottom.
+      const syncAgentStick = () => {
+        const list = agentListRef.current
+        if (list === null) return
+        agentStickBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 24
+      }
+      useEffect(() => {
+        syncAgentStick()
+      }, [agentFolded, agentHeight])
+      useEffect(() => {
+        window.addEventListener('resize', syncAgentStick)
+        return () => window.removeEventListener('resize', syncAgentStick)
+      }, [])
+      // Opening or growing the terminal must not push the editor out: shrink
+      // the agent pane when the two bottom panes no longer fit together.
+      useEffect(() => {
+        const clamp = () => {
+          if (!agentLogOpen || agentPaneCollapsed) return
+          const column = editorColumnRef.current
+          if (column === null || column.clientHeight === 0) return
+          let other = 0
+          for (const selector of ['.bpnd-terminal-pane', '.bpnd-terminal-splitter']) {
+            const element = column.querySelector(selector)
+            if (element !== null) other += element.offsetHeight
+          }
+          const max = Math.max(90, column.clientHeight - other - 5 - 100)
+          setAgentHeight((prev) => (prev > max ? max : prev))
+        }
+        clamp()
+        window.addEventListener('resize', clamp)
+        return () => window.removeEventListener('resize', clamp)
+      }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length])
+      useEffect(() => {
+        const list = agentListRef.current
+        if (list === null || !agentLogOpen || agentPaneCollapsed || !agentStickBottom.current) return
+        list.scrollTop = list.scrollHeight
+      }, [agentLog, agentLogOpen, agentPaneCollapsed, activeAgentTab, agentHeight])
       const [sudoPrompt, setSudoPrompt] = useState(null)
       const [sudoPassword, setSudoPassword] = useState('')
       const [sudoError, setSudoError] = useState('')
@@ -6934,9 +7106,9 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         const startY = event.clientY
         const startHeight = terminalHeight
+        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-agent-pane', '.bpnd-agent-splitter'], 100)
         setTerminalResizing(true)
         const move = (moveEvent) => {
-          const max = Math.max(120, window.innerHeight * 0.72)
           const next = Math.min(max, Math.max(100, startHeight + (startY - moveEvent.clientY)))
           setTerminalHeight(next)
         }
@@ -6944,10 +7116,52 @@ window.__ModuleLoader__.load({
           setTerminalResizing(false)
           document.removeEventListener('mousemove', move)
           document.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
         }
         document.addEventListener('mousemove', move)
         document.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
       }, [terminalHeight])
+
+      const startAgentResize = useCallback((event) => {
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = agentHeight
+        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-terminal-pane', '.bpnd-terminal-splitter'], 90)
+        setAgentResizing(true)
+        const move = (moveEvent) => {
+          const next = Math.min(max, Math.max(90, startHeight + (startY - moveEvent.clientY)))
+          setAgentHeight(next)
+        }
+        const stop = () => {
+          setAgentResizing(false)
+          document.removeEventListener('mousemove', move)
+          document.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+        document.addEventListener('mousemove', move)
+        document.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+      }, [agentHeight])
+
+      const toggleAgentWindow = useCallback(() => {
+        setAgentPaneCollapsed(false)
+        setAgentLogOpen((value) => !value)
+      }, [])
+
+      const closeAgentWindow = useCallback(() => {
+        setAgentPaneCollapsed(false)
+        setAgentLogOpen(false)
+      }, [])
+
+      const toggleAgentEntry = useCallback((id) => {
+        setAgentFolded((prev) => {
+          const next = new Set(prev)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }, [])
 
       /** Duplicate the active document of `groupId` into a new leaf: right or down. */
       const splitGroup = useCallback((groupId, direction) => {
@@ -7812,7 +8026,8 @@ window.__ModuleLoader__.load({
           : ''
 
       return h('div', {
-        className: 'bpnd-panel' + resizeClass + (terminalResizing ? ' is-terminal-resizing' : ''),
+        className: 'bpnd-panel' + resizeClass + (terminalResizing ? ' is-terminal-resizing' : '')
+          + (agentResizing ? ' is-agent-resizing' : ''),
         'data-bpnd-ide': 'panel',
         // Ink and controls follow the Harness theme tokens through the
         // --bpnd-* scale in CSS. The base is the app zoom; the tree list
@@ -7909,7 +8124,7 @@ window.__ModuleLoader__.load({
                 title: t('agentLogTitle'),
                 'aria-label': t('agentLogTitle'),
                 'aria-pressed': agentLogOpen,
-                onClick: () => setAgentLogOpen((value) => !value),
+                onClick: toggleAgentWindow,
               }, '>_'),
             ),
           ),
@@ -7981,7 +8196,7 @@ window.__ModuleLoader__.load({
             'aria-orientation': 'vertical',
             onMouseDown: startResize,
           }),
-          h('section', { className: 'bpnd-editor-column' },
+          h('section', { className: 'bpnd-editor-column', ref: editorColumnRef },
             h('section', { className: 'bpnd-editor-pane' }, editor),
             terminalsOpen && terminals.length > 0 ? h('div', {
               className: 'bpnd-terminal-splitter',
@@ -8043,41 +8258,166 @@ window.__ModuleLoader__.load({
                   )),
               ),
             ) : null,
-            agentLogOpen ? h('section', { className: 'bpnd-agent-pane' },
-              h('div', { className: 'bpnd-agent-head' },
+            agentLogOpen && !agentPaneCollapsed ? h('div', {
+              className: 'bpnd-agent-splitter',
+              role: 'separator',
+              'aria-orientation': 'horizontal',
+              onMouseDown: startAgentResize,
+            }) : null,
+            agentLogOpen ? h('section', {
+              className: 'bpnd-agent-pane' + (agentPaneCollapsed ? ' is-collapsed' : ''),
+              style: agentPaneCollapsed ? undefined : { height: `${agentHeight}px` },
+            },
+              h('div', {
+                className: 'bpnd-agent-head' + (agentPaneCollapsed ? ' is-strip' : ''),
+                title: agentPaneCollapsed ? t('agentLogExpand') : undefined,
+                onClick: agentPaneCollapsed ? () => setAgentPaneCollapsed(false) : undefined,
+              },
                 h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
                 h('span', { className: 'bpnd-agent-count' }, String(agentLog.length)),
-                h('button', {
-                  type: 'button',
-                  className: 'bpnd-agent-close',
-                  title: t('agentLogHide'),
-                  'aria-label': t('agentLogHide'),
-                  onClick: () => setAgentLogOpen(false),
-                }, '\u00d7'),
+                agentPaneCollapsed && agentSessions.length > 1 && activeAgentSession !== undefined
+                  ? h('span', {
+                    className: 'bpnd-agent-strip-session',
+                    title: activeAgentSession.title,
+                  }, activeAgentSession.title)
+                  : null,
+                h('div', { className: 'bpnd-agent-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-toggle',
+                    title: t(agentPaneCollapsed ? 'agentLogExpand' : 'agentLogCollapse'),
+                    'aria-label': t(agentPaneCollapsed ? 'agentLogExpand' : 'agentLogCollapse'),
+                    'aria-expanded': !agentPaneCollapsed,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setAgentPaneCollapsed((value) => !value)
+                    },
+                  }, h('svg', {
+                    viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+                    style: { width: '1em', height: '1em' },
+                  }, h('path', {
+                    d: agentPaneCollapsed ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5',
+                    fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+                    strokeLinecap: 'round', strokeLinejoin: 'round',
+                  }))),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-close',
+                    title: t('agentLogHide'),
+                    'aria-label': t('agentLogHide'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      closeAgentWindow()
+                    },
+                  }, '\u00d7'),
+                ),
               ),
-              h('div', { className: 'bpnd-agent-list' },
-                agentLog.length === 0
-                  ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
-                  : agentLog.map((entry) => h('div', {
-                    key: entry.id,
-                    className: 'bpnd-agent-entry'
-                      + (entry.running ? ' is-running' : '')
-                      + (!entry.running && entry.error !== undefined ? ' is-error' : ''),
+              agentPaneCollapsed ? null : h(React.Fragment, null,
+                agentSessions.length > 1 ? h('div', {
+                  className: 'bpnd-agent-tabs',
+                  role: 'tablist',
+                  'aria-label': t('agentLogSessions'),
+                },
+                  agentSessions.map((session, index) => h('button', {
+                    key: session.id,
+                    id: `${agentTabsId.current}-tab-${index}`,
+                    type: 'button',
+                    role: 'tab',
+                    className: 'bpnd-agent-tab' + (session.id === activeAgentTab ? ' is-active' : ''),
+                    'aria-selected': session.id === activeAgentTab,
+                    'aria-controls': `${agentTabsId.current}-list`,
+                    tabIndex: session.id === activeAgentTab ? 0 : -1,
+                    title: session.title,
+                    onClick: () => setAgentTab(session.id),
+                    onKeyDown: (event) => {
+                      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
+                        && event.key !== 'Home' && event.key !== 'End') return
+                      event.preventDefault()
+                      const tablist = event.currentTarget.parentElement
+                      const buttons = tablist !== null
+                        ? Array.from(tablist.querySelectorAll('[role="tab"]'))
+                        : []
+                      const at = buttons.indexOf(event.currentTarget)
+                      if (at < 0 || buttons.length === 0) return
+                      let next = at
+                      if (event.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length
+                      else if (event.key === 'ArrowRight') next = (at + 1) % buttons.length
+                      else if (event.key === 'Home') next = 0
+                      else next = buttons.length - 1
+                      const target = buttons[next]
+                      if (target instanceof HTMLElement) target.focus()
+                      const targetSession = agentSessions[next]
+                      if (targetSession !== undefined) setAgentTab(targetSession.id)
+                    },
                   },
-                    h('div', { className: 'bpnd-agent-cmd' }, `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`),
-                    h('div', { className: 'bpnd-agent-meta' },
-                      entry.awaitingPassword === true
-                        ? t('sudoWaiting')
-                        : entry.running
-                          ? t('agentLogRunning')
-                          : entry.error !== undefined
-                            ? execFailureText(t, entry.error, entry.message)
-                            : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`),
-                    entry.stdout !== '' || entry.stderr !== ''
-                      ? h('pre', { className: 'bpnd-agent-out' },
-                        `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`)
-                      : null,
+                    h('span', { className: 'bpnd-agent-tab-name' }, session.title),
+                    h('span', { className: 'bpnd-agent-tab-count' }, String(session.count)),
+                    session.running ? h('span', {
+                      className: 'bpnd-agent-tab-run',
+                      role: 'img',
+                      title: t('agentLogRunning'),
+                      'aria-label': t('agentLogRunning'),
+                    }) : null,
                   )),
+                ) : null,
+                h('div', {
+                  id: agentSessions.length > 1 ? `${agentTabsId.current}-list` : undefined,
+                  role: agentSessions.length > 1 ? 'tabpanel' : undefined,
+                  'aria-labelledby': agentSessions.length > 1 && activeAgentIndex >= 0
+                    ? `${agentTabsId.current}-tab-${activeAgentIndex}`
+                    : undefined,
+                  className: 'bpnd-agent-list',
+                  ref: agentListRef,
+                  onScroll: (event) => {
+                    const el = event.currentTarget
+                    agentStickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+                  },
+                },
+                  visibleAgentLog.length === 0
+                    ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
+                    : visibleAgentLog.map((entry) => {
+                      const folded = agentFolded.has(entry.id)
+                      const hasOutput = entry.stdout !== '' || entry.stderr !== ''
+                      const foldIcon = h('svg', {
+                        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+                        style: { width: '1em', height: '1em' },
+                      }, h('path', {
+                        d: 'M5 3l5 5-5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+                        strokeLinecap: 'round', strokeLinejoin: 'round',
+                      }))
+                      return h('div', {
+                        key: entry.id,
+                        className: 'bpnd-agent-entry'
+                          + (entry.running ? ' is-running' : '')
+                          + (!entry.running && entry.error !== undefined ? ' is-error' : '')
+                          + (folded ? ' is-folded' : ''),
+                      },
+                        h('div', { className: 'bpnd-agent-cmd-row' },
+                          hasOutput ? h('button', {
+                            type: 'button',
+                            className: 'bpnd-agent-fold',
+                            title: t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                            'aria-label': t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                            'aria-expanded': !folded,
+                            onClick: () => toggleAgentEntry(entry.id),
+                          }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
+                          h('div', { className: 'bpnd-agent-cmd' }, `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`),
+                        ),
+                        h('div', { className: 'bpnd-agent-meta' },
+                          entry.awaitingPassword === true
+                            ? t('sudoWaiting')
+                            : entry.running
+                              ? t('agentLogRunning')
+                              : entry.error !== undefined
+                                ? execFailureText(t, entry.error, entry.message)
+                                : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`),
+                        hasOutput && !folded
+                          ? h('pre', { className: 'bpnd-agent-out' },
+                            `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`)
+                          : null,
+                      )
+                    }),
+                ),
               ),
             ) : null,
           ),
@@ -12584,20 +12924,38 @@ window.__ModuleLoader__.load({
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
       .bpnd-terminal-pane.is-hidden { display: none; }
       .bpnd-terminal-empty { color: var(--bpnd-ink-3, #81858c); padding: .6em .7em; font-size: .85em; }
-      .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 50vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
-      .bpnd-agent-head { display: flex; align-items: center; gap: .5em; padding: .25em .6em; border-bottom: 1px solid rgba(127,127,127,.2); }
-      .bpnd-agent-title { font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); }
-      .bpnd-agent-count { font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
-      .bpnd-agent-close { margin-left: auto; appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; }
-      .bpnd-agent-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
-      .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.35; }
-      .bpnd-agent-entry { padding: .3em 0 .45em; border-bottom: 1px solid rgba(127,127,127,.14); }
+      .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
+      .bpnd-agent-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
+      .bpnd-agent-head { display: flex; align-items: center; gap: .5em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.2); min-width: 0; }
+      .bpnd-agent-head.is-strip { cursor: pointer; border-bottom: 0; }
+      .bpnd-agent-title { flex: 0 1 auto; min-width: 0; font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-agent-count { flex: 0 0 auto; font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-agent-strip-session { flex: 0 1 auto; min-width: 0; font-size: .78em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-agent-actions { margin-left: auto; display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
+      .bpnd-agent-toggle, .bpnd-agent-close { appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+      .bpnd-agent-toggle:hover, .bpnd-agent-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.16); }
+      .bpnd-agent-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .35em; max-width: 14em; padding: .2em .55em; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; cursor: pointer; white-space: nowrap; }
+      .bpnd-agent-tab:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-agent-tab.is-active { background: var(--bpnd-active-fill, #ebeef2); border-color: var(--bpnd-active-border, #979da6); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-agent-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-agent-tab-count { flex: 0 0 auto; font-size: .9em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-agent-tab.is-active .bpnd-agent-tab-count { color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-agent-tab-run { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--bpnd-warn, #d29922); }
+      .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .4em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.4; }
+      .bpnd-agent-entry { padding: .35em 0 .5em; border-bottom: 1px solid rgba(127,127,127,.14); }
       .bpnd-agent-entry:last-child { border-bottom: 0; }
-      .bpnd-agent-cmd { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
-      .bpnd-agent-meta { color: var(--bpnd-ink-3, #81858c); font-size: .9em; margin: .1em 0 .2em; }
+      .bpnd-agent-cmd-row { display: flex; align-items: flex-start; gap: .4em; padding: .3em .45em; border-radius: 4px; background: var(--bpnd-active-fill, #ebeef2); }
+      .bpnd-agent-fold { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; line-height: 1; }
+      .bpnd-agent-fold:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-fold svg { transition: transform .12s ease; transform: rotate(90deg); }
+      .bpnd-agent-entry.is-folded .bpnd-agent-fold svg { transform: rotate(0deg); }
+      .bpnd-agent-fold.is-empty { visibility: hidden; }
+      .bpnd-agent-cmd { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--bpnd-ink, #0f1115); white-space: pre-wrap; word-break: break-word; }
+      .bpnd-agent-meta { margin: .25em .45em 0 2.35em; color: var(--bpnd-ink-2, #61666b); font-size: .9em; line-height: 1.4; white-space: normal; word-break: break-word; }
       .bpnd-agent-entry.is-error .bpnd-agent-meta { color: var(--bpnd-error, #e5534b); opacity: 1; }
       .bpnd-agent-entry.is-running .bpnd-agent-meta { color: var(--bpnd-warn, #d29922); opacity: 1; }
-      .bpnd-agent-out { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 12em; overflow: auto; }
+      .bpnd-agent-out { margin: .25em 0 0; padding: 0 .45em 0 2.35em; white-space: pre-wrap; word-break: break-word; color: var(--bpnd-ink, #0f1115); }
       .bpnd-agent-empty { color: var(--bpnd-ink-3, #81858c); padding: .4em 0; }
       .bpnd-terminal-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow: auto; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: var(--bpnd-ink-2, #61666b); }
@@ -12633,9 +12991,10 @@ window.__ModuleLoader__.load({
       .bpnd-panel.is-resizing.is-rows { cursor: row-resize; }
       .bpnd-editor-column { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
-      .bpnd-terminal-splitter { flex: 0 0 5px; cursor: row-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
-      .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter { background: rgba(127,127,127,.35); }
-      .bpnd-panel.is-terminal-resizing { user-select: none; cursor: row-resize; }
+      .bpnd-terminal-splitter, .bpnd-agent-splitter { flex: 0 0 5px; cursor: row-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
+      .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter,
+      .bpnd-agent-splitter:hover, .bpnd-panel.is-agent-resizing .bpnd-agent-splitter { background: rgba(127,127,127,.35); }
+      .bpnd-panel.is-terminal-resizing, .bpnd-panel.is-agent-resizing { user-select: none; cursor: row-resize; }
       .bpnd-layout-root { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout-root > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
