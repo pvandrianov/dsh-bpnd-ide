@@ -127,6 +127,9 @@ function fingerprint(key) {
 
 function friendlyError(error) {
   const message = error && typeof error.message === 'string' ? error.message : String(error)
+  if (/no passphrase given|bad passphrase|integrity check failed|encrypted (?:openssh |ppk )?private key/i.test(message)) {
+    return { code: 'passphrase', message: 'Неверная парольная фраза ключа' }
+  }
   if (/authentication/i.test(message) || (error && error.level === 'client-authentication')) {
     return { code: 'auth', message: 'Неверный логин, пароль или ключ' }
   }
@@ -279,6 +282,7 @@ async function writeKeyFiles(id, privateKey, publicKey) {
   await mkdir(profileDir(id), { recursive: true, mode: 0o700 })
   await writeFile(keyPath(id), privateKey, { mode: 0o600 })
   if (publicKey !== '') await writeFile(pubPath(id), publicKey + '\n', { mode: 0o600 })
+  else await rm(pubPath(id), { force: true })
   try { await chmod(keyPath(id), 0o600) } catch { /* Windows ACL is inherited */ }
   try { await chmod(pubPath(id), 0o600) } catch { /* Windows ACL is inherited */ }
 }
@@ -292,6 +296,76 @@ function publicKeyLine(parsed, comment) {
   } catch {
     return ''
   }
+}
+
+/** Split one OpenSSH public key line into its key type, base64 blob and comment. */
+function splitPublicKey(text) {
+  const line = String(text ?? '').split(/\r?\n/u).map((item) => item.trim()).find((item) => item !== '') ?? ''
+  const match = /^(\S+)\s+([A-Za-z0-9+/=]+)(?:\s+(.*))?$/u.exec(line)
+  if (match === null || !/^(?:ssh-|ecdsa-|sk-)/u.test(match[1])) return undefined
+  return {
+    type: match[1],
+    blob: match[2],
+    comment: typeof match[3] === 'string' ? match[3] : '',
+  }
+}
+
+/**
+ * Whether authorized_keys already lists this key. Matching ignores options,
+ * comments and line endings but compares the whole key type and blob, so other
+ * keys in the file are never mistaken for ours.
+ */
+function authorizedKeysContains(content, pub) {
+  const escape = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const pattern = new RegExp('(?:^|\\s)' + escape(pub.type) + '\\s+' + escape(pub.blob) + '(?=\\s|$)', 'u')
+  return String(content).split(/\r?\n/u).some((line) => {
+    const trimmed = line.trim()
+    return trimmed !== '' && !trimmed.startsWith('#') && pattern.test(trimmed)
+  })
+}
+
+/** Append one key line without touching any existing line or key. */
+function appendAuthorizedKey(content, line) {
+  const clean = String(line).replace(/[\r\n\u0000-\u001f]/gu, ' ').trim()
+  if (clean === '') return content
+  if (content === '') return clean + '\n'
+  if (content.endsWith('\n')) return content + clean + '\n'
+  return content + '\n' + clean + '\n'
+}
+
+/** The full authorized_keys line for our key, with a safe comment. */
+function publicKeyEntry(pub, connection) {
+  const fallback = connection.user + '@' + connection.host
+  const comment = (pub.comment || fallback).replace(/[\r\n\u0000-\u001f]/gu, ' ').trim().slice(0, 120)
+  return pub.type + ' ' + pub.blob + (comment === '' ? '' : ' ' + comment)
+}
+
+/**
+ * Public key of a key-auth profile. Deriving it from the private key and the
+ * passphrase typed for this connect is authoritative and also avoids installing
+ * a stale .pub after an imported key was replaced. A saved .pub is the fallback
+ * when the key is encrypted and no passphrase is at hand.
+ */
+async function connectionPublicKey(connection, passphrase) {
+  let privateKey = ''
+  try {
+    privateKey = await readFile(keyPath(connection.id), 'utf8')
+  } catch {
+    privateKey = ''
+  }
+  if (privateKey !== '') {
+    let parsed
+    try {
+      parsed = utils.parseKey(privateKey, passphrase === '' ? undefined : passphrase)
+    } catch {
+      parsed = undefined
+    }
+    if (parsed !== undefined && parsed !== null && !(parsed instanceof Error)) {
+      const derived = splitPublicKey(publicKeyLine(parsed, ''))
+      if (derived !== undefined) return derived
+    }
+  }
+  return splitPublicKey(await readPublicKey(connection.id))
 }
 
 async function generateKey(id, connection, body) {
@@ -554,6 +628,11 @@ async function connect(id, body) {
   if (connection === undefined) {
     return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
   }
+  const requestedUser = typeof body.user === 'string' ? body.user.trim() : ''
+  if (requestedUser !== '' && (requestedUser.length > 255 || /\s/u.test(requestedUser))) {
+    return { ok: false, error: 'invalid', message: 'Некорректный пользователь' }
+  }
+  const login = requestedUser !== '' ? requestedUser : connection.user
   const record = recordFor(id)
   if (record.state === 'connecting' || record.state === 'reconnecting') {
     return { ok: false, error: 'busy', message: 'Подключение уже выполняется' }
@@ -571,9 +650,255 @@ async function connect(id, body) {
   record.reason = ''
   record.fingerprint = ''
   record.pendingFingerprint = ''
-  const result = await attemptSession(record, connection, credentials)
-  if (result.ok) record.attempts = 0
+  const target = login === connection.user ? connection : { ...connection, user: login }
+  const result = await attemptSession(record, target, credentials)
+  if (result.ok) {
+    record.attempts = 0
+    // A successful login under another account becomes the profile's user, so
+    // reconnect, key auth, the tree and the next prefill all agree with it.
+    if (login !== connection.user) {
+      connection.user = login
+      connection.updatedAt = new Date().toISOString()
+      try {
+        await saveConnections(doc)
+      } catch (error) {
+        console.warn('[bpnd-ide] could not save the SSH login', error)
+      }
+    }
+  }
   return result
+}
+
+/**
+ * One password login used only to install our public key. It keeps the same
+ * accepted server fingerprint and does not become the profile's live session:
+ * after the key is in place, the normal key connect opens the real session.
+ */
+function connectWithPassword(connection, password) {
+  return new Promise(async (resolve) => {
+    let stored = ''
+    try {
+      stored = await readHostKey(connection.id)
+    } catch {
+      stored = ''
+    }
+    const client = new Client()
+    liveClients.add(client)
+    let settled = false
+    let fingerprintValue = ''
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    const config = {
+      host: connection.host,
+      port: connection.port,
+      username: connection.user,
+      readyTimeout: 20000,
+      keepaliveInterval: 15000,
+      keepaliveCountMax: 3,
+      tryKeyboard: true,
+      password,
+      hostVerifier: (key, verify) => {
+        const value = fingerprint(key)
+        fingerprintValue = value
+        const accepted = stored !== '' && stored === value
+        if (typeof verify === 'function') verify(accepted)
+        return accepted
+      },
+    }
+    client.on('keyboard-interactive', (name, instructions, lang, prompts, finishPrompt) => {
+      finishPrompt(prompts.map(() => password))
+    })
+    client.on('ready', () => finish({ ok: true, client }))
+    client.on('error', (error) => {
+      const friendly = friendlyError(error)
+      finish({
+        ok: false,
+        error: friendly.code,
+        reason: friendly.code,
+        message: friendly.message,
+        fingerprint: fingerprintValue,
+        storedFingerprint: stored,
+        needsHostKey: friendly.code === 'hostkey',
+      })
+      try { client.end() } catch { /* already closed */ }
+    })
+    client.on('close', () => {
+      liveClients.delete(client)
+      finish({ ok: false, error: 'closed', message: 'Соединение закрыто' })
+    })
+    try {
+      client.connect(config)
+    } catch (error) {
+      liveClients.delete(client)
+      const friendly = friendlyError(error)
+      finish({ ok: false, error: friendly.code, reason: friendly.code, message: friendly.message })
+      try { client.end() } catch { /* never opened */ }
+    }
+  })
+}
+
+/**
+ * Add our public key to the remote `~/.ssh/authorized_keys` over SFTP.
+ * Existing keys, comments and other lines stay byte-for-byte; an existing copy
+ * of our key is detected and never duplicated. Permissions are tightened to
+ * 700/600 when the server allows it (best effort on Windows and restricted
+ * servers); the following key login verifies whether the server accepts it.
+ */
+async function ensureAuthorizedKey(client, connection, pub) {
+  const sftp = await new Promise((resolve, reject) => {
+    client.sftp((error, value) => {
+      if (error) reject(error)
+      else resolve(value)
+    })
+  })
+  try {
+    const rawHome = await sftpCall(sftp, 'realpath', '.')
+    const home = stripDriveSlash(normalizeRemotePath(rawHome === '' ? '/' : rawHome))
+    const dir = home.replace(/\/+$/u, '') + '/.ssh'
+    const file = dir + '/authorized_keys'
+    let dirInfo
+    try {
+      dirInfo = await sftpCall(sftp, 'stat', dir)
+    } catch (error) {
+      if (mapFsError(error) !== 'not-found') {
+        return { ok: false, error: 'bootstrap-failed', message: 'Нет доступа к ~/.ssh: ' + mapFsError(error) }
+      }
+      await sftpCall(sftp, 'mkdir', dir, { mode: 0o700 })
+    }
+    if (dirInfo !== undefined && entryKind(dirInfo) !== 'folder') {
+      return { ok: false, error: 'bootstrap-failed', message: '~/.ssh не является каталогом' }
+    }
+    let content = ''
+    try {
+      const data = await sftpCall(sftp, 'readFile', file)
+      content = Buffer.isBuffer(data) ? data.toString('utf8') : String(data)
+    } catch (error) {
+      if (mapFsError(error) !== 'not-found') {
+        return { ok: false, error: 'bootstrap-failed', message: 'Нет доступа к authorized_keys: ' + mapFsError(error) }
+      }
+    }
+    const present = authorizedKeysContains(content, pub)
+    if (!present) {
+      const next = appendAuthorizedKey(content, publicKeyEntry(pub, connection))
+      if (next !== content) await sftpCall(sftp, 'writeFile', file, Buffer.from(next, 'utf8'))
+    }
+    try { await sftpCall(sftp, 'chmod', dir, 0o700) } catch { /* Windows or restricted server */ }
+    try { await sftpCall(sftp, 'chmod', file, 0o600) } catch { /* Windows or restricted server */ }
+    return { ok: true, added: !present, present, file }
+  } finally {
+    try { sftp.end() } catch { /* already closed */ }
+  }
+}
+
+/**
+ * First key login for a profile whose key is not on the server yet: sign in
+ * once with the account password, append the public key to authorized_keys
+ * (keeping other keys), then open the normal key session. The key is only
+ * added after the password login succeeded, and the final state is connected
+ * only when the key login after the change really worked.
+ */
+async function bootstrapKey(id, body) {
+  if (!validId(id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+  const doc = await loadConnections()
+  const connection = doc.connections.find((item) => item.id === id)
+  if (connection === undefined) return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+  if (connection.auth !== 'key') return { ok: false, error: 'invalid', message: 'Подключение не использует ключ' }
+  const requestedUser = typeof body.user === 'string' ? body.user.trim() : ''
+  if (requestedUser !== '' && (requestedUser.length > 255 || /\s/u.test(requestedUser))) {
+    return { ok: false, error: 'invalid', message: 'Некорректный пользователь' }
+  }
+  const login = requestedUser !== '' ? requestedUser : connection.user
+  const record = recordFor(id)
+  if (record.client !== undefined || record.state === 'connecting' || record.state === 'reconnecting') {
+    return { ok: false, error: 'busy', message: 'Подключение уже выполняется' }
+  }
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (password === '') return { ok: false, error: 'password-required', message: 'Введите пароль' }
+  const passphrase = typeof body.passphrase === 'string' ? body.passphrase : ''
+
+  if (!(await hasKey(id))) return { ok: false, error: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
+  const pub = await connectionPublicKey(connection, passphrase)
+  if (pub === undefined) {
+    return { ok: false, error: 'passphrase', reason: 'passphrase', message: 'Неверная парольная фраза ключа' }
+  }
+
+  const loginConnection = login === connection.user ? connection : { ...connection, user: login }
+  const passwordClient = await connectWithPassword(loginConnection, password)
+  if (!passwordClient.ok) {
+    return {
+      ok: false,
+      error: passwordClient.error === 'closed' ? 'bootstrap-failed' : passwordClient.error,
+      reason: passwordClient.reason,
+      message: passwordClient.message,
+      needsHostKey: passwordClient.needsHostKey === true,
+      fingerprint: passwordClient.fingerprint,
+      storedFingerprint: passwordClient.storedFingerprint,
+    }
+  }
+
+  let install
+  try {
+    install = await ensureAuthorizedKey(passwordClient.client, loginConnection, pub)
+  } catch (error) {
+    install = {
+      ok: false,
+      error: 'bootstrap-failed',
+      message: error && error.message ? error.message : String(error),
+    }
+  } finally {
+    try { passwordClient.client.end() } catch { /* already closed */ }
+  }
+  if (install.ok !== true) return install
+
+  // The password login proved this account and the key now belongs to it.
+  // Persist the chosen login before the key check, so even a still-rejected
+  // key leaves the profile on the account where the key was installed.
+  if (login !== connection.user) {
+    connection.user = login
+    connection.updatedAt = new Date().toISOString()
+    try {
+      await saveConnections(doc)
+    } catch (error) {
+      console.warn('[bpnd-ide] could not save the SSH login', error)
+    }
+  }
+
+  // The real session must be a key login: this also verifies that the server
+  // accepts the key after the change.
+  const result = await connect(id, { passphrase, user: login })
+  if (result && result.ok === true) {
+    return {
+      ok: true,
+      state: 'connected',
+      keyAdded: install.added === true,
+      alreadyPresent: install.present === true,
+    }
+  }
+  if (result && result.needsHostKey) {
+    return {
+      ok: false,
+      error: 'hostkey',
+      reason: 'hostkey',
+      message: result.message || '',
+      needsHostKey: true,
+      fingerprint: result.fingerprint,
+      storedFingerprint: result.storedFingerprint,
+      keyAdded: install.added === true,
+      alreadyPresent: install.present === true,
+    }
+  }
+  const passphraseProblem = result && (result.reason === 'passphrase' || result.error === 'passphrase')
+  return {
+    ok: false,
+    error: passphraseProblem ? 'passphrase' : install.present ? 'key-present-not-accepted' : 'key-not-accepted',
+    reason: passphraseProblem ? 'passphrase' : undefined,
+    message: result?.message || '',
+    keyAdded: install.added === true,
+    alreadyPresent: install.present === true,
+  }
 }
 
 function closeTerminalsOf(id) {
@@ -1050,6 +1375,87 @@ async function create(body) {
   return { ok: true, connection: await publicConnection(connection) }
 }
 
+/**
+ * Change an existing profile. Only an inactive connection can be edited;
+ * a live one owns channels (terminals, SFTP) that would silently point at the
+ * old endpoint after the profile changed. A changed host or port drops the
+ * accepted server fingerprint, so the next connect confirms the new server.
+ */
+async function update(body) {
+  const id = typeof body.id === 'string' ? body.id : ''
+  if (!validId(id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+  const doc = await loadConnections()
+  const index = doc.connections.findIndex((item) => item.id === id)
+  if (index < 0) return { ok: false, error: 'not-found', message: 'Подключение не найдено' }
+  const current = doc.connections[index]
+  const record = records.get(id)
+  if (record && (record.client !== undefined
+    || record.state === 'connected' || record.state === 'connecting' || record.state === 'reconnecting')) {
+    return { ok: false, error: 'active', message: 'Сначала отключите активное подключение' }
+  }
+
+  const host = typeof body.host === 'string' ? body.host.trim() : ''
+  const user = typeof body.user === 'string' ? body.user.trim() : ''
+  if (host === '' || user === '') return { ok: false, error: 'invalid', message: 'Укажите хост и пользователя' }
+  if (host.length > 255 || user.length > 255 || /\s/u.test(host)) {
+    return { ok: false, error: 'invalid', message: 'Некорректный хост или пользователь' }
+  }
+  const port = Number.isInteger(body.port) && body.port > 0 && body.port < 65536 ? body.port : 22
+  const auth = body.auth === 'key' ? 'key' : 'password'
+  const now = new Date().toISOString()
+  const next = sanitizeConnection({
+    ...current,
+    title: typeof body.title === 'string' ? body.title : host,
+    host,
+    port,
+    user,
+    auth,
+    updatedAt: now,
+  })
+  if (next === undefined) return { ok: false, error: 'invalid', message: 'Некорректные данные подключения' }
+
+  const title = titleKey(next.title)
+  if (doc.connections.some((item, i) => i !== index && titleKey(item.title) === title)) {
+    return { ok: false, error: 'duplicate-title', message: 'Подключение с таким названием уже существует' }
+  }
+
+  if (auth === 'key') {
+    const requested = body.key && typeof body.key === 'object' ? body.key.mode : undefined
+    const mode = requested === 'generate' || requested === 'import' ? requested : 'keep'
+    if (mode === 'keep') {
+      if (!(await hasKey(id))) {
+        return { ok: false, error: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
+      }
+    } else {
+      const result = mode === 'import'
+        ? await importKey(id, next, { ...body.key, replace: true })
+        : await generateKey(id, next, {
+          passphrase: typeof body.key.passphrase === 'string' ? body.key.passphrase : '',
+          replace: true,
+        })
+      if (!result.ok) return result
+      next.encrypted = result.encrypted === true
+    }
+  }
+
+  if (next.host !== current.host || next.port !== current.port) {
+    try { await rm(hostKeyPath(id), { force: true }) } catch { /* no fingerprint stored */ }
+  }
+  doc.connections[index] = next
+  await saveConnections(doc)
+
+  if (record !== undefined) {
+    clearReconnect(record)
+    record.auth = next.auth
+    record.state = 'idle'
+    record.message = ''
+    record.reason = ''
+    record.pendingFingerprint = undefined
+    record.attempts = 0
+  }
+  return { ok: true, connection: await publicConnection(next) }
+}
+
 async function removeConnection(id, confirm) {
   if (confirm !== true) return { ok: false, error: 'confirm-required', message: 'Нужно подтверждение удаления' }
   const doc = await loadConnections()
@@ -1460,6 +1866,8 @@ async function handle(action, body) {
     case 'list': return await list()
     case 'consent': return await acceptConsent()
     case 'create': return await create(body)
+    case 'update': return await update(body)
+    case 'bootstrap-key': return await bootstrapKey(body.id, body)
     case 'connect': {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
       return await connect(body.id, body)
@@ -1569,6 +1977,12 @@ export const __internals = {
   ROOT,
   validId,
   sanitizeConnection,
+  splitPublicKey,
+  authorizedKeysContains,
+  appendAuthorizedKey,
+  publicKeyEntry,
+  friendlyError,
+  bootstrapKey,
   generateKey,
   importKey,
   create,
@@ -1577,6 +1991,7 @@ export const __internals = {
   handle,
   liveClients,
   terminals,
+  records,
   closeAllSshSessions,
   fsAction,
   execAction,

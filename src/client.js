@@ -18,7 +18,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, selec
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
-import { linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
+import { forceLinting, linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
 import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
@@ -64,7 +64,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import * as pdfjs from 'pdfjs-dist'
 import { PDF_WORKER_BASE64 } from './pdf-worker.data.js'
-import { startSshSessions } from './ssh-sessions.js'
+import { requestSshConnect, startSshSessions } from './ssh-sessions.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-bpnd-ide',
@@ -480,10 +480,15 @@ window.__ModuleLoader__.load({
         foldLine: 'Fold block',
         unfoldLine: 'Unfold block',
         guideDescription: 'Workspace tree and file editor',
+        panelRenderFailed: 'BPND IDE: panel render failed',
+        reload: 'Reload',
         sshTitle: 'SSH sessions',
         sshAddTitle: 'New SSH connection',
         sshAdd: 'Add an SSH connection',
         sshAddButton: 'Add',
+        sshEditTitle: 'Edit SSH connection',
+        sshEdit: 'Edit',
+        sshSave: 'Save',
         sshEmpty: 'No SSH connections yet. Press “+” to add one.',
         sshLoading: 'Loading…',
         sshConnected: 'Connected',
@@ -505,6 +510,11 @@ window.__ModuleLoader__.load({
         sudoEmpty: 'Enter the password',
         sudoWrongPassword: 'Wrong password',
         sudoFailed: 'Could not run the command',
+        execErrTimeout: 'Command timed out',
+        execErrCancelled: 'Cancelled',
+        execErrNotConnected: 'No active SSH connection',
+        execErrSudoTimeout: 'Sudo password was not entered',
+        execErrFailed: 'Command failed',
         sudoWaiting: 'waiting for the sudo password…',
         sshHostKeyNeeded: 'Server confirmation needed',
         sshError: 'Error',
@@ -514,19 +524,32 @@ window.__ModuleLoader__.load({
         sshRetry: 'Retry',
         sshCancel: 'Cancel',
         sshFieldTitle: 'Name (optional)',
+        sshPlaceholderTitle: 'devbox',
+        sshPlaceholderHost: '192.168.1.10',
+        sshPlaceholderUser: 'panda',
         sshFieldHost: 'Host',
         sshFieldPort: 'Port',
         sshFieldUser: 'User',
+        sshLogin: 'Login',
         sshAuthPassword: 'Login and password',
         sshAuthKey: 'SSH key',
         sshKeyGenerate: 'Generate a key',
         sshKeyImport: 'Use a key file',
+        sshKeyKeep: 'Keep the current key',
         sshKeyPassphrase: 'Key passphrase (optional)',
         sshKeyFile: 'Private key file',
         sshKeyOtherFile: 'Another key file (optional)',
+        sshChooseFile: 'Choose file',
+        sshNoFile: 'No file chosen',
         sshPassword: 'Password',
         sshKeyHintSaved: 'The key is stored in the connection folder. You can choose a new file instead.',
         sshKeyHintMissing: 'No key is stored. Choose a private key file.',
+        sshKeyEditHint: 'The key is stored in the connection folder. Keep it or replace it.',
+        sshKeyStaysOnDisk: 'The stored key remains in the connection folder.',
+        sshBootstrapHint: 'If the key is not on the server yet, sign in once with login and password: the plugin appends the public key to ~/.ssh/authorized_keys (existing keys are kept) and reconnects with the key.',
+        sshBootstrapPassword: 'Password',
+        sshBootstrapGo: 'Sign in with login and password and add the key',
+        sshBootstrapWorking: 'Adding the key and reconnecting…',
         sshConnectTo: 'Connect to “{title}”',
         sshHostKeyTitle: 'Confirm the server',
         sshHostKeyReported: 'Server {host} reported fingerprint:',
@@ -537,6 +560,7 @@ window.__ModuleLoader__.load({
         sshDeleteConfirm: 'I understand that the connection data and copied keys will be deleted without recovery.',
         sshDelete: 'Delete',
         sshDeleteBlocked: 'While the connection is active, it cannot be deleted. Press “Disconnect” first.',
+        sshEditBlocked: 'While the connection is active, it cannot be edited. Press “Disconnect” first.',
         sshConsentTitle: 'BPND IDE: SSH sessions',
         sshConsentIntro: 'The plugin adds independent SSH connections. The local project and its tree stay as they are; SSH sessions are a separate layer.',
         sshConsentStorage: 'Connections and keys are stored in {path}. Generated keys are kept there in a single copy; imported keys are copied into the connection folder. Passwords and passphrases are not stored.',
@@ -565,11 +589,19 @@ window.__ModuleLoader__.load({
         sshErrNetwork: 'Network error',
         sshErrUnknown: 'Request failed',
         sshErrDelete: 'Could not delete the connection',
+        sshErrActive: 'Disconnect the active connection first',
         sshErrHostkeySave: 'Could not save the fingerprint',
         sshErrFields: 'Fill in the host and the user.',
         sshErrDuplicateTitle: 'A connection with this name already exists.',
         sshErrPort: 'The port must be a number from 1 to 65535.',
         sshErrKeyFile: 'Choose a private key file.',
+        sshErrLoginRequired: 'Enter the login',
+        sshErrPasswordRequired: 'Enter the password',
+        sshErrPassword: 'Wrong password',
+        sshErrPassphrase: 'Wrong key passphrase',
+        sshErrBootstrap: 'Could not sign in with login and password or add the key to the server',
+        sshErrKeyNotAccepted: 'The key was added to authorized_keys, but key sign-in still failed. Check ~/.ssh (700), authorized_keys (600) and sshd settings.',
+        sshErrKeyPresentNotAccepted: 'The key is already in authorized_keys, but key sign-in still failed. Check ~/.ssh (700), authorized_keys (600) and sshd settings.',
         sshAttach: 'Attach SSH session…',
         sshAttachTitle: 'Attach an SSH session',
         sshAttachEmpty: 'No active SSH sessions. Connect one in the SSH sessions block first.',
@@ -789,10 +821,15 @@ window.__ModuleLoader__.load({
         foldLine: 'Свернуть блок',
         unfoldLine: 'Развернуть блок',
         guideDescription: 'Дерево workspace и редактор файлов',
+        panelRenderFailed: 'BPND IDE: ошибка отрисовки панели',
+        reload: 'Перезагрузить',
         sshTitle: 'SSH-сессии',
         sshAddTitle: 'Новое SSH-подключение',
         sshAdd: 'Добавить SSH-подключение',
         sshAddButton: 'Добавить',
+        sshEditTitle: 'Редактировать SSH-подключение',
+        sshEdit: 'Редактировать',
+        sshSave: 'Сохранить',
         sshEmpty: 'Пока нет SSH-подключений. Нажмите «+», чтобы добавить.',
         sshLoading: 'Загрузка…',
         sshConnected: 'Подключено',
@@ -814,6 +851,11 @@ window.__ModuleLoader__.load({
         sudoEmpty: 'Введите пароль',
         sudoWrongPassword: 'Неверный пароль',
         sudoFailed: 'Не удалось выполнить команду',
+        execErrTimeout: 'Команда не завершилась',
+        execErrCancelled: 'Отменено',
+        execErrNotConnected: 'Нет активного SSH-соединения',
+        execErrSudoTimeout: 'Пароль sudo не введён',
+        execErrFailed: 'Команда не выполнена',
         sudoWaiting: 'ожидает пароль sudo…',
         sshHostKeyNeeded: 'Нужно подтверждение',
         sshError: 'Ошибка',
@@ -823,19 +865,32 @@ window.__ModuleLoader__.load({
         sshRetry: 'Повторить',
         sshCancel: 'Отмена',
         sshFieldTitle: 'Название (необязательно)',
+        sshPlaceholderTitle: 'devbox',
+        sshPlaceholderHost: '192.168.1.10',
+        sshPlaceholderUser: 'panda',
         sshFieldHost: 'Хост',
         sshFieldPort: 'Порт',
         sshFieldUser: 'Пользователь',
+        sshLogin: 'Логин',
         sshAuthPassword: 'Логин и пароль',
         sshAuthKey: 'SSH-ключ',
         sshKeyGenerate: 'Сгенерировать ключ',
         sshKeyImport: 'Использовать файл',
+        sshKeyKeep: 'Оставить текущий ключ',
         sshKeyPassphrase: 'Парольная фраза ключа (необязательно)',
         sshKeyFile: 'Файл приватного ключа',
         sshKeyOtherFile: 'Другой файл ключа (необязательно)',
+        sshChooseFile: 'Выбрать файл',
+        sshNoFile: 'Файл не выбран',
         sshPassword: 'Пароль',
         sshKeyHintSaved: 'Ключ сохранён в папке подключения. Можно выбрать новый файл вместо него.',
         sshKeyHintMissing: 'Ключ не сохранён. Выберите файл приватного ключа.',
+        sshKeyEditHint: 'Ключ уже сохранён в папке подключения. Его можно оставить или заменить.',
+        sshKeyStaysOnDisk: 'Сохранённый ключ остаётся в папке подключения.',
+        sshBootstrapHint: 'Если ключа ещё нет на сервере, можно один раз войти по логину и паролю: плагин добавит публичный ключ в ~/.ssh/authorized_keys (существующие ключи сохранятся) и переподключится по ключу.',
+        sshBootstrapPassword: 'Пароль',
+        sshBootstrapGo: 'Войти по логину и паролю и добавить ключ',
+        sshBootstrapWorking: 'Добавляю ключ и переподключаюсь…',
         sshConnectTo: 'Подключение к «{title}»',
         sshHostKeyTitle: 'Подтверждение сервера',
         sshHostKeyReported: 'Сервер {host} сообщил отпечаток:',
@@ -846,6 +901,7 @@ window.__ModuleLoader__.load({
         sshDeleteConfirm: 'Я понимаю, что данные подключения и скопированные ключи будут удалены без возможности восстановления.',
         sshDelete: 'Удалить',
         sshDeleteBlocked: 'Пока соединение активно, удаление недоступно. Сначала нажмите «Отключиться».',
+        sshEditBlocked: 'Пока соединение активно, редактирование недоступно. Сначала нажмите «Отключиться».',
         sshConsentTitle: 'BPND IDE: SSH-сессии',
         sshConsentIntro: 'Плагин добавляет независимые SSH-подключения. Локальный проект и его дерево остаются как есть; SSH-сессии — отдельный слой.',
         sshConsentStorage: 'Подключения и ключи хранятся в {path}. Ключи, сгенерированные плагином, лежат там в единственном экземпляре; импортированные ключи копируются в папку подключения. Пароли и парольные фразы не сохраняются.',
@@ -874,11 +930,19 @@ window.__ModuleLoader__.load({
         sshErrNetwork: 'Ошибка сети',
         sshErrUnknown: 'Запрос не выполнен',
         sshErrDelete: 'Не удалось удалить подключение',
+        sshErrActive: 'Сначала отключите активное подключение',
         sshErrHostkeySave: 'Не удалось сохранить отпечаток',
         sshErrFields: 'Заполните хост и пользователя.',
         sshErrDuplicateTitle: 'Подключение с таким названием уже существует.',
         sshErrPort: 'Порт должен быть числом от 1 до 65535.',
         sshErrKeyFile: 'Выберите файл приватного ключа.',
+        sshErrLoginRequired: 'Введите логин',
+        sshErrPasswordRequired: 'Введите пароль',
+        sshErrPassword: 'Неверный пароль',
+        sshErrPassphrase: 'Неверная парольная фраза ключа',
+        sshErrBootstrap: 'Не удалось войти по логину и паролю или добавить ключ на сервер',
+        sshErrKeyNotAccepted: 'Ключ добавлен в authorized_keys, но вход по ключу не сработал. Проверьте права ~/.ssh (700), authorized_keys (600) и настройки sshd.',
+        sshErrKeyPresentNotAccepted: 'Ключ уже есть в authorized_keys, но вход по нему не сработал. Проверьте права ~/.ssh (700), authorized_keys (600) и настройки sshd.',
         sshAttach: 'Добавить SSH-сессию…',
         sshAttachTitle: 'Добавить SSH-сессию',
         sshAttachEmpty: 'Нет активных SSH-сессий. Сначала подключитесь в блоке SSH-сессий.',
@@ -1763,6 +1827,33 @@ window.__ModuleLoader__.load({
       return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
     }
 
+    /**
+     * Resolve a string kept in UI state. Dictionary keys are translated at
+     * render time, so switching the language updates a visible message; raw
+     * text (host/technical detail) passes through unchanged.
+     */
+    function uiText(t, value) {
+      if (value === undefined || value === null || value === '') return ''
+      if (typeof value === 'object' && typeof value.key === 'string') {
+        return t(value.key) + (typeof value.suffix === 'string' ? value.suffix : '')
+      }
+      return t(String(value))
+    }
+
+    /** State-friendly read error: a dictionary key, or raw technical text. */
+    function readErrorValue(error) {
+      switch (error?.code) {
+        case 'workspace-file/not-text': return 'notText'
+        case 'workspace-file/too-large': return 'tooLarge'
+        case 'workspace-file/not-found': return 'notFound'
+        case 'workspace-file/not-regular-file': return 'notRegular'
+        case 'not-text': return 'notText'
+        case 'not-found': return 'notFound'
+        case 'permission-denied': return 'readFailed'
+        default: return error?.message ? String(error.message) : 'error'
+      }
+    }
+
     /** Localized explanation of a failed page read. */
     function readError(t, error) {
       switch (error?.code) {
@@ -1777,53 +1868,66 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Localized explanation of a failed create command. */
-    function createErrorText(code, t) {
+    /** Localized agent/sudo command failure; known host codes never leak Russian. */
+    function execFailureText(t, code, message) {
       switch (code) {
-        case 'exists': return t('nameExists')
+        case 'timeout': return t('execErrTimeout')
+        case 'cancelled': return t('execErrCancelled')
+        case 'not-connected': return t('execErrNotConnected')
+        case 'sudo-password-timeout': return t('execErrSudoTimeout')
+        case 'wrong-password': return t('sudoWrongPassword')
+        case 'exec-failed': return message ? `${t('execErrFailed')}: ${message}` : t('execErrFailed')
+        default: return code ? `${code}${message ? `: ${message}` : ''}` : (message || t('sudoFailed'))
+      }
+    }
+
+    /** Localized explanation of a failed create command. */
+    function createErrorKey(code) {
+      switch (code) {
+        case 'exists': return 'nameExists'
         case 'invalid-name':
         case 'invalid-request':
-        case 'invalid-path': return t('invalidName')
-        case 'no-workspace': return t('noWorkspace')
-        default: return t('createError')
+        case 'invalid-path': return 'invalidName'
+        case 'no-workspace': return 'noWorkspace'
+        default: return 'createError'
       }
     }
 
     /** Localized explanation of a failed delete command. */
-    function deleteErrorText(code, t) {
+    function deleteErrorKey(code) {
       switch (code) {
-        case 'not-found': return t('notFound')
-        case 'no-workspace': return t('noWorkspace')
+        case 'not-found': return 'notFound'
+        case 'no-workspace': return 'noWorkspace'
         case 'invalid-name':
         case 'invalid-request':
-        case 'unavailable': return t('fileActionsUnavailable')
-        default: return t('deleteError')
+        case 'unavailable': return 'fileActionsUnavailable'
+        default: return 'deleteError'
       }
     }
 
     /** Localized explanation of a failed rename command. */
-    function renameErrorText(code, t) {
+    function renameErrorKey(code) {
       switch (code) {
-        case 'exists': return t('nameExists')
-        case 'invalid-name': return t('invalidName')
-        case 'not-found': return t('notFound')
-        case 'no-workspace': return t('noWorkspace')
-        default: return t('renameError')
+        case 'exists': return 'nameExists'
+        case 'invalid-name': return 'invalidName'
+        case 'not-found': return 'notFound'
+        case 'no-workspace': return 'noWorkspace'
+        default: return 'renameError'
       }
     }
 
     /** Localized explanation of a failed copy/cut paste. */
-    function pasteErrorText(code, t) {
+    function pasteErrorKey(code) {
       switch (code) {
-        case 'not-found': return t('notFound')
-        case 'same-location': return t('sameLocation')
-        case 'invalid-path': return t('moveInvalid')
-        case 'cross-device': return t('crossDevice')
-        case 'no-workspace': return t('noWorkspace')
+        case 'not-found': return 'notFound'
+        case 'same-location': return 'sameLocation'
+        case 'invalid-path': return 'moveInvalid'
+        case 'cross-device': return 'crossDevice'
+        case 'no-workspace': return 'noWorkspace'
         case 'invalid-name':
         case 'invalid-request':
-        case 'unavailable': return t('fileActionsUnavailable')
-        default: return t('pasteError')
+        case 'unavailable': return 'fileActionsUnavailable'
+        default: return 'pasteError'
       }
     }
 
@@ -2583,6 +2687,27 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Attached-session header: a plug, "connect". */
+    function ConnectIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M6 2.2v3.6M10 2.2v3.6', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M4.2 5.8h7.6v2.1a3.8 3.8 0 0 1-7.6 0V5.8Z', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M8 11.7v2.1', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.4, strokeLinecap: 'round',
+        }),
+      )
+    }
+
     /** Toolbar icon: two chevrons pressed to a line, "collapse all". */
     function CollapseIcon() {
       return h('svg', {
@@ -3095,17 +3220,17 @@ window.__ModuleLoader__.load({
       return true
     }
 
-    /** Localized reason for a refused attach or list call. */
-    function attachErrorText(code, t) {
+    /** Reason key for a refused attach or list call. */
+    function attachErrorKey(code) {
       switch (code) {
-        case 'invalid-path': return t('attachInvalidPath')
-        case 'not-found': return t('attachNotFound')
-        case 'not-directory': return t('attachNotDirectory')
-        case 'nested': return t('attachNested')
-        case 'duplicate': return t('attachDuplicate')
-        case 'duplicate-alias': return t('attachDuplicateAlias')
-        case 'unavailable': return t('attachUnavailable')
-        default: return t('attachFailed')
+        case 'invalid-path': return 'attachInvalidPath'
+        case 'not-found': return 'attachNotFound'
+        case 'not-directory': return 'attachNotDirectory'
+        case 'nested': return 'attachNested'
+        case 'duplicate': return 'attachDuplicate'
+        case 'duplicate-alias': return 'attachDuplicateAlias'
+        case 'unavailable': return 'attachUnavailable'
+        default: return 'attachFailed'
       }
     }
 
@@ -3169,7 +3294,7 @@ window.__ModuleLoader__.load({
         const payload = list.map(({ id, alias, path, writable }) => ({ id, alias, path, writable }))
         const result = await runFileAction(remote, sessionId, { action: 'roots-sync', roots: payload }, ATTACH_TIMEOUT)
         if (!result?.ok) {
-          setError(attachErrorText(result?.code, t))
+        setError(attachErrorKey(result?.code))
           return false
         }
         let data
@@ -3179,11 +3304,11 @@ window.__ModuleLoader__.load({
           data = null
         }
         if (data === null || !Array.isArray(data.roots)) {
-          setError(t('attachFailed'))
+          setError('attachFailed')
           return false
         }
         if (Array.isArray(data.errors) && data.errors.length > 0) {
-          setError(t('attachNested'))
+          setError('attachNested')
         } else {
           setError('')
         }
@@ -3216,7 +3341,7 @@ window.__ModuleLoader__.load({
         const entries = await fetchDir(dir)
         if (!alive.current) return
         if (entries === undefined) {
-          setError(t('error'))
+          setError('error')
           return
         }
         applyDir(dir, entries)
@@ -3305,7 +3430,7 @@ window.__ModuleLoader__.load({
         setBusy(false)
         if (!alive.current) return
         if (!result?.ok) {
-          setError(attachErrorText(result?.code, t))
+        setError(attachErrorKey(result?.code))
           return
         }
         let entry
@@ -3315,7 +3440,7 @@ window.__ModuleLoader__.load({
           entry = undefined
         }
         if (entry === undefined) {
-          setError(t('attachFailed'))
+        setError('attachFailed')
           return
         }
         setDraft('')
@@ -3339,7 +3464,7 @@ window.__ModuleLoader__.load({
           const code = result?.code
           const unavailable = code === 'unsupported' || code === 'unavailable'
             || code === 'invalid-name' || code === 'invalid-request' || code === 'request-failed'
-          setHint(t(unavailable ? 'attachPickerUnavailable' : 'attachPickerFailed'))
+        setHint(unavailable ? 'attachPickerUnavailable' : 'attachPickerFailed')
           return
         }
         let path = null
@@ -3513,8 +3638,8 @@ window.__ModuleLoader__.load({
               },
             }),
           ) : null,
-          error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
-          hint === '' ? null : h('div', { className: 'bpnd-att-hint' }, hint),
+          error === '' ? null : h('div', { className: 'bpnd-att-error' }, uiText(t, error)),
+          hint === '' ? null : h('div', { className: 'bpnd-att-hint' }, uiText(t, hint)),
         ) : null,
         rootMenu === null ? null : h('div', {
           ref: rootMenuRef,
@@ -3616,6 +3741,15 @@ window.__ModuleLoader__.load({
       const reloadRef = useRef(() => {})
       const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
+      const connectionState = connection === null ? '' : connection.state
+      const canConnect = connection !== null && !connected
+        && connectionState !== 'connecting' && connectionState !== 'reconnecting'
+      const endpointKey = connection === null ? '' : `${connection.user}@${connection.host}:${connection.port}`
+      /** Open the SSH connect dialog from this attached project session. */
+      const connectNow = () => {
+        if (!canConnect) return
+        void requestSshConnect(id)
+      }
 
       const keyOf = (id, path) => `${id}\u0000${path}`
 
@@ -3699,14 +3833,14 @@ window.__ModuleLoader__.load({
         for (const item of items) {
           if (parentDirOf(item.path) === destDir) continue
           if (destDir === item.path || destDir.startsWith(`${item.path}/`)) {
-            setError(t('moveInvalid'))
+            setError('moveInvalid')
             return
           }
           const dest = joinFsPath(destDir, item.path.split('/').at(-1) ?? '')
           const result = await sshBridge('fs', { id, sub: 'rename', from: item.path, to: dest })
           if (!result?.ok) {
             const code = result?.code
-            setError(`${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
+            setError({ key: 'sshActionFailed', suffix: code === undefined ? '' : ` (${code})` })
             return
           }
           if (typeof renameDocs === 'function') renameDocs(sshPathOf(id, item.path), sshPathOf(id, dest))
@@ -3754,18 +3888,39 @@ window.__ModuleLoader__.load({
         setActivePath('')
       }, [binding.connectionId])
 
+      // Editing the profile's user, host or port must not leave the old
+      // remote tree behind: reload the root when the connection comes back.
+      const previousEndpoint = useRef(endpointKey)
+      useEffect(() => {
+        const previous = previousEndpoint.current
+        if (previous === endpointKey) return
+        previousEndpoint.current = endpointKey
+        // The profile loads asynchronously: keep a tree restored from the
+        // saved state until the endpoint of a known profile really changes,
+        // including a password login under another account.
+        if (previous === '' || endpointKey === '') return
+        rootLoaded.current = false
+        setExpanded(new Set())
+        setChildren(new Map())
+        setRootPath('')
+        setHomePath('')
+        setHomePlatform('')
+        setActivePath('')
+        setError('')
+      }, [endpointKey])
+
       const load = useCallback(async (id, path, asRoot) => {
         const result = await sshBridge('fs', { id, sub: 'list', path })
         if (!alive.current) return
         if (!result?.ok) {
-          setError(t('error'))
+          setError('error')
           return
         }
         let data
         try {
           data = JSON.parse(result.text)
         } catch {
-          setError(t('error'))
+          setError('error')
           return
         }
         setError('')
@@ -3900,7 +4055,7 @@ window.__ModuleLoader__.load({
         if (edit === null || edit.busy) return
         const name = edit.name.trim()
         if (name === '' || name === '.' || name === '..' || /[\\/\u0000]/u.test(name)) {
-          setEdit((prev) => prev === null ? prev : { ...prev, error: t('invalidName') })
+          setEdit((prev) => prev === null ? prev : { ...prev, error: 'invalidName' })
           return
         }
         const source = edit.path
@@ -3913,7 +4068,7 @@ window.__ModuleLoader__.load({
         const result = await sshBridge('fs', request)
         if (!result?.ok) {
           const code = result?.code
-          const message = code === 'exists' ? t('nameExists') : code === 'protected' ? t('readOnly') : t('sshActionFailed')
+          const message = code === 'exists' ? 'nameExists' : code === 'protected' ? 'readOnly' : 'sshActionFailed'
           setEdit((prev) => prev === null ? prev : { ...prev, busy: false, error: message })
           return
         }
@@ -3936,8 +4091,8 @@ window.__ModuleLoader__.load({
           if (!result?.ok) {
             const code = result?.code
             setError(code === 'protected'
-              ? t('readOnly')
-              : `${t('sshActionFailed')}${code === undefined ? '' : ` (${code})`}`)
+              ? 'readOnly'
+              : { key: 'sshActionFailed', suffix: code === undefined ? '' : ` (${code})` })
             return
           }
           if (typeof forgetDocs === 'function') forgetDocs(sshPathOf(id, target.path))
@@ -3968,7 +4123,7 @@ window.__ModuleLoader__.load({
         if (typeof onDetach !== 'function') return
         const detached = await onDetach(binding.connectionId)
         if (detached !== true) {
-          setError(t('sshDetachFailed'))
+        setError('sshDetachFailed')
           return
         }
         setDetachOpen(false)
@@ -4276,6 +4431,16 @@ window.__ModuleLoader__.load({
                 reloadRef.current()
               },
             }, h(RefreshIcon)) : null,
+            canConnect ? h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-connect',
+              title: t('sshConnect'),
+              'aria-label': `${t('sshConnect')} ${connection.title}`,
+              onClick: (event) => {
+                event.stopPropagation()
+                connectNow()
+              },
+            }, h(ConnectIcon)) : null,
             h('span', { className: 'bpnd-att-badge' }, 'SSH'),
             h('button', {
               type: 'button',
@@ -4351,7 +4516,9 @@ window.__ModuleLoader__.load({
             : undefined,
           onClick: connected
             ? () => { setActivePath(''); setSelected(new Set()); setSelectAnchor(''); toggle(id, rootTarget) }
-            : undefined,
+            : canConnect
+              ? () => { connectNow() }
+              : undefined,
         },
           connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
           iconFor(rootLabel, true),
@@ -4359,7 +4526,7 @@ window.__ModuleLoader__.load({
         ),
         note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
         isOpen ? renderEntries(id, rootTarget, 1) : null,
-        error === '' ? null : h('div', { className: 'bpnd-att-error' }, error),
+        error === '' ? null : h('div', { className: 'bpnd-att-error' }, uiText(t, error)),
         isOpen && connected ? h('div', {
           // One empty row closes the session tree; the block itself is the
           // drop target, so this is the comfortable place to land a drag.
@@ -4372,6 +4539,14 @@ window.__ModuleLoader__.load({
           onClick: (event) => event.stopPropagation(),
         },
           menu.header ? h(React.Fragment, null,
+            canConnect ? h('button', {
+              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                connectNow()
+              },
+            }, t('sshConnect')) : null,
+            canConnect ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             connected ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -4519,7 +4694,7 @@ window.__ModuleLoader__.load({
                 if (event.key === 'Escape' && !edit.busy) setEdit(null)
               },
             }),
-            edit.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, edit.error),
+            edit.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, uiText(t, edit.error)),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
@@ -4779,7 +4954,7 @@ window.__ModuleLoader__.load({
         }
         if (!alive.current) return
         if (next.status === 'error' && next.code === 'workspace-file/not-found') {
-          next = { status: 'error', error: t('notFound') }
+          next = { status: 'error', error: 'notFound' }
         }
         setNodes((prev) => new Map(prev).set(path, next))
       }, [remote, sessionId, t])
@@ -5093,7 +5268,7 @@ window.__ModuleLoader__.load({
         const node = nodes.get(path)
         if (!node) return
         if (node.status === 'loading') { note('loading', path, depth, t('loading')); return }
-        if (node.status === 'error') { note('error', path, depth, node.error, true); return }
+        if (node.status === 'error') { note('error', path, depth, uiText(t, node.error), true); return }
         if (node.status !== 'ready') return
         const pendingCreate = creating !== null && creating.dir === path
         if (pendingCreate) {
@@ -5944,7 +6119,7 @@ window.__ModuleLoader__.load({
       const submitSudo = async () => {
         if (sudoPrompt === null || sudoBusy) return
         if (sudoPassword === '') {
-          setSudoError(t('sudoEmpty'))
+          setSudoError('sudoEmpty')
           return
         }
         const entryId = sudoPrompt.id
@@ -5959,7 +6134,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (result?.code === 'wrong-password') {
-            setSudoError(t('sudoWrongPassword'))
+            setSudoError('sudoWrongPassword')
             return
           }
           if (result?.code === 'not-found' || result?.code === 'cancelled') {
@@ -5968,7 +6143,7 @@ window.__ModuleLoader__.load({
             setSudoShow(false)
             return
           }
-          setSudoError(result?.message ?? result?.code ?? t('sudoFailed'))
+          setSudoError({ code: result?.code, message: result?.message })
         } finally {
           if (!sent) {
             setSudoPassword('')
@@ -6135,7 +6310,7 @@ window.__ModuleLoader__.load({
         setSshAttach({ loading: true, sessions: [], error: '', attached: false })
         const result = await sshBridge('list')
         if (!result?.ok) {
-          setSshAttach({ loading: false, sessions: [], error: t('sshAttachFailed'), attached: false })
+      setSshAttach({ loading: false, sessions: [], error: 'sshAttachFailed', attached: false })
           return
         }
         const active = Array.isArray(result.connections)
@@ -6161,7 +6336,7 @@ window.__ModuleLoader__.load({
           root: '',
         }, 10000)
         if (!result?.ok) {
-          const message = result?.code === 'attached-elsewhere' ? t('sshAttachedElsewhere') : t('sshAttachFailed')
+          const message = result?.code === 'attached-elsewhere' ? 'sshAttachedElsewhere' : 'sshAttachFailed'
           setSshAttach((current) => current === null ? current : { ...current, error: message })
           return
         }
@@ -6204,10 +6379,10 @@ window.__ModuleLoader__.load({
         const result = typeof insert === 'function' ? insert(sessionId, references) : false
         Promise.resolve(result).then((ok) => {
           setCopyNotice(ok === true
-            ? { text: t('addedToChat'), error: false }
-            : { text: t('chatUnavailable'), error: true })
+            ? { text: 'addedToChat', error: false }
+            : { text: 'chatUnavailable', error: true })
         }).catch(() => {
-          setCopyNotice({ text: t('chatUnavailable'), error: true })
+          setCopyNotice({ text: 'chatUnavailable', error: true })
         })
       }, [sessionId, t])
 
@@ -6571,7 +6746,7 @@ window.__ModuleLoader__.load({
         if (dialog === null || dialog.busy) return
         const saver = savers.current.get(dialog.id)
         if (typeof saver !== 'function') {
-          setCloseDialog({ ...dialog, busy: false, error: t('fileActionsUnavailable') })
+      setCloseDialog({ ...dialog, busy: false, error: 'fileActionsUnavailable' })
           return
         }
         setCloseDialog({ ...dialog, busy: true, error: '' })
@@ -6718,7 +6893,7 @@ window.__ModuleLoader__.load({
         if (index < 0) return
         const groupDocs = docsRef.current.filter((doc) => doc.group === groupId)
         if (groupDocs.some((doc) => doc.dirty === true)) {
-          setCopyNotice({ text: t('closeGroupDirty'), error: true })
+        setCopyNotice({ text: 'closeGroupDirty', error: true })
           return
         }
         const nextLayout = removeGroupFromLayout(layoutRef.current, groupId)
@@ -6852,7 +7027,7 @@ window.__ModuleLoader__.load({
         if (current === null || current.busy) return
         const nextName = name.trim()
         if (nextName === '') {
-          setCreating({ ...current, error: t('invalidName') })
+      setCreating({ ...current, error: 'invalidName' })
           return
         }
         try {
@@ -6864,7 +7039,7 @@ window.__ModuleLoader__.load({
             10000,
           )
           if (!result.ok) {
-            setCreating({ ...current, busy: false, error: createErrorText(result.code, t) })
+        setCreating({ ...current, busy: false, error: createErrorKey(result.code) })
             return
           }
           setCreating(null)
@@ -6873,7 +7048,7 @@ window.__ModuleLoader__.load({
           console.error('[bpnd-ide] create failed:', error)
           setCreating((value) => value === null
             ? value
-            : { ...value, busy: false, error: String(error?.message ?? error) || t('createError') })
+        : { ...value, busy: false, error: String(error?.message ?? error) || 'createError' })
         }
       }
 
@@ -6896,7 +7071,7 @@ window.__ModuleLoader__.load({
           const target = targets[index]
           const result = await runDelete(target.path)
           if (!result.ok) {
-            setDeleteDialog({ ...dialog, targets: targets.slice(index), busy: false, error: deleteErrorText(result.code, t) })
+        setDeleteDialog({ ...dialog, targets: targets.slice(index), busy: false, error: deleteErrorKey(result.code) })
             return
           }
           forgetDocs(target.path)
@@ -6904,7 +7079,7 @@ window.__ModuleLoader__.load({
           setSelectionAnchor((current) => current === target.path || current.startsWith(`${target.path}/`) ? '' : current)
         }
         setDeleteDialog(null)
-        setCopyNotice({ text: t('deleted'), error: false })
+        setCopyNotice({ text: 'deleted', error: false })
       }
 
       const commitRename = async (name) => {
@@ -6912,7 +7087,7 @@ window.__ModuleLoader__.load({
         if (current === null || current.busy) return
         const nextName = name.trim()
         if (nextName === '') {
-          setRenaming({ ...current, busy: false, error: t('invalidName') })
+      setRenaming({ ...current, busy: false, error: 'invalidName' })
           return
         }
         try {
@@ -6924,7 +7099,7 @@ window.__ModuleLoader__.load({
             10000,
           )
           if (!result.ok) {
-            setRenaming({ ...current, busy: false, error: renameErrorText(result.code, t) })
+        setRenaming({ ...current, busy: false, error: renameErrorKey(result.code) })
             return
           }
           setRenaming(null)
@@ -6938,14 +7113,14 @@ window.__ModuleLoader__.load({
           setRenaming({
             ...current,
             busy: false,
-            error: String(error?.message ?? error) || t('renameError'),
+            error: String(error?.message ?? error) || 'renameError',
           })
         }
       }
 
       const runPaste = async (request) => {
         try {
-          setPasteBusy(request.mode === 'cut' ? t('moving') : t('copying'))
+        setPasteBusy(request.mode === 'cut' ? 'moving' : 'copying')
           const result = await runFileAction(
             remote,
             sessionId,
@@ -6966,9 +7141,9 @@ window.__ModuleLoader__.load({
         if (replaced) forgetDocs(resultPath)
         if (item.mode === 'cut') {
           renameDocs(item.path, resultPath)
-          setCopyNotice({ text: t('moved'), error: false })
+        setCopyNotice({ text: 'moved', error: false })
         } else {
-          setCopyNotice({ text: t('copied'), error: false })
+        setCopyNotice({ text: 'copied', error: false })
         }
         if (item.dir !== '') setExpandRequest({ path: item.dir, serial: Date.now() })
       }
@@ -6999,7 +7174,7 @@ window.__ModuleLoader__.load({
               })
               return
             }
-            setCopyNotice({ text: pasteErrorText(result.code, t), error: true })
+        setCopyNotice({ text: pasteErrorKey(result.code), error: true })
             return
           }
           finishItem({ mode, path: item.path, dir, name: item.name }, result.text, false)
@@ -7019,14 +7194,14 @@ window.__ModuleLoader__.load({
         void processQueue('cut', paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })), dir, false)
       }
 
-      const copyErrorText = (code) => {
+      const copyErrorKey = (code) => {
         switch (code) {
-          case 'read-only': return t('readOnly')
-          case 'not-found': return t('notFound')
-          case 'not-connected': return t('sshIdle')
+          case 'read-only': return 'readOnly'
+          case 'not-found': return 'notFound'
+          case 'not-connected': return 'sshIdle'
           case 'too-many-items':
-          case 'too-large': return t('copyFailed')
-          default: return t('copyFailed')
+          case 'too-large': return 'copyFailed'
+          default: return 'copyFailed'
         }
       }
 
@@ -7141,20 +7316,20 @@ window.__ModuleLoader__.load({
           }, 120000)
           if (!result?.ok) {
             const code = result?.code === undefined ? '' : ` (${result.code})`
-            setCopyProgress({ phase: 'error', message: copyErrorText(result?.code) + code, errors: [], done: 0, total: 0, skipped: 0 })
+            setCopyProgress({ phase: 'error', message: { key: copyErrorKey(result?.code), suffix: code }, errors: [], done: 0, total: 0, skipped: 0 })
             return
           }
           let scan
           try {
             scan = JSON.parse(result.text)
           } catch {
-            setCopyProgress({ phase: 'error', message: t('copyFailed'), errors: [], done: 0, total: 0, skipped: 0 })
+            setCopyProgress({ phase: 'error', message: 'copyFailed', errors: [], done: 0, total: 0, skipped: 0 })
             return
           }
           if (Array.isArray(scan.items) && scan.items.length > 0) groups.push({ source, scan })
         }
         if (groups.length === 0) {
-          setCopyProgress({ phase: 'done', message: t('copyNoItems'), done: 0, total: 0, errors: [], skipped: 0 })
+          setCopyProgress({ phase: 'done', message: 'copyNoItems', done: 0, total: 0, errors: [], skipped: 0 })
           return
         }
         setCopyProgress(null)
@@ -7180,13 +7355,13 @@ window.__ModuleLoader__.load({
         if (clip === null || clip.items.length === 0) return
         for (const item of clip.items) {
           if (destDir === item.path || destDir.startsWith(`${item.path}/`)) {
-            setCopyNotice({ text: t('moveInvalid'), error: true })
+        setCopyNotice({ text: 'moveInvalid', error: true })
             return
           }
         }
         if (clip.mode === 'cut' && clip.connectionId === targetConnectionId
           && clip.items.every((item) => parentOf(item.path) === destDir)) {
-          setCopyNotice({ text: t('sameLocation'), error: false })
+        setCopyNotice({ text: 'sameLocation', error: false })
           return
         }
         void startCrossCopy({
@@ -7203,11 +7378,11 @@ window.__ModuleLoader__.load({
         const clip = clipboard
         if (clip === null || clip.items.length === 0) return
         if (clip.mode === 'cut' && clip.items.every((item) => parentOf(item.path) === dir)) {
-          setCopyNotice({ text: t('sameLocation'), error: false })
+        setCopyNotice({ text: 'sameLocation', error: false })
           return
         }
         if (clip.items.some((item) => dir === item.path || dir.startsWith(`${item.path}/`))) {
-          setCopyNotice({ text: t('moveInvalid'), error: true })
+        setCopyNotice({ text: 'moveInvalid', error: true })
           return
         }
         void processQueue(clip.mode, clip.items, dir, true)
@@ -7222,7 +7397,7 @@ window.__ModuleLoader__.load({
         const result = await runPaste({ ...item, onExists })
         if (!result.ok) {
           console.warn('[bpnd-ide] paste retry failed:', result.code)
-          setPasteDialog({ ...dialog, busy: false, error: pasteErrorText(result.code, t) })
+        setPasteDialog({ ...dialog, busy: false, error: pasteErrorKey(result.code) })
           return
         }
         finishItem(item, result.text, onExists === 'replace')
@@ -7244,13 +7419,13 @@ window.__ModuleLoader__.load({
 
       const showCopy = async (text) => {
         const ok = await copyText(text)
-        setCopyNotice({ text: ok ? t('copied') : t('copyFailed'), error: !ok })
+        setCopyNotice({ text: ok ? 'copied' : 'copyFailed', error: !ok })
       }
 
       const copyFullPath = async (path) => {
         const full = await lookupFullPath(path)
         if (full === null) {
-          setCopyNotice({ text: t('copyFailed'), error: true })
+        setCopyNotice({ text: 'copyFailed', error: true })
           return
         }
         await showCopy(full)
@@ -7512,7 +7687,7 @@ window.__ModuleLoader__.load({
         && clipItems.every((item) => parentOf(item.path) === menuPasteDir)
       const menuShowPaste = menuPasteKindOk && clipItems.length > 0 && !menuPasteInside && !menuPasteNoop
 
-      const statusText = pasteBusy || renaming?.error || creating?.error || copyNotice?.text
+      const statusText = uiText(t, pasteBusy) || uiText(t, renaming?.error) || uiText(t, creating?.error) || uiText(t, copyNotice?.text)
         || (watchFailed ? t('watchOff') : '')
       const copyGroups = copyConfirm === null ? [] : copyConfirm.groups
       const copyNames = copyGroups.map((group) => group.scan.name)
@@ -7781,7 +7956,7 @@ window.__ModuleLoader__.load({
                         : entry.running
                           ? t('agentLogRunning')
                           : entry.error !== undefined
-                            ? `${entry.error}${entry.message ? `: ${entry.message}` : ''}`
+                            ? execFailureText(t, entry.error, entry.message)
                             : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`),
                     entry.stdout !== '' || entry.stderr !== ''
                       ? h('pre', { className: 'bpnd-agent-out' },
@@ -7849,7 +8024,8 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z' }),
                 h('circle', { cx: 12, cy: 12, r: 2.8 }))),
             ),
-            sudoError === '' ? null : h('div', { className: 'bpnd-dialog-error' }, sudoError),
+      sudoError === '' ? null : h('div', { className: 'bpnd-dialog-error' },
+        typeof sudoError === 'object' ? execFailureText(t, sudoError.code, sudoError.message) : uiText(t, sudoError)),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
@@ -7960,7 +8136,7 @@ window.__ModuleLoader__.load({
                   },
                 }))
               : null,
-            copyProgress.message === undefined ? null : h('div', { className: 'bpnd-dialog-sub' }, copyProgress.message),
+            copyProgress.message === undefined ? null : h('div', { className: 'bpnd-dialog-sub' }, uiText(t, copyProgress.message)),
             copyProgress.skipped > 0 ? h('div', { className: 'bpnd-dialog-sub' },
               `${t('copySkipped')}: ${copyProgress.skipped}`) : null,
             copyProgress.errors.length === 0 ? null : h('div', {
@@ -7969,7 +8145,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'bpnd-dialog-warning' }, `${t('copyErrors')}: ${copyProgress.errors.length}`),
               copyProgress.errors.slice(0, 20).map((error, index) => h('div', {
                 key: `${error.rel}:${index}`,
-              }, `${error.rel} · ${copyErrorText(error.code)}`))),
+              }, `${error.rel} · ${t(copyErrorKey(error.code))}`))),
             h('div', { className: 'bpnd-dialog-actions' },
               copyProgress.phase === 'running'
                 ? h('button', {
@@ -7994,7 +8170,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('sshAttachTitle')),
             sshAttach.loading ? h('div', { className: 'bpnd-dialog-sub' }, t('loading')) : null,
-            sshAttach.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, sshAttach.error),
+      sshAttach.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, uiText(t, sshAttach.error)),
             !sshAttach.loading && sshAttach.error === '' && sshAttach.sessions.length === 0
               ? h('div', { className: 'bpnd-dialog-sub' },
                 t(sshAttach.attached ? 'sshAttachAllAttached' : 'sshAttachEmpty'))
@@ -8067,7 +8243,7 @@ window.__ModuleLoader__.load({
                     mode: 'copy',
                     items: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
                   })
-                  setCopyNotice({ text: t('copied'), error: false })
+        setCopyNotice({ text: 'copied', error: false })
                 }
               },
             }, t('copy')),
@@ -8084,7 +8260,7 @@ window.__ModuleLoader__.load({
                     mode: 'cut',
                     items: paths.map((path) => ({ path, name: path.split('/').at(-1) ?? '' })),
                   })
-                  setCopyNotice({ text: t('cutEntry'), error: false })
+        setCopyNotice({ text: 'cutEntry', error: false })
                 }
               },
             }, t('cut')),
@@ -8199,7 +8375,7 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'bpnd-dialog-list' },
                 deleteDialog.openDocs.map((doc) => h('div', { key: doc.path }, `${doc.path}${doc.dirty ? ' •' : ''}`)))
               : null,
-            deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, deleteDialog.error),
+      deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, uiText(t, deleteDialog.error)),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn', disabled: deleteDialog.busy,
@@ -8227,7 +8403,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-warning' }, pasteDialog.mode === 'cut'
               ? t('pasteConflictCut')
               : t('pasteConflictCopy')),
-            pasteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, pasteDialog.error),
+      pasteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, uiText(t, pasteDialog.error)),
             pasteDialog.queue !== undefined && pasteDialog.queue.length > 0
               ? h('label', { className: 'bpnd-dialog-check' },
                 h('input', {
@@ -8271,7 +8447,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-title' }, t('closeDirtyTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, closeDialog.path),
             h('div', { className: 'bpnd-dialog-warning' }, t('closeDirtyBody')),
-            closeDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, closeDialog.error),
+      closeDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, uiText(t, closeDialog.error)),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
@@ -8531,16 +8707,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Localized explanation of a failed editor read or save. */
-    function saveErrorText(code, t) {
+    /** Key for the explanation of a failed editor read or save. */
+    function saveErrorKey(code) {
       switch (code) {
-        case 'not-found': return t('fileDeleted')
-        case 'too-large': return t('editorTooLarge')
-        case 'not-text': return t('notText')
-        case 'read-failed': return t('readFailed')
-        case 'unavailable': return t('fileActionsUnavailable')
-        case 'conflict': return t('saveConflictTitle')
-        default: return t('saveFailed')
+        case 'not-found': return 'fileDeleted'
+        case 'too-large': return 'editorTooLarge'
+        case 'not-text': return 'notText'
+        case 'read-failed': return 'readFailed'
+        case 'unavailable': return 'fileActionsUnavailable'
+        case 'conflict': return 'saveConflictTitle'
+        default: return 'saveFailed'
       }
     }
 
@@ -9765,7 +9941,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (data.error !== undefined) {
-            setError(data.code === 'workspace-file/not-found' ? t('notFound') : t('readFailed'))
+            setError(data.code === 'workspace-file/not-found' ? 'notFound' : 'readFailed')
             setStatus('error')
             return
           }
@@ -9824,7 +10000,7 @@ window.__ModuleLoader__.load({
 
       if (status === 'error') {
         return h('div', { className: 'bpnd-editor-body' },
-          h('div', { className: 'bpnd-notice is-error' }, error === '' ? t('readFailed') : error),
+          h('div', { className: 'bpnd-notice is-error' }, uiText(t, error === '' ? 'readFailed' : error)),
           h('div', { className: 'bpnd-notice-sub' }, path))
       }
       if (status === 'tooLarge') {
@@ -9878,7 +10054,7 @@ window.__ModuleLoader__.load({
               onLoad: onImageLoad,
               onError: () => {
                 setStatus('error')
-                setError(t('readFailed'))
+                setError('readFailed')
               },
             }))),
         h('div', { className: 'bpnd-status' },
@@ -9928,7 +10104,7 @@ window.__ModuleLoader__.load({
             return
           }
           if (data.error !== undefined) {
-            setError(data.code === 'workspace-file/not-found' ? t('notFound') : t('readFailed'))
+            setError(data.code === 'workspace-file/not-found' ? 'notFound' : 'readFailed')
             setStatus('error')
             return
           }
@@ -9945,7 +10121,7 @@ window.__ModuleLoader__.load({
             setStatus('ready')
           } catch (cause) {
             if (!alive) return
-            setError(String(cause?.message ?? cause) || t('readFailed'))
+            setError(String(cause?.message ?? cause) || 'readFailed')
             setStatus('error')
           }
         })()
@@ -9994,7 +10170,7 @@ window.__ModuleLoader__.load({
       }
       if (status === 'error') {
         return h('div', { className: 'bpnd-editor-body' },
-          h('div', { className: 'bpnd-notice is-error' }, error))
+          h('div', { className: 'bpnd-notice is-error' }, uiText(t, error)))
       }
 
       const meta = []
@@ -10091,6 +10267,8 @@ window.__ModuleLoader__.load({
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
+      const tRef = useRef(t)
+      tRef.current = t
       const savedDocRef = useRef(undefined)
       const restoreRef = useRef(undefined)
       const pulseSeqRef = useRef(savePulse?.seq ?? 0)
@@ -10504,7 +10682,7 @@ window.__ModuleLoader__.load({
           let total
           try {
             for (;;) {
-              if (signal?.aborted) return { error: t('readFailed'), code: 'request-failed' }
+              if (signal?.aborted) return { error: 'readFailed', code: 'request-failed' }
               const result = await sshBridge('fs', {
                 id: ssh.connectionId,
                 sub: 'read',
@@ -10512,12 +10690,12 @@ window.__ModuleLoader__.load({
                 offset,
                 length: PAGE_CHUNK,
               })
-              if (!result?.ok) return { error: readError(t, { code: result?.code }), code: result?.code }
+              if (!result?.ok) return { error: readErrorValue({ code: result?.code }), code: result?.code }
               let page
               try {
                 page = JSON.parse(result.text)
               } catch {
-                return { error: t('readFailed'), code: 'read-failed' }
+                return { error: 'readFailed', code: 'read-failed' }
               }
               if (typeof page.bytes === 'number') total = page.bytes
               if (total !== undefined && total > EDIT_LIMIT) {
@@ -10529,7 +10707,7 @@ window.__ModuleLoader__.load({
                   ? Uint8Array.from(atob(page.data), (char) => char.charCodeAt(0))
                   : new Uint8Array()
               } catch {
-                return { error: t('readFailed'), code: 'read-failed' }
+                return { error: 'readFailed', code: 'read-failed' }
               }
               parts.push(data)
               offset += data.length
@@ -10537,7 +10715,7 @@ window.__ModuleLoader__.load({
               if (page.eof === true || data.length === 0) break
             }
           } catch {
-            return { error: t('readFailed'), code: 'request-failed' }
+            return { error: 'readFailed', code: 'request-failed' }
           }
           const length = parts.reduce((sum, part) => sum + part.length, 0)
           const combined = new Uint8Array(length)
@@ -10547,7 +10725,7 @@ window.__ModuleLoader__.load({
             at += part.length
           }
           const decoded = decodeBytes(combined)
-          if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
+          if (decoded === undefined) return { error: 'notText', code: 'workspace-file/not-text' }
           const text = normalizeNewlines(decoded.text)
           let mtime
           try {
@@ -10566,7 +10744,7 @@ window.__ModuleLoader__.load({
             mtime,
           }
         }
-        if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: t('readFailed'), code: 'unavailable' }
+        if (typeof remote?.workspaceFiles?.readBytes !== 'function') return { error: 'readFailed', code: 'unavailable' }
         const parts = []
         let offset = 0
         let total
@@ -10579,17 +10757,17 @@ window.__ModuleLoader__.load({
               signal,
             )
             if (!result || result.ok !== true) {
-              const error = result?.error ?? { message: t('error') }
-              return { error: readError(t, error), code: error.code }
+              const error = result?.error ?? { message: 'error' }
+              return { error: readErrorValue(error), code: error.code }
             }
             const page = result.value
-            if (page === undefined || page === null) return { error: t('readFailed'), code: 'read-failed' }
+            if (page === undefined || page === null) return { error: 'readFailed', code: 'read-failed' }
             if (typeof page.bytes === 'number') total = page.bytes
             if (total !== undefined && total > EDIT_LIMIT) {
               return { tooLarge: true, code: 'workspace-file/too-large' }
             }
             const data = asBytes(page.data)
-            if (data === undefined) return { error: t('readFailed'), code: 'read-failed' }
+            if (data === undefined) return { error: 'readFailed', code: 'read-failed' }
             parts.push(data)
             offset += data.length
             if (offset > EDIT_LIMIT) return { tooLarge: true, code: 'workspace-file/too-large' }
@@ -10597,7 +10775,7 @@ window.__ModuleLoader__.load({
               || (total !== undefined && offset >= total)) break
           }
         } catch (cause) {
-          return { error: String(cause?.message ?? cause) || t('readFailed'), code: 'request-failed' }
+          return { error: String(cause?.message ?? cause) || 'readFailed', code: 'request-failed' }
         }
         const length = parts.reduce((sum, part) => sum + part.length, 0)
         const combined = new Uint8Array(length)
@@ -10607,7 +10785,7 @@ window.__ModuleLoader__.load({
           at += part.length
         }
         const decoded = decodeBytes(combined)
-        if (decoded === undefined) return { error: t('notText'), code: 'workspace-file/not-text' }
+        if (decoded === undefined) return { error: 'notText', code: 'workspace-file/not-text' }
         const text = normalizeNewlines(decoded.text)
         return {
           text,
@@ -10899,7 +11077,7 @@ window.__ModuleLoader__.load({
               ...foldKeymap,
               ]),
               languageExtension(pathRef.current),
-              ...lintExtensions(pathRef.current, t),
+              ...lintExtensions(pathRef.current, (key) => tRef.current(key)),
               themeCompartment.of(themeExtensions()),
               updateListener,
             ],
@@ -10966,7 +11144,7 @@ window.__ModuleLoader__.load({
         if (view === null) return
         pulseSeqRef.current = savePulse.seq
         if (dirtyRef.current) {
-          setExternalNotice({ kind: 'changed', text: t('savedElsewhere') })
+        setExternalNotice({ kind: 'changed', text: 'savedElsewhere' })
           return
         }
         if (typeof savePulse.hash === 'string') hashRef.current = savePulse.hash
@@ -11072,7 +11250,7 @@ window.__ModuleLoader__.load({
           if (!alive.current) return false
           if (!response.ok) {
             if (response.code === 'conflict') setConflict(true)
-            else setSaveError(saveErrorText(response.code, t))
+          else setSaveError(saveErrorKey(response.code))
             return false
           }
           let data
@@ -11145,7 +11323,7 @@ window.__ModuleLoader__.load({
         }
         const ok = typeof insertChatRefs === 'function' ? insertChatRefs(sessionId, [reference]) : false
         if (!ok) {
-          setSaveError(t('chatUnavailable'))
+        setSaveError('chatUnavailable')
           return false
         }
         setSelectionAction(null)
@@ -11205,7 +11383,7 @@ window.__ModuleLoader__.load({
         }
         if (data.tooLarge === true) {
           setConflict(false)
-          setSaveError(t('editorTooLarge'))
+          setSaveError('editorTooLarge')
           return
         }
         hashRef.current = data.hash
@@ -11244,13 +11422,13 @@ window.__ModuleLoader__.load({
         const data = await readContent()
         if (!alive.current || viewRef.current !== view) return
         if (data.tooLarge === true) {
-          setExternalNotice({ kind: 'error', text: t('editorTooLarge') })
+          setExternalNotice({ kind: 'error', text: 'editorTooLarge' })
           return
         }
         if (data.error !== undefined) {
           setExternalNotice({
             kind: data.code === 'workspace-file/not-found' ? 'deleted' : 'error',
-            text: data.code === 'workspace-file/not-found' ? t('externalDeleted') : data.error,
+            text: data.code === 'workspace-file/not-found' ? 'externalDeleted' : data.error,
           })
           return
         }
@@ -11267,7 +11445,7 @@ window.__ModuleLoader__.load({
           return
         }
         if (dirtyRef.current) {
-          setExternalNotice({ kind: 'changed', text: t('externalChanged') })
+          setExternalNotice({ kind: 'changed', text: 'externalChanged' })
           return
         }
         // The buffer is clean: replace it in place, keeping the caret and scroll.
@@ -11353,7 +11531,7 @@ window.__ModuleLoader__.load({
               if (controller.signal.aborted) return
               if (frame === null || frame === undefined || frame.kind !== 'change') continue
               if (frame.change?.absent === true) {
-                setExternalNotice({ kind: 'deleted', text: t('externalDeleted') })
+        setExternalNotice({ kind: 'deleted', text: 'externalDeleted' })
               } else {
                 schedule()
               }
@@ -11393,9 +11571,16 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('keydown', onKey) }
       }, [addDialog])
 
+      // Diagnostics are produced with the dictionary of the active language:
+      // re-run the linter after a language switch so messages follow the UI.
+      useEffect(() => {
+        const view = viewRef.current
+        if (view !== null) forceLinting(view)
+      }, [t])
+
       if (status === 'error') {
         return h('div', { className: 'bpnd-editor-body' },
-          h('div', { className: 'bpnd-notice is-error' }, error === '' ? t('readFailed') : error),
+          h('div', { className: 'bpnd-notice is-error' }, uiText(t, error === '' ? 'readFailed' : error)),
           h('div', { className: 'bpnd-notice-sub' }, path))
       }
       if (status === 'loading') {
@@ -11736,7 +11921,7 @@ window.__ModuleLoader__.load({
                 'aria-label': t('reloadFromDisk'),
                 onClick: () => {
                   if (dirtyRef.current) {
-                    setExternalNotice({ kind: 'changed', text: t('externalChanged') })
+        setExternalNotice({ kind: 'changed', text: 'externalChanged' })
                     return
                   }
                   void reload()
@@ -11760,7 +11945,7 @@ window.__ModuleLoader__.load({
         externalNotice === null ? null : h('div', {
           className: 'bpnd-external-note' + (externalNotice.kind === 'error' ? ' is-error' : ''),
         },
-          h('span', { className: 'bpnd-external-text' }, externalNotice.text),
+          h('span', { className: 'bpnd-external-text' }, uiText(t, externalNotice.text)),
           externalNotice.kind === 'changed'
             ? h('button', {
               type: 'button', className: 'bpnd-external-action',
@@ -11864,7 +12049,7 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'bpnd-csv-note' }, t('truncated'))
               : null)
           : null,
-        saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, saveError),
+          saveError === '' ? null : h('div', { className: 'bpnd-inline-error' }, uiText(t, saveError)),
         problemsPanel,
         h('div', { className: 'bpnd-status' },
           h('span', { className: 'bpnd-status-path', title: path }, path),
@@ -11934,7 +12119,7 @@ window.__ModuleLoader__.load({
           const result = await remote.workspaceFiles.read(sessionId, path, { offset }, signal)
           if (!alive.current) return false
           if (!result || result.ok !== true) {
-            setError(result?.error ?? { message: t('error') })
+            setError(result?.error ?? { code: 'error' })
             setStatus('error')
             return false
           }
@@ -12060,14 +12245,15 @@ window.__ModuleLoader__.load({
 
       render() {
         if (this.state.error !== null) {
+          const t = typeof this.props.t === 'function' ? this.props.t : fallbackT
           return h('div', { className: 'bpnd-panel' },
-            h('div', { className: 'bpnd-notice is-error' }, 'BPND IDE: panel render failed'),
+            h('div', { className: 'bpnd-notice is-error' }, t('panelRenderFailed')),
             h('pre', { className: 'bpnd-error-stack' }, String(this.state.error?.stack ?? this.state.error)),
             h('button', {
               type: 'button',
               className: 'bpnd-dialog-btn',
               onClick: () => location.reload(),
-            }, 'Reload'))
+            }, t('reload')))
         }
         return this.props.children
       }
@@ -12172,7 +12358,7 @@ window.__ModuleLoader__.load({
 
       if (linkTarget !== null) return null
       if (restore === undefined) return null
-      return h(PanelBoundary, null, h(IdePanel, {
+      return h(PanelBoundary, { t }, h(IdePanel, {
         sessionId: props.sessionId,
         remote: props.remote,
         t,
@@ -12408,6 +12594,10 @@ window.__ModuleLoader__.load({
       .bpnd-att-root-toggle:focus-visible { outline: 2px solid rgba(112,168,255,.9); outline-offset: 1px; }
       body[data-ds-dark-theme] .bpnd-att-root-toggle { background: rgba(255,255,255,.09); border-color: rgba(255,255,255,.28); }
       body[data-ds-dark-theme] .bpnd-att-root-toggle:hover { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.48); }
+      .bpnd-att-connect {
+        display: inline-flex; align-items: center; justify-content: center;
+        flex: 0 0 auto; margin-right: .35em;
+      }
       .bpnd-att-badge.is-writable { color: var(--bpnd-ok, #1a7f37); opacity: .95; }
       @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }
       .bpnd-seti { display: inline-flex; align-items: center; justify-content: center; width: ${pxEm(11.05)}; height: 1.25em; flex: 0 0 auto; font-family: bpnd-seti; font-size: 1.45em; line-height: 1; transform: translateY(.07em); }

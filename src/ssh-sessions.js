@@ -44,6 +44,22 @@ function statusInfo(connection, t) {
   return { dot: '', text: t('sshIdle'), action: 'connect', label: t('sshConnect') }
 }
 
+/** The running block's handler; the project tree asks it for the connect dialog. */
+let requestConnectHandler = null
+
+/**
+ * Open the SSH connect dialog for a connection profile, for example from an
+ * SSH session attached to a project after the DSH process restarted.
+ * @param {string} connectionId Profile id.
+ * @returns {Promise<boolean>} Whether the dialog was opened.
+ */
+export function requestSshConnect(connectionId) {
+  if (typeof connectionId !== 'string' || connectionId === '' || requestConnectHandler === null) {
+    return Promise.resolve(false)
+  }
+  return requestConnectHandler(connectionId)
+}
+
 export function startSshSessions(ctx, translate) {
   if (typeof document === 'undefined' || !document.body) return undefined
   const t = typeof translate === 'function' ? translate : (key) => key
@@ -67,17 +83,28 @@ export function startSshSessions(ctx, translate) {
   let listEl = null
   let addDialogEl = null
   let addErrorEl = null
+  let addFileBtnEl = null
+  let addFileNameEl = null
   let connectDialogEl = null
   let connectTitleEl = null
+  let connectLoginRow = null
+  let connectLoginEl = null
   let connectPasswordRow = null
   let connectKeyRow = null
   let connectPasswordEl = null
   let connectKeyEl = null
+  let connectFileBtnEl = null
+  let connectFileNameEl = null
   let connectPassphraseEl = null
   let connectKeyHintEl = null
   let connectErrorEl = null
   let connectStatusEl = null
   let connectGoEl = null
+  let connectBootstrapEl = null
+  let connectBootstrapLoginEl = null
+  let connectBootstrapPasswordEl = null
+  let connectBootstrapErrorEl = null
+  let connectBootstrapGoEl = null
   let hostkeyDialogEl = null
   let hostkeyTextEl = null
   let hostkeyErrorEl = null
@@ -87,6 +114,9 @@ export function startSshSessions(ctx, translate) {
   let deleteGoEl = null
   let deleteErrorEl = null
   let pendingDelete = null
+  /** Profile being edited in the add/edit dialog; null while adding. */
+  let pendingEdit = null
+  let editHasKey = false
   let connPopEl = null
   let connPopTimer = 0
   let consentEl = null
@@ -94,6 +124,7 @@ export function startSshSessions(ctx, translate) {
   let pendingConnect = null
   let pendingHostKey = null
   let pollTimer = 0
+  let localeUnsubscribe = null
   let scheduled = false
   let frame = 0
   let disposed = false
@@ -155,6 +186,7 @@ export function startSshSessions(ctx, translate) {
       dns: 'sshErrDns',
       timeout: 'sshErrTimeout',
       'key-missing': 'sshErrKeyMissing',
+      passphrase: 'sshErrPassphrase',
     }
     if (result.reason && reasonMap[result.reason]) return t(reasonMap[result.reason])
     const codeMap = {
@@ -162,7 +194,15 @@ export function startSshSessions(ctx, translate) {
       forbidden: 'sshErrForbidden',
       'host-unavailable': 'sshErrHostUnavailable',
       busy: 'sshErrBusy',
+      active: 'sshErrActive',
+      passphrase: 'sshErrPassphrase',
+      hostkey: 'sshErrHostKeyVerify',
       'key-missing': 'sshErrKeyMissing',
+      'password-required': 'sshErrPasswordRequired',
+      auth: 'sshErrAuth',
+      'bootstrap-failed': 'sshErrBootstrap',
+      'key-not-accepted': 'sshErrKeyNotAccepted',
+      'key-present-not-accepted': 'sshErrKeyPresentNotAccepted',
       invalid: 'sshErrInvalid',
       'duplicate-title': 'sshErrDuplicateTitle',
       'confirm-required': 'sshErrConfirm',
@@ -295,6 +335,7 @@ export function startSshSessions(ctx, translate) {
     }
     return await api('connect', {
       id: connection.id,
+      user: credentials.user || '',
       password: credentials.password || '',
       passphrase: credentials.passphrase || '',
     })
@@ -306,13 +347,18 @@ export function startSshSessions(ctx, translate) {
     pendingHostKey = null
     connectTitleEl.textContent = fmt(t('sshConnectTo'), { title: connection.title })
     const keyMode = connection.auth === 'key'
+    if (connectLoginRow) connectLoginRow.hidden = keyMode
+    if (connectLoginEl) connectLoginEl.value = connection.user
     connectPasswordRow.hidden = keyMode
     connectKeyRow.hidden = !keyMode
     connectPasswordEl.value = ''
     connectPassphraseEl.value = ''
     if (connectKeyEl) connectKeyEl.value = ''
+    if (connectFileNameEl) connectFileNameEl.textContent = t('sshNoFile')
     connectErrorEl.textContent = ''
     if (connectStatusEl) connectStatusEl.textContent = ''
+    hideBootstrap()
+    if (connectBootstrapLoginEl) connectBootstrapLoginEl.value = connection.user
     resetPasswordVisibility()
     if (keyMode) {
       connectKeyHintEl.textContent = connection.hasKey
@@ -331,13 +377,39 @@ export function startSshSessions(ctx, translate) {
     else connectDialogEl.removeAttribute('open')
   }
 
+  function hideBootstrap() {
+    if (connectBootstrapEl) connectBootstrapEl.hidden = true
+    if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = ''
+    if (connectBootstrapPasswordEl) connectBootstrapPasswordEl.value = ''
+  }
+
+  /** Offer the password first-login only after the server rejected our key. */
+  function showBootstrapForKeyAuth(connection, result) {
+    const rejected = result && (result.reason === 'auth' || result.error === 'auth')
+    if (!connection || connection.auth !== 'key' || !rejected) {
+      if (connectBootstrapEl) connectBootstrapEl.hidden = true
+      return
+    }
+    if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = ''
+    if (connectBootstrapEl) connectBootstrapEl.hidden = false
+    if (connectErrorEl) connectErrorEl.textContent = ''
+    if (connectBootstrapPasswordEl) connectBootstrapPasswordEl.focus()
+  }
+
   let connectBusy = false
 
   async function submitConnect() {
     const pending = pendingConnect
     if (!pending || !pending.connection || connectBusy) return
     const connection = pending.connection
+    const loginValue = connection.auth === 'key' ? '' : (connectLoginEl ? connectLoginEl.value.trim() : '')
+    if (connection.auth !== 'key' && loginValue === '') {
+      connectErrorEl.textContent = t('sshErrLoginRequired')
+      if (connectLoginEl) connectLoginEl.focus()
+      return
+    }
     connectErrorEl.textContent = ''
+    hideBootstrap()
     // Show the attempt at once: a wrong password and the host key prompt can
     // take seconds before the host answers.
     connectBusy = true
@@ -354,6 +426,7 @@ export function startSshSessions(ctx, translate) {
         keyContent = await connectKeyEl.files[0].text()
       }
       const credentials = {
+        user: loginValue,
         password: connectPasswordEl ? connectPasswordEl.value : '',
         passphrase: connectPassphraseEl ? connectPassphraseEl.value : '',
         keyContent,
@@ -372,6 +445,7 @@ export function startSshSessions(ctx, translate) {
         return
       }
       connectErrorEl.textContent = errorText(result)
+      showBootstrapForKeyAuth(connection, result)
     } finally {
       connectBusy = false
       if (connectStatusEl) connectStatusEl.textContent = ''
@@ -381,6 +455,117 @@ export function startSshSessions(ctx, translate) {
       }
       if (cancelButton) cancelButton.disabled = false
     }
+  }
+
+  /**
+ * First login of a key profile: sign in once with login and password, append the
+   * public key to authorized_keys on the server, then reconnect with the key.
+   */
+  async function submitBootstrap() {
+    const pending = pendingConnect
+    if (!pending || !pending.connection || connectBusy) return
+    const connection = pending.connection
+    if (connection.auth !== 'key') return
+    const login = connectBootstrapLoginEl ? connectBootstrapLoginEl.value.trim() : ''
+    if (login === '') {
+      if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = t('sshErrLoginRequired')
+      if (connectBootstrapLoginEl) connectBootstrapLoginEl.focus()
+      return
+    }
+    if (/\s/u.test(login)) {
+      if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = t('sshErrInvalid')
+      if (connectBootstrapLoginEl) connectBootstrapLoginEl.focus()
+      return
+    }
+    const password = connectBootstrapPasswordEl ? connectBootstrapPasswordEl.value : ''
+    if (password === '') {
+      if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = t('sshErrPasswordRequired')
+      if (connectBootstrapPasswordEl) connectBootstrapPasswordEl.focus()
+      return
+    }
+    if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = ''
+    connectBusy = true
+    if (connectStatusEl) connectStatusEl.textContent = t('sshBootstrapWorking')
+    if (connectBootstrapGoEl) {
+      connectBootstrapGoEl.disabled = true
+      connectBootstrapGoEl.textContent = t('sshConnecting')
+    }
+    if (connectGoEl) connectGoEl.disabled = true
+    const cancelButton = connectDialogEl ? connectDialogEl.querySelector('.c-cancel') : null
+    if (cancelButton) cancelButton.disabled = true
+    try {
+      const passphrase = connectPassphraseEl ? connectPassphraseEl.value : ''
+      const result = await api('bootstrap-key', {
+        id: connection.id,
+        user: login,
+        password,
+        passphrase,
+      })
+      if (result && result.ok === true) {
+        pendingConnect = null
+        closeConnectDialog()
+        await refresh()
+        return
+      }
+      if (connectBootstrapErrorEl) {
+        if (result && (result.error === 'auth' || result.reason === 'auth')) {
+          connectBootstrapErrorEl.textContent = t('sshErrPassword')
+        } else {
+          connectBootstrapErrorEl.textContent = errorText(result)
+        }
+      }
+      if (result && (result.error === 'auth' || result.reason === 'auth') && connectBootstrapPasswordEl) {
+        connectBootstrapPasswordEl.value = ''
+        connectBootstrapPasswordEl.focus()
+      }
+    } finally {
+      connectBusy = false
+      if (connectStatusEl) connectStatusEl.textContent = ''
+      if (connectBootstrapGoEl) {
+        connectBootstrapGoEl.disabled = false
+        connectBootstrapGoEl.textContent = t('sshBootstrapGo')
+      }
+      if (connectGoEl) connectGoEl.disabled = false
+      if (cancelButton) cancelButton.disabled = false
+    }
+  }
+
+  /**
+   * Connect immediately when the profile has a stored unencrypted key: no
+   * login, password or passphrase is needed. Any failure falls back to the
+   * usual dialog (host key confirmation, bootstrap, or another attempt).
+   */
+  async function requestConnect(connection) {
+    if (!connection || connectBusy) return false
+    const quick = connection.auth === 'key' && connection.hasKey === true && connection.encrypted !== true
+    if (!quick) {
+      openConnectDialog(connection)
+      return true
+    }
+    pendingHostKey = null
+    pendingConnect = { connection, user: '', password: '', passphrase: '', keyContent: '' }
+    connectBusy = true
+    let result
+    try {
+      result = await connect(connection, { user: '', password: '', passphrase: '', keyContent: '' })
+    } finally {
+      connectBusy = false
+    }
+    if (result && result.ok === true) {
+      pendingConnect = null
+      await refresh()
+      return true
+    }
+    if (result && result.needsHostKey) {
+      // pendingConnect stays: trusting the host key retries with these credentials.
+      openHostKeyDialog(connection, result)
+      return true
+    }
+    pendingConnect = null
+    openConnectDialog(connection)
+    connectErrorEl.textContent = errorText(result)
+    showBootstrapForKeyAuth(connection, result)
+    return true
   }
 
   function setEyeState(button, input, visible) {
@@ -442,6 +627,7 @@ export function startSshSessions(ctx, translate) {
     }
     closeHostKeyDialog()
     const credentials = {
+      user: pendingConnect.user || '',
       password: pendingConnect.password || '',
       passphrase: pendingConnect.passphrase || '',
       keyContent: pendingConnect.keyContent || '',
@@ -462,6 +648,7 @@ export function startSshSessions(ctx, translate) {
     await refresh()
     openConnectDialog(connection)
     connectErrorEl.textContent = errorText(retry)
+    showBootstrapForKeyAuth(connection, retry)
   }
 
   function openDeleteDialog(connection) {
@@ -540,7 +727,13 @@ export function startSshSessions(ctx, translate) {
 
   function openAddDialog() {
     if (!addDialogEl) return
+    pendingEdit = null
+    editHasKey = false
     addErrorEl.textContent = ''
+    const heading = addDialogEl.querySelector('.add-title')
+    const save = addDialogEl.querySelector('.f-save')
+    if (heading) heading.textContent = t('sshAddTitle')
+    if (save) save.textContent = t('sshAddButton')
     const title = addDialogEl.querySelector('.f-title')
     const hostInput = addDialogEl.querySelector('.f-host')
     const portInput = addDialogEl.querySelector('.f-port')
@@ -551,6 +744,52 @@ export function startSshSessions(ctx, translate) {
     if (userInput) userInput.value = ''
     const password = addDialogEl.querySelector('input[name="auth"][value="password"]')
     if (password) password.checked = true
+    const generate = addDialogEl.querySelector('input[name="key-mode"][value="generate"]')
+    if (generate) generate.checked = true
+    const passphrase = addDialogEl.querySelector('.k-passphrase')
+    if (passphrase) passphrase.value = ''
+    const file = addDialogEl.querySelector('.k-file')
+    if (file) file.value = ''
+    if (addFileNameEl) addFileNameEl.textContent = t('sshNoFile')
+    syncAddKeyRows()
+    if (typeof addDialogEl.showModal === 'function') addDialogEl.showModal()
+    else addDialogEl.setAttribute('open', '')
+    if (hostInput) hostInput.focus()
+  }
+
+  function openEditDialog(connection) {
+    if (!addDialogEl || !connection) return
+    pendingEdit = connection
+    editHasKey = connection.hasKey === true
+    addErrorEl.textContent = ''
+    const heading = addDialogEl.querySelector('.add-title')
+    const save = addDialogEl.querySelector('.f-save')
+    if (heading) heading.textContent = t('sshEditTitle')
+    if (save) save.textContent = t('sshSave')
+    const title = addDialogEl.querySelector('.f-title')
+    const hostInput = addDialogEl.querySelector('.f-host')
+    const portInput = addDialogEl.querySelector('.f-port')
+    const userInput = addDialogEl.querySelector('.f-user')
+    if (title) title.value = connection.title
+    if (hostInput) hostInput.value = connection.host
+    if (portInput) portInput.value = String(connection.port)
+    if (userInput) userInput.value = connection.user
+    const keyAuth = connection.auth === 'key'
+    const password = addDialogEl.querySelector('input[name="auth"][value="password"]')
+    const key = addDialogEl.querySelector('input[name="auth"][value="key"]')
+    if (password) password.checked = !keyAuth
+    if (key) key.checked = keyAuth
+    const keep = addDialogEl.querySelector('input[name="key-mode"][value="keep"]')
+    const generate = addDialogEl.querySelector('input[name="key-mode"][value="generate"]')
+    const imported = addDialogEl.querySelector('input[name="key-mode"][value="import"]')
+    if (keep) keep.checked = editHasKey
+    if (generate) generate.checked = !editHasKey
+    if (imported) imported.checked = false
+    const passphrase = addDialogEl.querySelector('.k-passphrase')
+    if (passphrase) passphrase.value = ''
+    const file = addDialogEl.querySelector('.k-file')
+    if (file) file.value = ''
+    if (addFileNameEl) addFileNameEl.textContent = t('sshNoFile')
     syncAddKeyRows()
     if (typeof addDialogEl.showModal === 'function') addDialogEl.showModal()
     else addDialogEl.setAttribute('open', '')
@@ -561,6 +800,8 @@ export function startSshSessions(ctx, translate) {
     if (!addDialogEl) return
     if (typeof addDialogEl.close === 'function') addDialogEl.close()
     else addDialogEl.removeAttribute('open')
+    pendingEdit = null
+    editHasKey = false
   }
 
   function syncAddKeyRows() {
@@ -569,14 +810,26 @@ export function startSshSessions(ctx, translate) {
     const keyMode = auth && auth.value === 'key'
     const keyBox = addDialogEl.querySelector('.key-box')
     if (keyBox) keyBox.hidden = !keyMode
+    const keepRow = addDialogEl.querySelector('.key-mode-keep')
+    if (keepRow) keepRow.hidden = !(pendingEdit !== null && editHasKey)
+    const note = addDialogEl.querySelector('.edit-key-note')
+    if (note) {
+      const show = pendingEdit !== null && editHasKey
+      note.hidden = !show
+      note.textContent = show ? t(keyMode ? 'sshKeyEditHint' : 'sshKeyStaysOnDisk') : ''
+    }
     if (!keyMode) return
     const mode = addDialogEl.querySelector('input[name="key-mode"]:checked')
+    const keepMode = mode && mode.value === 'keep'
     const importMode = mode && mode.value === 'import'
     const fileRow = addDialogEl.querySelector('.key-file-row')
     if (fileRow) fileRow.hidden = !importMode
+    const passphraseRow = addDialogEl.querySelector('.key-passphrase-row')
+    if (passphraseRow) passphraseRow.hidden = keepMode
   }
 
   async function saveAddDialog() {
+    const editing = pendingEdit
     const hostValue = addDialogEl.querySelector('.f-host').value.trim()
     const userValue = addDialogEl.querySelector('.f-user').value.trim()
     const portValue = Number(addDialogEl.querySelector('.f-port').value)
@@ -597,29 +850,39 @@ export function startSshSessions(ctx, translate) {
       user: userValue,
       auth,
     }
+    if (editing !== null) payload.id = editing.id
     if (auth === 'key') {
       const modeInput = addDialogEl.querySelector('input[name="key-mode"]:checked')
-      const mode = modeInput && modeInput.value === 'import' ? 'import' : 'generate'
-      const passphrase = addDialogEl.querySelector('.k-passphrase').value
-      payload.key = { mode, passphrase }
-      if (mode === 'import') {
-        const file = addDialogEl.querySelector('.k-file').files[0]
-        if (!file) {
-          addErrorEl.textContent = t('sshErrKeyFile')
+      const selected = modeInput ? modeInput.value : ''
+      const mode = selected === 'import' ? 'import' : selected === 'keep' ? 'keep' : 'generate'
+      if (mode === 'keep') {
+        if (editing === null || !editHasKey) {
+          addErrorEl.textContent = t('sshErrKeyMissing')
           return
         }
-        payload.key.content = await file.text()
+      } else {
+        const passphrase = addDialogEl.querySelector('.k-passphrase').value
+        payload.key = { mode, passphrase }
+        if (mode === 'import') {
+          const file = addDialogEl.querySelector('.k-file').files[0]
+          if (!file) {
+            addErrorEl.textContent = t('sshErrKeyFile')
+            return
+          }
+          payload.key.content = await file.text()
+        }
       }
     }
-    const result = await api('create', payload)
+    const result = await api(editing === null ? 'create' : 'update', payload)
     if (!result || result.ok !== true) {
       addErrorEl.textContent = errorText(result)
       return
     }
     closeAddDialog()
     await refresh()
+    if (editing !== null) return
     const connection = state.connections.find((item) => item.id === result.connection?.id)
-    if (connection !== undefined) openConnectDialog(connection)
+    if (connection !== undefined) void requestConnect(connection)
   }
 
   function render() {
@@ -647,6 +910,12 @@ export function startSshSessions(ctx, translate) {
       const deleteAttrs = active
         ? 'aria-disabled="true" aria-label="' + deleteLabel + '"'
         : 'title="' + deleteLabel + '" aria-label="' + deleteLabel + '"'
+      const editBusy = connection.state === 'connected' || connection.state === 'connecting'
+        || connection.state === 'reconnecting'
+      const editLabel = escapeHtml(editBusy ? t('sshEditBlocked') : t('sshEdit'))
+      const editAttrs = editBusy
+        ? 'aria-disabled="true" aria-label="' + editLabel + '"'
+        : 'title="' + editLabel + '" aria-label="' + editLabel + '"'
       return [
         '<div class="conn" data-id="' + escapeHtml(connection.id) + '" title="' + escapeHtml(titleText) + '">',
         '<div class="conn-line">',
@@ -656,6 +925,9 @@ export function startSshSessions(ctx, translate) {
         '<span class="host">' + escapeHtml(connection.user + '@' + connection.host) + '</span>',
         '</span>',
         '<button class="conn-act" type="button" data-action="' + info.action + '">' + escapeHtml(info.label) + '</button>',
+        '<button class="conn-edit" type="button" ' + editAttrs + '>'
+          + '<svg viewBox="1.6 1.6 12.8 12.8" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+          + '<path d="M11.2 2.4l2.4 2.4M2.8 13.2l3.1-.5 7-7-2.4-2.4-7 7-.7 3z"/></svg></button>',
         '<button class="conn-del" type="button" ' + deleteAttrs + '>\u00d7</button>',
         '</div>',
         message,
@@ -672,7 +944,7 @@ export function startSshSessions(ctx, translate) {
           event.stopPropagation()
           const info = statusInfo(connection, t)
           if (info.action === 'disconnect') void disconnect(connection)
-          else openConnectDialog(connection)
+          else void requestConnect(connection)
         })
       }
       const remove = element.querySelector('.conn-del')
@@ -684,6 +956,18 @@ export function startSshSessions(ctx, translate) {
             return
           }
           openDeleteDialog(connection)
+        })
+      }
+      const edit = element.querySelector('.conn-edit')
+      if (edit) {
+        edit.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (connection.state === 'connected' || connection.state === 'connecting'
+            || connection.state === 'reconnecting') {
+            showConnNotice(edit, t('sshEditBlocked'))
+            return
+          }
+          openEditDialog(connection)
         })
       }
     })
@@ -726,6 +1010,11 @@ export function startSshSessions(ctx, translate) {
       '.conn-del:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.conn-del[aria-disabled="true"]{opacity:.25;}',
       '.conn-del[aria-disabled="true"]:hover{opacity:.55;background:color-mix(in srgb,currentColor 8%,transparent);}',
+      '.conn-edit{appearance:none;border:0;background:transparent;color:inherit;width:26px;height:26px;border-radius:4px;cursor:pointer;opacity:.5;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;}',
+      '.conn:hover .conn-edit{opacity:.75;}',
+      '.conn-edit:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
+      '.conn-edit[aria-disabled="true"],.conn:hover .conn-edit[aria-disabled="true"]{opacity:.2;}',
+      '.conn-edit[aria-disabled="true"]:hover{opacity:.4;background:color-mix(in srgb,currentColor 8%,transparent);}',
       '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid var(--bpnd-pop-border,rgba(127,127,127,.3));background:var(--bpnd-pop-bg,Canvas);color:var(--bpnd-pop-fg,CanvasText);box-shadow:var(--bpnd-dialog-shadow,0 12px 32px rgba(0,0,0,.5));font-size:12px;line-height:17px;}',
       '.conn-error{padding:0 12px 0 25px;font-size:11px;line-height:15px;color:var(--bpnd-error,#d1242f);opacity:.9;}',
       '.empty{padding:10px 12px;font-size:12px;line-height:18px;opacity:.55;}',
@@ -744,11 +1033,15 @@ export function startSshSessions(ctx, translate) {
       '.pwd-wrap input{width:100%;padding-right:34px;}',
       '.pwd-eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;opacity:.55;cursor:pointer;}',
       '.pwd-eye:hover,.pwd-eye[aria-pressed="true"]{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
+      '.file-pick{display:flex;align-items:center;gap:8px;min-width:0;}',
+      '.file-pick .btn{height:28px;padding:0 10px;flex:0 0 auto;}',
+      '.file-pick-name{font-size:12px;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}',
       '.auth{display:flex;gap:14px;margin:4px 0 12px;font-size:13px;}',
       '.auth label,.key-mode label{display:flex;align-items:center;gap:6px;cursor:pointer;}',
       '.auth input,.key-mode input,.del-check input{accent-color:var(--bpnd-accent,#2f6feb);}',
       '.key-box{border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:8px;padding:10px 10px 0;margin-bottom:8px;}',
-      '.key-mode{display:flex;gap:14px;font-size:12px;margin:2px 0 10px;}',
+      '.key-bootstrap{border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:8px;padding:10px 10px 0;margin:10px 0 4px;background:color-mix(in srgb,currentColor 3%,transparent);}',
+      '.key-mode{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin:2px 0 10px;}',
       '.hint{font-size:11px;line-height:16px;opacity:.55;margin:0 0 8px;}',
       '.form-error{min-height:16px;font-size:12px;color:var(--bpnd-error,#d1242f);margin-bottom:8px;}',
       '.form-status{min-height:16px;font-size:12px;opacity:.7;margin-bottom:6px;}',
@@ -777,23 +1070,26 @@ export function startSshSessions(ctx, translate) {
       '</div>',
       '<dialog class="modal add-modal">',
       '<div class="card">',
-      '<div class="card-title">' + escapeHtml(t('sshAddTitle')) + '</div>',
-      '<label class="field"><span>' + escapeHtml(t('sshFieldTitle')) + '</span><input class="f-title" placeholder="devbox"></label>',
-      '<label class="field"><span>' + escapeHtml(t('sshFieldHost')) + '</span><input class="f-host" placeholder="192.168.1.10"></label>',
+      '<div class="card-title add-title">' + escapeHtml(t('sshAddTitle')) + '</div>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldTitle')) + '</span><input class="f-title" placeholder="' + escapeHtml(t('sshPlaceholderTitle')) + '"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldHost')) + '</span><input class="f-host" placeholder="' + escapeHtml(t('sshPlaceholderHost')) + '"></label>',
       '<label class="field"><span>' + escapeHtml(t('sshFieldPort')) + '</span><input class="f-port" value="22" inputmode="numeric"></label>',
-      '<label class="field"><span>' + escapeHtml(t('sshFieldUser')) + '</span><input class="f-user" placeholder="panda"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshFieldUser')) + '</span><input class="f-user" placeholder="' + escapeHtml(t('sshPlaceholderUser')) + '"></label>',
       '<div class="auth">',
       '<label><input type="radio" name="auth" value="password" checked> ' + escapeHtml(t('sshAuthPassword')) + '</label>',
       '<label><input type="radio" name="auth" value="key"> ' + escapeHtml(t('sshAuthKey')) + '</label>',
       '</div>',
       '<div class="key-box" hidden>',
       '<div class="key-mode">',
+      '<label class="key-mode-keep" hidden><input type="radio" name="key-mode" value="keep"> ' + escapeHtml(t('sshKeyKeep')) + '</label>',
       '<label><input type="radio" name="key-mode" value="generate" checked> ' + escapeHtml(t('sshKeyGenerate')) + '</label>',
       '<label><input type="radio" name="key-mode" value="import"> ' + escapeHtml(t('sshKeyImport')) + '</label>',
       '</div>',
-      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><input class="k-passphrase" type="password" autocomplete="off"></label>',
-      '<label class="field key-file-row" hidden><span>' + escapeHtml(t('sshKeyFile')) + '</span><input class="k-file" type="file"></label>',
+      '<label class="field key-passphrase-row"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><input class="k-passphrase" type="password" autocomplete="off"></label>',
+      '<div class="field key-file-row" hidden><span>' + escapeHtml(t('sshKeyFile')) + '</span>',
+      '<div class="file-pick"><input class="k-file" type="file" hidden><button class="btn k-file-btn" type="button">' + escapeHtml(t('sshChooseFile')) + '</button><div class="file-pick-name k-file-name">' + escapeHtml(t('sshNoFile')) + '</div></div></div>',
       '</div>',
+      '<div class="hint edit-key-note" hidden></div>',
       '<div class="form-error f-error"></div>',
       '<div class="actions">',
       '<button class="btn f-cancel" type="button">' + escapeHtml(t('sshCancel')) + '</button>',
@@ -804,11 +1100,22 @@ export function startSshSessions(ctx, translate) {
       '<dialog class="modal connect-modal">',
       '<div class="card">',
       '<div class="card-title connect-title">' + escapeHtml(t('sshConnect')) + '</div>',
+      '<label class="field row-login"><span>' + escapeHtml(t('sshLogin')) + '</span><input class="c-login" autocomplete="username"></label>',
       '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><span class="pwd-wrap"><input class="c-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '<div class="row-key">',
       '<div class="hint key-hint"></div>',
-      '<label class="field"><span>' + escapeHtml(t('sshKeyOtherFile')) + '</span><input class="c-key" type="file"></label>',
+      '<div class="field"><span>' + escapeHtml(t('sshKeyOtherFile')) + '</span>',
+      '<div class="file-pick"><input class="c-key" type="file" hidden><button class="btn c-key-btn" type="button">' + escapeHtml(t('sshChooseFile')) + '</button><div class="file-pick-name c-key-name">' + escapeHtml(t('sshNoFile')) + '</div></div></div>',
       '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><span class="pwd-wrap"><input class="c-passphrase" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
+      '</div>',
+      '<div class="key-bootstrap" hidden>',
+      '<div class="hint">' + escapeHtml(t('sshBootstrapHint')) + '</div>',
+      '<label class="field"><span>' + escapeHtml(t('sshLogin')) + '</span><input class="b-login" autocomplete="username"></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshBootstrapPassword')) + '</span><span class="pwd-wrap"><input class="b-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
+      '<div class="form-error b-error"></div>',
+      '<div class="actions">',
+      '<button class="btn b-go" type="button">' + escapeHtml(t('sshBootstrapGo')) + '</button>',
+      '</div>',
       '</div>',
       '<div class="form-status c-status"></div>',
       '<div class="form-error c-error"></div>',
@@ -850,17 +1157,28 @@ export function startSshSessions(ctx, translate) {
     listEl = shadow.querySelector('.list')
     addDialogEl = shadow.querySelector('.add-modal')
     addErrorEl = shadow.querySelector('.f-error')
+    addFileBtnEl = shadow.querySelector('.k-file-btn')
+    addFileNameEl = shadow.querySelector('.k-file-name')
     connectDialogEl = shadow.querySelector('.connect-modal')
     connectTitleEl = shadow.querySelector('.connect-title')
+    connectLoginRow = shadow.querySelector('.row-login')
+    connectLoginEl = shadow.querySelector('.c-login')
     connectPasswordRow = shadow.querySelector('.row-password')
     connectKeyRow = shadow.querySelector('.row-key')
     connectPasswordEl = shadow.querySelector('.c-password')
     connectKeyEl = shadow.querySelector('.c-key')
+    connectFileBtnEl = shadow.querySelector('.c-key-btn')
+    connectFileNameEl = shadow.querySelector('.c-key-name')
     connectPassphraseEl = shadow.querySelector('.c-passphrase')
     connectKeyHintEl = shadow.querySelector('.key-hint')
     connectErrorEl = shadow.querySelector('.c-error')
     connectStatusEl = shadow.querySelector('.c-status')
     connectGoEl = shadow.querySelector('.c-go')
+    connectBootstrapEl = shadow.querySelector('.key-bootstrap')
+    connectBootstrapLoginEl = shadow.querySelector('.b-login')
+    connectBootstrapPasswordEl = shadow.querySelector('.b-password')
+    connectBootstrapErrorEl = shadow.querySelector('.b-error')
+    connectBootstrapGoEl = shadow.querySelector('.b-go')
     hostkeyDialogEl = shadow.querySelector('.hk-modal')
     hostkeyTextEl = shadow.querySelector('.hk-text')
     hostkeyErrorEl = shadow.querySelector('.hk-error')
@@ -890,6 +1208,20 @@ export function startSshSessions(ctx, translate) {
 
     const addButton = shadow.querySelector('.add')
     if (addButton) addButton.addEventListener('click', (event) => { event.stopPropagation(); openAddDialog() })
+    if (addFileBtnEl) {
+      addFileBtnEl.addEventListener('click', () => {
+        const input = addDialogEl ? addDialogEl.querySelector('.k-file') : null
+        if (input) input.click()
+      })
+    }
+    if (addDialogEl) {
+      const input = addDialogEl.querySelector('.k-file')
+      if (input) {
+        input.addEventListener('change', () => {
+          if (addFileNameEl) addFileNameEl.textContent = input.files && input.files[0] ? input.files[0].name : t('sshNoFile')
+        })
+      }
+    }
     const cancelButton = shadow.querySelector('.f-cancel')
     if (cancelButton) cancelButton.addEventListener('click', closeAddDialog)
     const saveButton = shadow.querySelector('.f-save')
@@ -905,6 +1237,16 @@ export function startSshSessions(ctx, translate) {
     if (connectCancel) connectCancel.addEventListener('click', closeConnectDialog)
     const connectGo = shadow.querySelector('.c-go')
     if (connectGo) connectGo.addEventListener('click', () => { void submitConnect() })
+    if (connectFileBtnEl) {
+      connectFileBtnEl.addEventListener('click', () => { if (connectKeyEl) connectKeyEl.click() })
+    }
+    if (connectKeyEl) {
+      connectKeyEl.addEventListener('change', () => {
+        if (connectFileNameEl) connectFileNameEl.textContent = connectKeyEl.files && connectKeyEl.files[0] ? connectKeyEl.files[0].name : t('sshNoFile')
+      })
+    }
+    const bootstrapGo = shadow.querySelector('.b-go')
+    if (bootstrapGo) bootstrapGo.addEventListener('click', () => { void submitBootstrap() })
     for (const eye of shadow.querySelectorAll('.pwd-eye')) {
       eye.addEventListener('click', () => togglePasswordVisibility(eye))
     }
@@ -914,6 +1256,11 @@ export function startSshSessions(ctx, translate) {
         if (event.key !== 'Enter') return
         const target = event.target
         if (target instanceof Element && target.closest('button, input[type="file"]')) return
+        if (target instanceof Element && target.closest('.key-bootstrap')) {
+          event.preventDefault()
+          void submitBootstrap()
+          return
+        }
         event.preventDefault()
         void submitConnect()
       })
@@ -961,6 +1308,29 @@ export function startSshSessions(ctx, translate) {
     if (headEl) headEl.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
   }
 
+  /**
+   * The shadow DOM is built once with the language active at that moment.
+   * On a language switch, drop the old nodes and build them again with the
+   * current dictionary; a modal dialog cannot be open while the user changes
+   * the language, so no dialog state needs to survive this rebuild.
+   */
+  function rebuildForLocale() {
+    if (disposed || host === null) return
+    hideConnNotice()
+    if (consentEl !== null) closeConsent()
+    pendingConnect = null
+    pendingHostKey = null
+    pendingDelete = null
+    pendingEdit = null
+    editHasKey = false
+    connectBusy = false
+    host.remove()
+    host = null
+    shadow = null
+    build()
+    sync()
+  }
+
   function sync() {
     if (disposed) return
     const scrollport = doc.querySelector('[data-sidebar-scrollport]')
@@ -989,8 +1359,39 @@ export function startSshSessions(ctx, translate) {
     })
   }
 
+  /**
+   * The project tree can call this for a session attached to it. The block may
+   * be collapsed or scrolled away, so build it when the sidebar is available
+   * and then perform the same connect as the SSH list: a stored unencrypted key
+   * connects immediately, while anything needing input opens the dialog.
+   */
+  const connectFromTree = async (connectionId) => {
+    if (disposed) return false
+    if (!connectDialogEl) sync()
+    let connection = state.connections.find((item) => item.id === connectionId)
+    if (connection === undefined) {
+      await refresh()
+      connection = state.connections.find((item) => item.id === connectionId)
+    }
+    if (connection === undefined || !connectDialogEl) return false
+    if (connection.state === 'connecting' || connection.state === 'reconnecting') return false
+    return await requestConnect(connection)
+  }
+  requestConnectHandler = connectFromTree
+
   sync()
   void refresh()
+
+  try {
+    if (ctx && ctx.locale && typeof ctx.locale.subscribe === 'function') {
+      localeUnsubscribe = ctx.locale.subscribe(() => {
+        if (disposed || host === null) return
+        rebuildForLocale()
+      })
+    }
+  } catch (error) {
+    console.error('[bpnd-ide] ssh locale subscription failed', error)
+  }
 
   const observer = new MutationObserver(schedule)
   try {
@@ -1009,9 +1410,12 @@ export function startSshSessions(ctx, translate) {
 
   return () => {
     disposed = true
+    if (requestConnectHandler === connectFromTree) requestConnectHandler = null
     try { observer.disconnect() } catch { /* already gone */ }
     window.removeEventListener('resize', onResize)
     if (pollTimer) window.clearInterval(pollTimer)
+    if (typeof localeUnsubscribe === 'function') localeUnsubscribe()
+    localeUnsubscribe = null
     if (frame) window.cancelAnimationFrame(frame)
     hideConnNotice()
     if (consentEl !== null) closeConsent()
