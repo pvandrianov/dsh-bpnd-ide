@@ -1563,7 +1563,7 @@ window.__ModuleLoader__.load({
               path: ssh.path,
               offset,
               length: PAGE_CHUNK,
-            })
+            }, sessionId)
             if (!result?.ok) return { error: 'read-failed', code: result?.code }
             let value
             try { value = JSON.parse(result.text) } catch { return { error: 'read-failed' } }
@@ -3929,7 +3929,7 @@ window.__ModuleLoader__.load({
             return
           }
           const dest = joinFsPath(destDir, item.path.split('/').at(-1) ?? '')
-          const result = await sshBridge('fs', { id, sub: 'rename', from: item.path, to: dest })
+          const result = await sshBridge('fs', { id, sub: 'rename', from: item.path, to: dest }, sessionId)
           if (!result?.ok) {
             const code = result?.code
             setError({ key: 'sshActionFailed', suffix: code === undefined ? '' : ` (${code})` })
@@ -4002,7 +4002,7 @@ window.__ModuleLoader__.load({
       }, [endpointKey])
 
       const load = useCallback(async (id, path, asRoot, silent = false) => {
-        const result = await sshBridge('fs', { id, sub: 'list', path })
+        const result = await sshBridge('fs', { id, sub: 'list', path }, sessionId)
         if (!alive.current) return
         const rootOfSession = rootPath || binding.root || ''
         const isRoot = path === '' || path === rootOfSession
@@ -4057,7 +4057,7 @@ window.__ModuleLoader__.load({
           rootLoaded.current = true
           setRootPath(resolved)
         }
-      }, [binding, rootPath])
+      }, [binding, rootPath, sessionId])
 
       // Resolve the remote home early, so the root is already a valid drop
       // target even before the user expands the tree.
@@ -4069,7 +4069,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (binding === null || !connected || homePath !== '') return
         void (async () => {
-          const result = await sshBridge('fs', { id, sub: 'home' })
+          const result = await sshBridge('fs', { id, sub: 'home' }, sessionId)
           if (!alive.current || !result?.ok) return
           try {
             const data = JSON.parse(result.text)
@@ -4078,7 +4078,7 @@ window.__ModuleLoader__.load({
             if (typeof data.home === 'string' && data.home !== '' && rootPath === '') setRootPath(data.home)
           } catch { /* the list below still resolves it */ }
         })()
-      }, [binding, connected, homePath, id, rootPath])
+      }, [binding, connected, homePath, id, rootPath, sessionId])
 
       // Restore expanded folders: once the root is listed, fetch every folder
       // that was open before the page refresh.
@@ -4200,7 +4200,7 @@ window.__ModuleLoader__.load({
           ? { id, sub: 'rename', from: source, to: target }
           : { id, sub: edit.mode === 'file' ? 'create' : 'mkdir', path: target }
         setEdit((prev) => prev === null ? prev : { ...prev, busy: true, error: '' })
-        const result = await sshBridge('fs', request)
+        const result = await sshBridge('fs', request, sessionId)
         if (!result?.ok) {
           const code = result?.code
           const message = code === 'exists' ? 'nameExists' : code === 'protected' ? 'readOnly' : 'sshActionFailed'
@@ -4222,7 +4222,7 @@ window.__ModuleLoader__.load({
         const targets = removeTargets
         setRemoveTargets(null)
         for (const target of targets) {
-          const result = await sshBridge('fs', { id, sub: 'delete', path: target.path })
+          const result = await sshBridge('fs', { id, sub: 'delete', path: target.path }, sessionId)
           if (!result?.ok) {
             const code = result?.code
             setError(code === 'protected'
@@ -4924,7 +4924,10 @@ window.__ModuleLoader__.load({
       const alive = useRef(true)
 
       const refresh = useCallback(async () => {
-        const listed = await sshBridge('list')
+        // The project comes from the Session: without one `list` would be the
+        // global manager list, so the panel must not ask.
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        const listed = await sshBridge('list', undefined, sessionId)
         if (!alive.current) return
         setConnections(listed?.ok === true && Array.isArray(listed.connections) ? listed.connections : [])
         const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
@@ -5967,12 +5970,14 @@ window.__ModuleLoader__.load({
      * the Host. Output is polled in small windows so the existing request bridge
      * works without a second streaming endpoint.
      */
-    function TerminalPane({ connectionId, initialTerminalId, onTerminalId, t, dark, active }) {
+    function TerminalPane({ connectionId, initialTerminalId, onTerminalId, onGone, sessionId, t, dark, active }) {
       const hostRef = useRef(null)
       const termRef = useRef(null)
       const fitRef = useRef(null)
       const onTerminalIdRef = useRef(onTerminalId)
       onTerminalIdRef.current = onTerminalId
+      const onGoneRef = useRef(onGone)
+      onGoneRef.current = onGone
 
       useEffect(() => {
         const host = hostRef.current
@@ -6020,10 +6025,16 @@ window.__ModuleLoader__.load({
 
         const poll = async () => {
           if (disposed || terminalId === undefined) return
-          const result = await sshBridge('terminal-read', { terminalId, cursor })
+          const result = await sshBridge('terminal-read', { terminalId, cursor }, sessionId)
           if (disposed) return
           if (!result?.ok) {
             terminal.write(`\r\n${t('terminalClosed')}\r\n`)
+            // A shell of another project or one closed with its session must
+            // leave no tab behind in this project.
+            if (result?.code === 'not-found' || result?.code === 'not-attached'
+              || result?.code === 'workspace-required') {
+              if (typeof onGoneRef.current === 'function') onGoneRef.current()
+            }
             return
           }
           let data
@@ -6049,7 +6060,14 @@ window.__ModuleLoader__.load({
             id: connectionId,
             cols: terminal.cols,
             rows: terminal.rows,
-          })
+          }, sessionId)
+          if (disposed) return
+          if (result?.code === 'not-attached' || result?.code === 'attached-elsewhere'
+            || result?.code === 'workspace-required' || result?.code === 'not-found'
+            || result?.code === 'forbidden') {
+            if (typeof onGoneRef.current === 'function') onGoneRef.current()
+            return
+          }
           let opened
           if (result?.ok) {
             try { opened = JSON.parse(result.text).terminalId } catch { opened = undefined }
@@ -6074,7 +6092,7 @@ window.__ModuleLoader__.load({
           // The tab can be closed while the shell is still opening: close the
           // PTY on the host instead of leaving an unseen session behind.
           if (disposed) {
-            void sshBridge('terminal-close', { terminalId: opened })
+            void sshBridge('terminal-close', { terminalId: opened }, sessionId)
             return
           }
           terminalId = opened
@@ -6084,18 +6102,22 @@ window.__ModuleLoader__.load({
 
         const inputDisposable = terminal.onData((data) => {
           if (terminalId === undefined) return
-          void sshBridge('terminal-input', { terminalId, data: base64OfText(data) })
+          void sshBridge('terminal-input', { terminalId, data: base64OfText(data) }, sessionId)
         })
         const resizeDisposable = terminal.onResize(({ cols, rows }) => {
           if (terminalId === undefined) return
-          void sshBridge('terminal-resize', { terminalId, cols, rows })
+          void sshBridge('terminal-resize', { terminalId, cols, rows }, sessionId)
         })
         // A refreshed page reattaches to the shell that is still alive on the
         // host; only a missing one (DSH restarted, shell exited) is reopened.
         const start = async () => {
           if (typeof initialTerminalId === 'string' && initialTerminalId !== '') {
-            const probe = await sshBridge('terminal-read', { terminalId: initialTerminalId, cursor: 0 })
+            const probe = await sshBridge('terminal-read', { terminalId: initialTerminalId, cursor: 0 }, sessionId)
             if (disposed) return
+            if (probe?.code === 'not-attached' || probe?.code === 'workspace-required') {
+              if (typeof onGoneRef.current === 'function') onGoneRef.current()
+              return
+            }
             if (probe?.ok) {
               let probeData
               try { probeData = JSON.parse(probe.text) } catch { probeData = undefined }
@@ -6119,12 +6141,12 @@ window.__ModuleLoader__.load({
           host.removeEventListener('paste', onPaste, true)
           inputDisposable.dispose()
           resizeDisposable.dispose()
-          if (terminalId !== undefined) void sshBridge('terminal-close', { terminalId })
+          if (terminalId !== undefined) void sshBridge('terminal-close', { terminalId }, sessionId)
           termRef.current = null
           fitRef.current = null
           terminal.dispose()
         }
-      }, [connectionId, t])
+      }, [connectionId, t, sessionId])
 
       useEffect(() => {
         if (termRef.current !== null) {
@@ -6209,10 +6231,19 @@ window.__ModuleLoader__.load({
         }, 300)
         return () => clearTimeout(timer)
       }, [remote, terminals, activeTerminal, sessionId])
+      // The Session cwd names the project for the panel's own checks and
+      // titles; SSH requests carry the Session id and the host resolves it.
+      // Read it synchronously when the snapshot is ready so the first poll does
+      // not run under an empty project and restart a moment later.
+      const [workspacePath, setWorkspacePath] = useState(() => {
+        const cwd = sessionsService?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+        return typeof cwd === 'string' ? cwd : ''
+      })
       const [agentLogOpen, setAgentLogOpen] = useState(false)
       const [agentLog, setAgentLog] = useState([])
       const [agentLogTitles, setAgentLogTitles] = useState({})
       const agentLogAutoOpened = useRef(false)
+      const previousAgentSession = useRef(sessionId)
       // The pane has three states: hidden (closed), a one-line strip
       // (collapsed) and expanded. Commands keep their own folded outputs.
       const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
@@ -6226,15 +6257,32 @@ window.__ModuleLoader__.load({
       const agentTabsId = useRef(null)
       if (agentTabsId.current === null) agentTabsId.current = `bpnd-agent-log-${Math.random().toString(36).slice(2)}`
 
-      // Commands the agent runs on attached SSH sessions refresh while the
-      // panel is visible; the first entry opens the pane on its own.
+      // Commands the agent runs on this project's attached SSH sessions refresh
+      // while the panel is visible; the first entry opens the pane on its own.
+      // The host scopes the log by the Session id; when the project changes the
+      // old tabs, outputs and auto-open state are dropped before refetching.
       useEffect(() => {
+        if (previousAgentSession.current !== sessionId) {
+          previousAgentSession.current = sessionId
+          // A reused panel must not keep the old Session's terminal tabs; their
+          // panes unmount with the old Session id and close their own shells.
+          setTerminals([])
+          setActiveTerminal('')
+          setTerminalsOpen(false)
+        }
+        setAgentLog([])
+        setAgentLogTitles({})
+        setAgentTab('')
+        setAgentFolded(new Set())
+        setAgentLogOpen(false)
+        agentLogAutoOpened.current = false
         let cancelled = false
         const load = async () => {
           if (document.visibilityState === 'hidden') return
+          if (typeof sessionId !== 'string' || sessionId === '') return
           const [result, listed] = await Promise.all([
-            sshBridge('exec-log', {}),
-            sshBridge('list', {}),
+            sshBridge('exec-log', {}, sessionId),
+            sshBridge('list', undefined, sessionId),
           ])
           if (cancelled) return
           if (listed?.ok && Array.isArray(listed.connections)) {
@@ -6268,7 +6316,7 @@ window.__ModuleLoader__.load({
           cancelled = true
           window.clearInterval(timer)
         }
-      }, [])
+      }, [sessionId, workspacePath])
       // One tab per SSH session that has commands; the label is the connection
       // title from the SSH list and the badge is its command count.
       const agentSessions = useMemo(() => {
@@ -6421,7 +6469,7 @@ window.__ModuleLoader__.load({
         setSudoError('')
         let sent = false
         try {
-          const result = await sshBridge('exec-sudo', { entryId, password: sudoPassword })
+          const result = await sshBridge('exec-sudo', { entryId, password: sudoPassword }, sessionId)
           if (result?.ok === true) {
             sent = true
             setSudoPassword('')
@@ -6431,7 +6479,9 @@ window.__ModuleLoader__.load({
             setSudoError('sudoWrongPassword')
             return
           }
-          if (result?.code === 'not-found' || result?.code === 'cancelled') {
+          if (result?.code === 'not-found' || result?.code === 'cancelled'
+            || result?.code === 'not-attached' || result?.code === 'attached-elsewhere'
+            || result?.code === 'workspace-required') {
             sudoDismissed.current.add(entryId)
             setSudoPrompt(null)
             setSudoShow(false)
@@ -6455,7 +6505,7 @@ window.__ModuleLoader__.load({
         setSudoError('')
         setSudoShow(false)
         setSudoBusy(false)
-        void sshBridge('exec-sudo-cancel', { entryId })
+        void sshBridge('exec-sudo-cancel', { entryId }, sessionId)
       }
       const restoredEditor = useRef(null)
       if (restoredEditor.current === null) {
@@ -6555,7 +6605,6 @@ window.__ModuleLoader__.load({
       const [referenceDialog, setReferenceDialog] = useState(null)
       const savers = useRef(new Map())
       const [watchFailed, setWatchFailed] = useState(false)
-      const [workspacePath, setWorkspacePath] = useState('')
       const [expandRequest, setExpandRequest] = useState(null)
       const [revealRequest, setRevealRequest] = useState(null)
       const [hiddenReveal, setHiddenReveal] = useState(null)
@@ -6602,9 +6651,13 @@ window.__ModuleLoader__.load({
       const openSshAttach = useCallback(async () => {
         setMenuOpen(false)
         setSshAttach({ loading: true, sessions: [], error: '', attached: false })
-        const result = await sshBridge('list')
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          setSshAttach({ loading: false, sessions: [], error: 'sshAttachFailed', attached: false })
+          return
+        }
+        const result = await sshBridge('list', undefined, sessionId)
         if (!result?.ok) {
-      setSshAttach({ loading: false, sessions: [], error: 'sshAttachFailed', attached: false })
+          setSshAttach({ loading: false, sessions: [], error: 'sshAttachFailed', attached: false })
           return
         }
         const active = Array.isArray(result.connections)
@@ -6617,7 +6670,7 @@ window.__ModuleLoader__.load({
           error: '',
           attached: sessions.length !== active.length,
         })
-      }, [t])
+      }, [sessionId, t])
 
       /** Persist the chosen session in the workspace binding. */
       const attachSshSession = useCallback(async (connection) => {
@@ -7597,7 +7650,7 @@ window.__ModuleLoader__.load({
         if (confirm.cut !== null && confirm.cut !== undefined
           && !copyStopRef.current && errors.length === 0 && skipped === 0) {
           for (const item of confirm.cut.items) {
-            const result = await sshBridge('fs', { id: confirm.cut.connectionId, sub: 'delete', path: item.path })
+            const result = await sshBridge('fs', { id: confirm.cut.connectionId, sub: 'delete', path: item.path }, sessionId)
             if (!result?.ok) {
               errors.push({ rel: item.path, code: result?.code ?? 'move-failed' })
             } else if (typeof forgetDocs === 'function') {
@@ -8324,6 +8377,8 @@ window.__ModuleLoader__.load({
                     h(TerminalPane, {
                       connectionId: term.connectionId,
                       initialTerminalId: term.terminalId,
+                      sessionId,
+                      onGone: () => closeTerminal(term.key),
                       onTerminalId: (terminalId) => {
                         setTerminals((prev) => prev.map((item) => item.key === term.key
                           ? { ...item, terminalId }
@@ -9187,15 +9242,23 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** One SSH host call: `list`, `connect`, `fs`, etc. */
-    async function sshBridge(action, payload) {
+    /**
+     * One SSH host call: `list`, `fs`, `terminal-*`, `exec-log`, etc. The
+     * session id names the project: the host resolves that Session's workspace
+     * and scopes the call to it, so the panel never asks for another project's
+     * SSH session. The chat resource provider is the only caller without a
+     * Session (`resource: true`, stat only).
+     */
+    async function sshBridge(action, payload, sessionId) {
       const token = await bridgeTokenValue()
       if (token === undefined) return { ok: false, code: 'bridge-unavailable' }
+      const body = { action, ...(payload === undefined ? {} : payload) }
+      if (typeof sessionId === 'string' && sessionId !== '') body.sessionId = sessionId
       try {
         const response = await fetch('/bpnd-ide/ssh', {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-bpnd-token': token },
-          body: JSON.stringify({ action, ...(payload === undefined ? {} : payload) }),
+          body: JSON.stringify(body),
         })
         if (response.status === 403) return { ok: false, code: 'forbidden' }
         const text = await response.text()
@@ -11216,7 +11279,7 @@ window.__ModuleLoader__.load({
                 path: ssh.path,
                 offset,
                 length: PAGE_CHUNK,
-              })
+              }, sessionId)
               if (!result?.ok) return { error: readErrorValue({ code: result?.code }), code: result?.code }
               let page
               try {
@@ -11256,7 +11319,7 @@ window.__ModuleLoader__.load({
           const text = normalizeNewlines(decoded.text)
           let mtime
           try {
-            const info = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path })
+            const info = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path }, sessionId)
             if (info?.ok) {
               const value = JSON.parse(info.text)
               if (typeof value?.mtime === 'number') mtime = value.mtime
@@ -11761,7 +11824,7 @@ window.__ModuleLoader__.load({
               content: savedText,
               expectedHash: hashRef.current,
               force: force === true,
-            })
+            }, sessionId)
             response = result?.ok === true
               ? { ok: true, text: result.text }
               : { ok: false, code: result?.code }
@@ -12008,7 +12071,7 @@ window.__ModuleLoader__.load({
         let cancelled = false
         const tick = async () => {
           if (document.visibilityState === 'hidden') return
-          const result = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path })
+          const result = await sshBridge('fs', { id: ssh.connectionId, sub: 'stat', path: ssh.path }, sessionId)
           if (cancelled || !result?.ok) return
           let value
           try {
@@ -12032,7 +12095,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange', onVisible)
           window.removeEventListener('focus', onVisible)
         }
-      }, [status, path])
+      }, [status, path, sessionId])
 
       // One watcher per open document: external edits show up without reopening
       // the tab, and a dirty buffer keeps its content with a reload banner.
@@ -13511,7 +13574,12 @@ window.__ModuleLoader__.load({
                 return
               }
               if (signal.aborted) return
-              const result = await sshBridge('fs', { id: target.connectionId, sub: 'stat', path: target.path })
+              const result = await sshBridge('fs', {
+                id: target.connectionId,
+                sub: 'stat',
+                path: target.path,
+                resource: true,
+              })
               if (signal.aborted) return
               if (!result?.ok) {
                 const code = result?.code === 'not-found' ? 'ssh-resource/not-found' : 'ssh-resource/unavailable'

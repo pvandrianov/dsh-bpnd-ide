@@ -504,6 +504,7 @@ async function executeTool(ctx, args, exec) {
         command,
         timeoutMs: args.timeoutMs,
         sudo: args.sudo === true,
+        workspace,
       })
       if (!result || result.ok !== true) {
         return fail(result?.code ?? 'failed', result?.message ?? 'Команда не выполнена')

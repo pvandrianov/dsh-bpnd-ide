@@ -149,9 +149,10 @@ async function sshBinding(ctx, invocation, request) {
     const visible = []
     for (const item of value.ssh) {
       const connection = await getConnection(item.connectionId)
-      if (connection && connection.attachedWorkspace !== ''
-        && !sameWorkspace(connection.attachedWorkspace, workspace.baseReal)) {
-        // The project file is stale: this session belongs to another workspace.
+      if (connection && (connection.attachedWorkspace === ''
+        || !sameWorkspace(connection.attachedWorkspace, workspace.baseReal))) {
+        // The project file is stale: the session is unbound or belongs to
+        // another workspace, so it must not get a tree in this project.
         continue
       }
       visible.push(item)
@@ -341,9 +342,6 @@ const writableGrants = new Map()
 
 /** Per-process token of the silent UI bridge; issued to the same origin only. */
 const bridgeToken = randomBytes(16).toString('hex')
-
-/** SSH connection service: profiles, keys, host keys and live sessions. */
-const sshHostHandler = createSshHost(bridgeToken)
 
 /**
  * Same-origin guard of the UI bridge: the page fetches from the server that
@@ -1079,6 +1077,21 @@ async function withCopyProvider(descriptor, workspace, callback) {
   return withRemote(descriptor.connectionId, (remote) => callback(createSftpProvider(remote)))
 }
 
+/**
+ * Copy endpoints may name an SSH profile only when that session is attached to
+ * the receiving Session's project; a stale clipboard, drag payload or restored
+ * dialog must not reach a foreign project's session. Returns the error code, or
+ * undefined when the endpoint is allowed.
+ */
+async function copyEndpointError(descriptor, workspace) {
+  if (descriptor.kind !== 'ssh') return undefined
+  const connection = await getConnection(descriptor.connectionId)
+  if (connection === undefined) return 'not-found'
+  if (connection.attachedWorkspace === '') return 'not-attached'
+  if (!sameWorkspace(connection.attachedWorkspace, workspace.baseReal)) return 'attached-elsewhere'
+  return undefined
+}
+
 /** Describe a copy source and its conflicts with the destination. */
 async function copyScanAction(ctx, invocation, request) {
   const workspace = await workspaceOf(ctx, invocation)
@@ -1087,6 +1100,10 @@ async function copyScanAction(ctx, invocation, request) {
   const target = copyDescriptor(request?.target)
   if (source === undefined) return { kind: 'error', text: 'invalid-source' }
   if (target === undefined) return { kind: 'error', text: 'invalid-target' }
+  const sourceError = await copyEndpointError(source, workspace)
+  if (sourceError !== undefined) return { kind: 'error', text: sourceError }
+  const targetError = await copyEndpointError(target, workspace)
+  if (targetError !== undefined) return { kind: 'error', text: targetError }
 
   const sourcePath = source.kind === 'local'
     ? localCopyPath(workspace, source.path, false)?.path
@@ -1119,6 +1136,10 @@ async function copyItemAction(ctx, invocation, request) {
   const target = copyDescriptor(request?.target)
   if (source === undefined) return { kind: 'error', text: 'invalid-source' }
   if (target === undefined) return { kind: 'error', text: 'invalid-target' }
+  const sourceError = await copyEndpointError(source, workspace)
+  if (sourceError !== undefined) return { kind: 'error', text: sourceError }
+  const targetError = await copyEndpointError(target, workspace)
+  if (targetError !== undefined) return { kind: 'error', text: targetError }
 
   const rel = typeof request?.rel === 'string' ? request.rel : ''
   if (rel.includes('\\') || rel.includes('\u0000')
@@ -1586,6 +1607,13 @@ export function apply(ctx, config) {
   })
 
   ctx.inject(['webServer'], (child) => {
+    // Projects of panel SSH calls come from the calling session's cwd, exactly
+    // like file actions, so a workspace path sent by the browser is never
+    // trusted to pick another project.
+    const sshHostHandler = createSshHost(bridgeToken, async (sessionId) => {
+      const found = await workspaceOf(commandCtx ?? ctx, { agent: { id: sessionId } })
+      return found?.baseReal ?? ''
+    })
     child.effect(() => child.webServer.register({
       kind: 'exact',
       path: '/bpnd-ide',

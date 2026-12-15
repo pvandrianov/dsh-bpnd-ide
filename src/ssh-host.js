@@ -226,6 +226,56 @@ export function sameWorkspace(left, right) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
+/**
+ * Normalized key for per-project SSH state (command logs, terminals). Mirrors
+ * `sameWorkspace`, so `A\b` and `a/b` land in one bucket on Windows.
+ */
+function workspaceKey(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.replace(/\\/gu, '/').replace(/\/+$/u, '')
+  if (text === '') return ''
+  return process.platform === 'win32' ? text.toLowerCase() : text
+}
+
+/**
+ * Canonical project path from a panel request; '' when the request carries no
+ * project. The panel sends its Session cwd, which may be a symlink, while
+ * bindings and log entries hold canonical paths; canonicalize the same way so
+ * both sides compare equal.
+ */
+async function canonicalWorkspace(value) {
+  if (typeof value !== 'string' || value.trim() === '') return ''
+  const base = resolve(value)
+  try {
+    return await realpath(base)
+  } catch {
+    return base
+  }
+}
+
+/**
+ * Project gate for every connection-scoped action of the panel: the connection
+ * must be attached to the requesting project right now. Returns the canonical
+ * attached workspace on success, or a fail-closed error result.
+ */
+async function checkAttached(id, rawWorkspace) {
+  const workspace = await canonicalWorkspace(rawWorkspace)
+  if (workspace === '') {
+    return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+  }
+  const connection = await getConnection(id)
+  if (connection === undefined) {
+    return { ok: false, code: 'not-found', message: 'SSH-подключение не найдено' }
+  }
+  if (connection.attachedWorkspace === '') {
+    return { ok: false, code: 'not-attached', message: 'SSH-сессия не привязана к этому проекту' }
+  }
+  if (!sameWorkspace(connection.attachedWorkspace, workspace)) {
+    return { ok: false, code: 'attached-elsewhere', message: 'SSH-сессия привязана к другому проекту' }
+  }
+  return { ok: true, workspace: connection.attachedWorkspace }
+}
+
 /** Read one connection profile without exposing secrets. */
 export async function getConnection(id) {
   if (!validId(id)) return undefined
@@ -263,6 +313,10 @@ export async function unbindConnectionFromWorkspace(id, workspace) {
     connection.attachedAt = ''
     connection.updatedAt = new Date().toISOString()
     await saveConnections(doc)
+    // A detached session leaves the project: its shells and any waiting sudo
+    // prompt belong to the project it was attached to, not to the host at large.
+    closeTerminalsOf(id)
+    cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта')
   }
   return { ok: true }
 }
@@ -1501,11 +1555,26 @@ async function acceptConsent() {
   return { ok: true, version: CONSENT_VERSION }
 }
 
-async function list() {
+/**
+ * Connection profiles for a request. Without a `workspace` field the global
+ * SSH sessions block gets every profile (it manages connections, not project
+ * tabs). With `workspace` the IDE panel gets only what it may show: sessions
+ * attached to this project plus unbound sessions for the attach dialog; a
+ * session attached to another project never leaves the host.
+ */
+async function list(body) {
   await ensureRoot()
   const doc = await loadConnections()
+  const scoped = body !== null && typeof body === 'object'
+    && Object.prototype.hasOwnProperty.call(body, 'workspace')
+  const workspace = scoped ? await canonicalWorkspace(body.workspace) : ''
   const connections = []
-  for (const connection of doc.connections) connections.push(await publicConnection(connection))
+  for (const connection of doc.connections) {
+    const attached = connection.attachedWorkspace || ''
+    if (scoped && attached !== ''
+      && (workspace === '' || !sameWorkspace(attached, workspace))) continue
+    connections.push(await publicConnection(connection))
+  }
   return { ok: true, connections, consent: await readConsent() }
 }
 
@@ -1720,7 +1789,7 @@ function appendTerminal(terminal, chunk) {
   }
 }
 
-async function openTerminal(id, cols, rows) {
+async function openTerminal(id, cols, rows, workspace) {
   const record = records.get(id)
   if (!record || !record.client) throw Object.assign(new Error('not connected'), { code: 'not-connected' })
   const count = [...terminals.values()].filter((item) => item.connectionId === id && !item.closed).length
@@ -1736,6 +1805,7 @@ async function openTerminal(id, cols, rows) {
       const terminal = {
         id: randomUUID(),
         connectionId: id,
+        workspace,
         stream,
         chunks: [],
         seq: 0,
@@ -1758,9 +1828,17 @@ async function openTerminal(id, cols, rows) {
   })
 }
 
-function readTerminal(terminalId, cursor) {
+/** A shell channel belongs to the project it was opened for. */
+function terminalBelongsTo(terminal, workspace) {
+  return typeof workspace === 'string' && workspace !== ''
+    && typeof terminal.workspace === 'string' && terminal.workspace !== ''
+    && sameWorkspace(terminal.workspace, workspace)
+}
+
+function readTerminal(terminalId, cursor, workspace) {
   const terminal = terminals.get(terminalId)
   if (terminal === undefined) return { ok: false, code: 'not-found' }
+  if (!terminalBelongsTo(terminal, workspace)) return { ok: false, code: 'not-attached' }
   const after = Number.isFinite(Number(cursor)) ? Math.max(0, Number(cursor)) : 0
   const reset = after < terminal.base
   const chunks = reset ? terminal.chunks : terminal.chunks.filter((item) => item.seq > after)
@@ -1770,27 +1848,32 @@ function readTerminal(terminalId, cursor) {
   }
 }
 
-function writeTerminal(terminalId, data) {
+function writeTerminal(terminalId, data, workspace) {
   const terminal = terminals.get(terminalId)
   if (terminal === undefined) return { ok: false, code: 'not-found' }
+  if (!terminalBelongsTo(terminal, workspace)) return { ok: false, code: 'not-attached' }
   if (terminal.closed) return { ok: false, code: 'closed' }
   const bytes = Buffer.from(typeof data === 'string' ? data : '', 'base64')
   if (bytes.length > 0) terminal.stream.write(bytes)
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
 
-function resizeTerminal(terminalId, cols, rows) {
+function resizeTerminal(terminalId, cols, rows, workspace) {
   const terminal = terminals.get(terminalId)
   if (terminal === undefined) return { ok: false, code: 'not-found' }
+  if (!terminalBelongsTo(terminal, workspace)) return { ok: false, code: 'not-attached' }
   const width = Math.min(500, Math.max(20, Number(cols) || 80))
   const height = Math.min(200, Math.max(5, Number(rows) || 24))
   try { terminal.stream.setWindow(height, width, 0, 0) } catch { /* channel may be closed */ }
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
 
-function closeTerminal(terminalId) {
+function closeTerminal(terminalId, workspace) {
   const terminal = terminals.get(terminalId)
   if (terminal === undefined) return { ok: true, text: JSON.stringify({ ok: true }) }
+  if (!terminalBelongsTo(terminal, workspace)) {
+    return { ok: false, code: 'not-attached', message: 'Терминал относится к другому проекту' }
+  }
   terminals.delete(terminalId)
   // Closing the tab must end the remote shell, not just the data stream:
   // `end()` only sends EOF, and a PTY-backed shell keeps running after it, so
@@ -1805,21 +1888,42 @@ const EXEC_OUTPUT_LIMIT = 256 * 1024
 const EXEC_TIMEOUT_DEFAULT = 60000
 const EXEC_TIMEOUT_MAX = 115000
 const SUDO_WAIT_MS = 180000
-const execLog = []
+/** Per-project command logs: normalized workspace key → entries (newest last). */
+const execLogs = new Map()
 /** Commands waiting for the user to type the sudo password in the panel. */
 const pendingSudo = new Map()
 let execSeq = 0
 
 function recordExec(entry) {
-  execLog.push(entry)
-  while (execLog.length > EXEC_LOG_LIMIT) execLog.shift()
+  const key = workspaceKey(entry.workspace)
+  if (key === '') return
+  const log = execLogs.get(key) ?? []
+  log.push(entry)
+  while (log.length > EXEC_LOG_LIMIT) log.shift()
+  execLogs.set(key, log)
 }
 
-/** Recent agent commands for the panel log; `sinceId` returns newer entries. */
-export function execLogSnapshot(sinceId) {
-  if (typeof sinceId !== 'string' || sinceId === '') return execLog.slice()
-  const index = execLog.findIndex((entry) => entry.id === sinceId)
-  return index < 0 ? execLog.slice() : execLog.slice(index + 1)
+/**
+ * Recent agent commands of one project; `sinceId` returns newer entries. The
+ * workspace is the one recorded when the command ran: a command never moves to
+ * another project, even if its SSH session is later re-attached elsewhere.
+ */
+export function execLogSnapshot(sinceId, workspace) {
+  const log = execLogs.get(workspaceKey(workspace))
+  if (log === undefined) return []
+  if (typeof sinceId !== 'string' || sinceId === '') return log.slice()
+  const index = log.findIndex((entry) => entry.id === sinceId)
+  return index < 0 ? log.slice() : log.slice(index + 1)
+}
+
+/** Connection ids currently attached to one canonical workspace. */
+async function attachedConnectionIds(workspace) {
+  if (workspace === '') return new Set()
+  const doc = await loadConnections()
+  return new Set(doc.connections
+    .filter((connection) => connection.attachedWorkspace !== ''
+      && sameWorkspace(connection.attachedWorkspace, workspace))
+    .map((connection) => connection.id))
 }
 
 function shellQuote(value) {
@@ -1958,6 +2062,8 @@ function armSudoTimeout(entryId, pending) {
  */
 export async function execAction(id, payload) {
   if (!validId(id)) return { ok: false, code: 'invalid', message: 'Некорректный id' }
+  const access = await checkAttached(id, payload?.workspace)
+  if (!access.ok) return access
   const record = records.get(id)
   if (!record || !record.client) {
     return { ok: false, code: 'not-connected', message: 'Нет активного SSH-соединения' }
@@ -1969,6 +2075,7 @@ export async function execAction(id, payload) {
   const entry = {
     id: `exec-${++execSeq}`,
     connectionId: id,
+    workspace: access.workspace,
     command,
     sudo,
     startedAt: new Date().toISOString(),
@@ -2000,10 +2107,15 @@ export async function execAction(id, payload) {
  * The panel submits the sudo password for one waiting command. The password is
  * used once here, sent to sudo over stdin, and never kept in the log or state.
  */
-export async function submitSudoPassword(entryId, password) {
+export async function submitSudoPassword(entryId, password, workspace) {
   const pending = typeof entryId === 'string' ? pendingSudo.get(entryId) : undefined
   if (pending === undefined) {
     return { ok: false, code: 'not-found', message: 'Запрос пароля уже не актуален' }
+  }
+  const access = await checkAttached(pending.entry.connectionId, workspace)
+  if (!access.ok) return access
+  if (!sameWorkspace(pending.entry.workspace, access.workspace)) {
+    return { ok: false, code: 'not-attached', message: 'Команда относится к другому проекту' }
   }
   const text = typeof password === 'string' ? password : ''
   if (text === '') return { ok: false, code: 'empty-password', message: 'Пароль не введён' }
@@ -2032,9 +2144,14 @@ export async function submitSudoPassword(entryId, password) {
 }
 
 /** The user dismissed the password prompt of one waiting command. */
-export function cancelSudoPassword(entryId) {
+export async function cancelSudoPassword(entryId, workspace) {
   const pending = typeof entryId === 'string' ? pendingSudo.get(entryId) : undefined
   if (pending === undefined) return { ok: true, text: JSON.stringify({ ok: true }) }
+  const access = await checkAttached(pending.entry.connectionId, workspace)
+  if (!access.ok) return access
+  if (!sameWorkspace(pending.entry.workspace, access.workspace)) {
+    return { ok: false, code: 'not-attached', message: 'Команда относится к другому проекту' }
+  }
   clearTimeout(pending.timer)
   pendingSudo.delete(entryId)
   failEntry(pending.entry, 'cancelled', 'Ввод пароля отменён')
@@ -2054,7 +2171,7 @@ function cancelPendingSudo(connectionId, code, message) {
 
 async function handle(action, body) {
   switch (action) {
-    case 'list': return await list()
+    case 'list': return await list(body)
     case 'consent': return await acceptConsent()
     case 'create': return await create(body)
     case 'update': return await update(body)
@@ -2091,44 +2208,80 @@ async function handle(action, body) {
     }
     case 'fs': {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      if (body.resource === true) {
+        // The chat resource model resolves `dsh-resource://ssh/<connectionId>/…`
+        // addresses without a session context, so its read-only stat cannot name
+        // a project. It stays available for a session attached to any project;
+        // opening the file itself always goes through the project-scoped panel.
+        if (body.sub !== 'stat') return { ok: false, code: 'forbidden', message: 'Недопустимая операция' }
+        const connection = await getConnection(body.id)
+        if (connection === undefined) {
+          return { ok: false, code: 'not-found', message: 'SSH-подключение не найдено' }
+        }
+        if (connection.attachedWorkspace === '') {
+          return { ok: false, code: 'not-attached', message: 'SSH-сессия не привязана к проекту' }
+        }
+        return await fsAction(body.id, body)
+      }
+      const access = await checkAttached(body.id, body.workspace)
+      if (!access.ok) return access
       return await fsAction(body.id, body)
     }
     case 'terminal-open': {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
+      const access = await checkAttached(body.id, body.workspace)
+      if (!access.ok) return access
       try {
-        const terminal = await openTerminal(body.id, body.cols, body.rows)
+        const terminal = await openTerminal(body.id, body.cols, body.rows, access.workspace)
         return { ok: true, text: JSON.stringify({ terminalId: terminal.id }) }
       } catch (error) {
         return { ok: false, error: error?.code ?? 'shell-failed', message: error?.message }
       }
     }
     case 'terminal-read': {
-      const result = readTerminal(body.terminalId, body.cursor)
-      return result.ok ? result : { ok: false, error: result.code }
+      const workspace = await canonicalWorkspace(body.workspace)
+      if (workspace === '') return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+      const result = readTerminal(body.terminalId, body.cursor, workspace)
+      return result.ok ? result : { ok: false, code: result.code, error: result.code }
     }
     case 'terminal-input': {
-      const result = writeTerminal(body.terminalId, body.data)
-      return result.ok ? result : { ok: false, error: result.code }
+      const workspace = await canonicalWorkspace(body.workspace)
+      if (workspace === '') return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+      const result = writeTerminal(body.terminalId, body.data, workspace)
+      return result.ok ? result : { ok: false, code: result.code, error: result.code }
     }
     case 'terminal-resize': {
-      const result = resizeTerminal(body.terminalId, body.cols, body.rows)
-      return result.ok ? result : { ok: false, error: result.code }
+      const workspace = await canonicalWorkspace(body.workspace)
+      if (workspace === '') return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+      const result = resizeTerminal(body.terminalId, body.cols, body.rows, workspace)
+      return result.ok ? result : { ok: false, code: result.code, error: result.code }
     }
     case 'terminal-close': {
-      return closeTerminal(body.terminalId)
+      const workspace = await canonicalWorkspace(body.workspace)
+      if (workspace === '') return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+      return closeTerminal(body.terminalId, workspace)
     }
     case 'exec': {
       if (!validId(body.id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
       return await execAction(body.id, body)
     }
     case 'exec-log': {
-      return { ok: true, text: JSON.stringify({ entries: execLogSnapshot(body.sinceId) }) }
+      const workspace = await canonicalWorkspace(body.workspace)
+      if (workspace === '') return { ok: true, text: JSON.stringify({ entries: [] }) }
+      // A command belongs to the project it ran in and stays visible only while
+      // its session is still attached there; detaching hides it, re-attaching to
+      // the same project brings the history back, another project never sees it.
+      const attached = await attachedConnectionIds(workspace)
+      const entries = attached.size === 0
+        ? []
+        : execLogSnapshot(body.sinceId, workspace).filter((entry) => attached.has(entry.connectionId))
+      return { ok: true, text: JSON.stringify({ entries }) }
     }
     case 'exec-sudo': {
-      return await submitSudoPassword(body.entryId, body.password)
+      return await submitSudoPassword(body.entryId, body.password, body.workspace)
     }
     case 'exec-sudo-cancel': {
-      return cancelSudoPassword(body.entryId)
+      return await cancelSudoPassword(body.entryId, body.workspace)
     }
     default:
       return { ok: false, error: 'unknown-action', message: 'Неизвестная операция' }
@@ -2138,8 +2291,12 @@ async function handle(action, body) {
 /**
  * Create the HTTP handler for `POST /bpnd-ide/ssh`.
  * @param token - the per-process UI bridge token; the client sends it back.
+ * @param workspaceOfSession - optional resolver from the calling DSH session id
+ * to its canonical workspace; when given, the project of a panel request is
+ * derived from the session and a workspace sent by the client is ignored. The
+ * global SSH-sessions block sends no session id and keeps its unscoped `list`.
  */
-export function createSshHost(token) {
+export function createSshHost(token, workspaceOfSession) {
   return async (req, res) => {
     try {
       if (!sameOrigin(req)) {
@@ -2152,6 +2309,20 @@ export function createSshHost(token) {
       }
       const body = await readBody(req)
       const action = typeof body.action === 'string' ? body.action : ''
+      if (typeof workspaceOfSession === 'function') {
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        if (sessionId !== '') {
+          let workspace = ''
+          try { workspace = await workspaceOfSession(sessionId) } catch { workspace = '' }
+          // An unresolved session gets an empty project: project-scoped calls
+          // fail closed and `list` shows only unbound sessions.
+          body.workspace = typeof workspace === 'string' ? workspace : ''
+        } else {
+          // No session: the global manager path. Project actions then see no
+          // project and fail closed; `list` stays unscoped for the manager.
+          delete body.workspace
+        }
+      }
       send(res, 200, await handle(action, body))
     } catch (error) {
       if (error && error.message === 'body-too-large') {

@@ -72,6 +72,18 @@ try {
   assert.equal(setB2.kind, 'ok')
   const gotB = await __internals.sshBinding(ctxB, invB, { op: 'get' })
   assert.equal(JSON.parse(gotB.text).ssh[0].connectionId, connectionId)
+  // While the session is attached to workspace B, a copy from workspace A
+  // cannot reach it either: the descriptor belongs to a foreign project.
+  const foreignCopy = await __internals.handleCommand(ctxA, {
+    agent: { id: 'probe' },
+    rawInput: JSON.stringify({
+      action: 'copy-scan',
+      source: { kind: 'ssh', connectionId, path: '/home/tester/file.txt' },
+      target: { kind: 'local', path: '' },
+    }),
+  })
+  assert.equal(foreignCopy.kind, 'error')
+  assert.equal(foreignCopy.text, 'attached-elsewhere')
   await __internals.sshBinding(ctxB, invB, { op: 'clear', connectionId })
 
   // A v1 file is read as a one-session v2 list.
@@ -84,7 +96,9 @@ try {
   assert.equal(migrated.ssh.length, 1)
   assert.equal(migrated.ssh[0].root, '/home/tester')
 
-  // A copy descriptor must accept an SSH source and fail as a result, not throw.
+  // A copy descriptor may name an SSH session only when it is attached to this
+  // project: the session was just released from workspace B and is unbound, so
+  // the call is refused instead of reaching the remote session.
   const scan = await __internals.handleCommand(ctxA, {
     agent: { id: 'probe' },
     rawInput: JSON.stringify({
@@ -94,7 +108,7 @@ try {
     }),
   })
   assert.equal(scan.kind, 'error')
-  assert.equal(scan.text, 'not-connected')
+  assert.equal(scan.text, 'not-attached')
 
   console.log('ok   project SSH binding v2 is exclusive per workspace and supports many sessions')
 } finally {
