@@ -3746,6 +3746,20 @@ window.__ModuleLoader__.load({
       const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
       const connectionState = connection === null ? '' : connection.state
+      const sshStatusText = t(
+        connectionState === 'connected' ? 'sshConnected'
+          : connectionState === 'connecting' ? 'sshConnecting'
+            : connectionState === 'reconnecting' ? 'sshReconnecting'
+              : connectionState === 'auth-required' ? 'sshAuthRequired'
+                : connectionState === 'hostkey' ? 'sshHostKeyNeeded'
+                  : connectionState === 'error' ? 'sshError'
+                    : 'sshIdle',
+      )
+      const sshStatusTone = connectionState === 'connected' ? 'on'
+        : connectionState === 'connecting' || connectionState === 'reconnecting' ? 'busy'
+          : connectionState === 'auth-required' || connectionState === 'hostkey' ? 'warn'
+            : connectionState === 'error' ? 'err'
+              : 'off'
       const canConnect = connection !== null && !connected
         && connectionState !== 'connecting' && connectionState !== 'reconnecting'
       const endpointKey = connection === null ? '' : `${connection.user}@${connection.host}:${connection.port}`
@@ -4418,7 +4432,7 @@ window.__ModuleLoader__.load({
         : []
 
       return h('div', {
-        className: 'bpnd-attached bpnd-attached-ssh',
+        className: 'bpnd-attached bpnd-attached-ssh' + (isOpen && connected ? ' is-open' : ''),
         onContextMenu: (event) => event.stopPropagation(),
         onMouseDown: (event) => event.stopPropagation(),
         onDragOver: (event) => {
@@ -4453,6 +4467,12 @@ window.__ModuleLoader__.load({
             setMenu({ x: event.clientX, y: event.clientY, header: true })
           },
         },
+          h('span', {
+            className: `bpnd-att-ssh-state is-${sshStatusTone}`,
+            role: 'img',
+            title: sshStatusText,
+            'aria-label': sshStatusText,
+          }),
           h('span', {
             className: 'bpnd-root',
             title: rootTarget === '' ? undefined : rootTarget,
@@ -4574,9 +4594,10 @@ window.__ModuleLoader__.load({
         note === '' ? null : h('div', { className: 'bpnd-att-note' }, note),
         isOpen ? renderEntries(id, rootTarget, 1) : null,
         error === '' ? null : h('div', { className: 'bpnd-att-error' }, uiText(t, error)),
-        isOpen && connected ? h('div', {
-          // One empty row closes the session tree; the block itself is the
-          // drop target, so this is the comfortable place to land a drag.
+        connected ? h('div', {
+          // One empty row closes every session tree, collapsed or open, just
+          // like the local tree; the block itself is the drop target, so this
+          // is the comfortable place to land a drag.
           className: 'bpnd-tail bpnd-att-tail' + (dropTarget === rootTarget ? ' is-drop-copy' : ''),
         }) : null,
         menu === null ? null : h('div', {
@@ -12598,6 +12619,10 @@ window.__ModuleLoader__.load({
       .bpnd-empty-title { font-size: 1em; font-weight: 600; }
       .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
+      /* Keep the status dot and the session title as one left-aligned group so
+         the gap does not depend on the title length; buttons stay on the right. */
+      .bpnd-att-ssh-head { justify-content: flex-start; }
+      .bpnd-att-ssh-head .bpnd-tool-btns { margin-left: auto; }
       .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
       .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
@@ -12610,7 +12635,11 @@ window.__ModuleLoader__.load({
       .bpnd-tail.is-drop-copy { border-color: rgba(124,207,138,.45); background: rgba(124,207,138,.08); }
       .bpnd-att-tail { margin: .1em .35em .35em; }
       .bpnd-attached { display: block; padding-bottom: .4em; }
-      .bpnd-attached-ssh { flex: 1 0 auto; }
+      /* Collapsed SSH trees stay compact so blocks follow each other; an open
+         tree may still take the remaining height. Every connected tree ends
+         with one empty row, like the local tree's tail. */
+      .bpnd-attached-ssh { flex: 0 0 auto; }
+      .bpnd-attached-ssh.is-open { flex: 1 0 auto; }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
       .bpnd-att-form { padding: .1em .9em .45em; }
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
@@ -12629,6 +12658,10 @@ window.__ModuleLoader__.load({
       .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
       .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; opacity: .5; }
+      .bpnd-att-ssh-state { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: currentColor; opacity: .3; }
+      .bpnd-att-ssh-state.is-on { background: var(--bpnd-ok, #3fb950); opacity: 1; }
+      .bpnd-att-ssh-state.is-busy, .bpnd-att-ssh-state.is-warn { background: var(--bpnd-warn, #d29922); opacity: 1; }
+      .bpnd-att-ssh-state.is-err { background: var(--bpnd-error, #e5534b); opacity: 1; }
       .bpnd-att-root-toggle {
         appearance: none; flex: 0 0 auto; margin-right: .35em;
         min-width: 20px; height: 18px; padding: 0 5px;

@@ -8,14 +8,24 @@
  * The client talks to this module through `POST /bpnd-ide/ssh` with the same
  * per-process token the IDE bridge uses; see `index.js`.
  */
-import ssh2 from 'ssh2'
+import { createRequire } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const { Client, utils } = ssh2
+// Load ssh2 through the CommonJS loader rooted at this package: some DSH host
+// setups (observed on Mint with DSH 0.3.0-rc.2) expose the CJS module to an
+// ESM default import in a shape without Client, which surfaced as
+// "Client is not a constructor" at connect time.
+const requireFromHere = createRequire(import.meta.url)
+const ssh2 = requireFromHere('ssh2')
+const Client = ssh2 && typeof ssh2.Client === 'function' ? ssh2.Client : ssh2?.default?.Client
+const utils = ssh2 && ssh2.utils !== undefined ? ssh2.utils : ssh2?.default?.utils
+if (typeof Client !== 'function') {
+  throw new Error('[bpnd-ide] ssh2 did not provide a Client constructor; check the plugin dependencies')
+}
 
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const ROOT = join(DSH_HOME, 'bpnd-ide', 'ssh')
