@@ -503,6 +503,7 @@ window.__ModuleLoader__.load({
         agentLogRunning: 'running…',
         agentLogHide: 'Hide',
         agentLogTruncated: '…output truncated',
+        railLabel: 'Panel windows',
         sudoTitle: 'Sudo password',
         sudoHint: 'Used once for this command. Not saved and never shown in the chat.',
         sudoSubmit: 'Run',
@@ -631,6 +632,8 @@ window.__ModuleLoader__.load({
         sshRootSwitchTo: 'Switch to',
         sshOpenTerminal: 'Open terminal',
         terminalTitle: 'Terminal',
+        terminalWindowTitle: 'Terminals',
+        terminalEmpty: 'No terminals yet. Open one from an SSH connection.',
         terminalNew: 'New terminal',
         terminalClose: 'Close terminal',
         terminalOpenFailed: 'Could not open the terminal',
@@ -845,6 +848,7 @@ window.__ModuleLoader__.load({
         agentLogRunning: 'выполняется…',
         agentLogHide: 'Скрыть',
         agentLogTruncated: '…вывод обрезан',
+        railLabel: 'Окна панели',
         sudoTitle: 'Пароль sudo',
         sudoHint: 'Используется один раз для этой команды. Не сохраняется и не попадает в чат.',
         sudoSubmit: 'Выполнить',
@@ -973,6 +977,8 @@ window.__ModuleLoader__.load({
         sshRootSwitchTo: 'Переключить на',
         sshOpenTerminal: 'Открыть терминал',
         terminalTitle: 'Терминал',
+        terminalWindowTitle: 'Терминалы',
+        terminalEmpty: 'Терминалов пока нет. Откройте терминал в SSH-подключении.',
         terminalNew: 'Новый терминал',
         terminalClose: 'Закрыть терминал',
         terminalOpenFailed: 'Не удалось открыть терминал',
@@ -1040,12 +1046,6 @@ window.__ModuleLoader__.load({
       [ICON_THEME_CONTRAST]: 'iconThemeContrast',
       [ICON_THEME_COLOR]: 'iconThemeColor',
     }
-    /**
-     * Base ink of the panel: a neutral VS Code-like gray per scheme, shared by
-     * every icon theme. Tree text, document text and UI icons all use it.
-     */
-    const PANEL_INK_LIGHT = '#62666b'
-    const PANEL_INK_DARK = '#cccccc'
     const SETTINGS_DEFAULTS = Object.freeze({
       zoom: 1,
       treeZoom: 1,
@@ -2726,6 +2726,23 @@ window.__ModuleLoader__.load({
         }),
         h('path', {
           d: 'M4.9 12.9 8 9.8l3.1 3.1', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Rail icon: a framed terminal prompt, "terminals". */
+    function TerminalWindowIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M2.4 3.2h11.2a.8.8 0 0 1 .8.8v8a.8.8 0 0 1-.8.8H2.4a.8.8 0 0 1-.8-.8V4a.8.8 0 0 1 .8-.8Z',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M4.8 6.2 7 8.4l-2.2 2.2M8.6 10.6h2.8', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
@@ -5916,6 +5933,9 @@ window.__ModuleLoader__.load({
         let retryTimer
         let waitingShown = false
         const fitNow = () => {
+          // A hidden window or an inactive tab has no layout box; fitting there
+          // would shrink the live PTY to minimum columns/rows.
+          if (host.clientWidth === 0 || host.clientHeight === 0) return
           try { fit.fit() } catch { /* hidden pane */ }
         }
         const frame = requestAnimationFrame(fitNow)
@@ -6043,6 +6063,8 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!active) return
         const frame = requestAnimationFrame(() => {
+          const host = hostRef.current
+          if (host === null || host.clientWidth === 0 || host.clientHeight === 0) return
           try { fitRef.current?.fit() } catch { /* hidden pane */ }
         })
         return () => cancelAnimationFrame(frame)
@@ -6078,6 +6100,10 @@ window.__ModuleLoader__.load({
       }
       const [terminals, setTerminals] = useState(() => restoredTerminals.current.items)
       const [activeTerminal, setActiveTerminal] = useState(() => restoredTerminals.current.active)
+      // Hiding the terminal window must keep the panes mounted: unmounting a
+      // TerminalPane closes its PTY on the host. The window starts open when
+      // terminals are restored, as it did before the toggle existed.
+      const [terminalsOpen, setTerminalsOpen] = useState(() => restoredTerminals.current.items.length > 0)
       const [terminalHeight, setTerminalHeight] = useState(230)
       const [terminalResizing, setTerminalResizing] = useState(false)
       const terminalSeq = useRef(restoredTerminals.current.items.reduce((max, item) => {
@@ -7348,6 +7374,7 @@ window.__ModuleLoader__.load({
           title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
         }])
         setActiveTerminal(key)
+        setTerminalsOpen(true)
       }
 
       const closeTerminal = (key) => {
@@ -7787,11 +7814,11 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'bpnd-panel' + resizeClass + (terminalResizing ? ' is-terminal-resizing' : ''),
         'data-bpnd-ide': 'panel',
-        // One neutral ink for every theme. The base is the app zoom; the tree
-        // list overrides it with its own zoom, and the two CSS variables scale
+        // Ink and controls follow the Harness theme tokens through the
+        // --bpnd-* scale in CSS. The base is the app zoom; the tree list
+        // overrides it with its own zoom, and the two CSS variables scale
         // the document content and the popup menus on top of this base.
         style: {
-          color: dark ? PANEL_INK_DARK : PANEL_INK_LIGHT,
           fontSize: `${BASE_PX * zoom * BASE_SCALE}px`,
           '--bpnd-content-zoom': `${contentZoom}em`,
           '--bpnd-menu-zoom': `${menuZoom}em`,
@@ -7816,14 +7843,6 @@ window.__ModuleLoader__.load({
             className: 'bpnd-title',
             title: workspacePath === '' ? t('title') : workspacePath,
           }, workspacePath === '' ? t('title') : workspacePath),
-          h('button', {
-            type: 'button',
-            className: 'bpnd-menu-btn' + (agentLogOpen ? ' is-open' : ''),
-            title: t('agentLogTitle'),
-            'aria-label': t('agentLogTitle'),
-            'aria-pressed': agentLogOpen,
-            onClick: () => setAgentLogOpen((value) => !value),
-          }, '>_'),
           // Plugin settings live here: the app zoom moved into this menu.
           h('div', { className: 'bpnd-menu-wrap', ref: menuRef, style: { marginLeft: 'auto' } },
             h('button', {
@@ -7869,6 +7888,31 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('div', { className: 'bpnd-workbench' },
+          // Narrow rail along the left edge: the window toggles sit at its
+          // bottom so the tree and the editor keep the full working height.
+          h('aside', {
+            className: 'bpnd-rail',
+            'aria-label': t('railLabel'),
+          },
+            h('div', { className: 'bpnd-rail-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-menu-btn bpnd-rail-btn' + (terminalsOpen ? ' is-open' : ''),
+                title: t('terminalWindowTitle'),
+                'aria-label': t('terminalWindowTitle'),
+                'aria-pressed': terminalsOpen,
+                onClick: () => setTerminalsOpen((value) => !value),
+              }, h(TerminalWindowIcon)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-menu-btn bpnd-rail-btn' + (agentLogOpen ? ' is-open' : ''),
+                title: t('agentLogTitle'),
+                'aria-label': t('agentLogTitle'),
+                'aria-pressed': agentLogOpen,
+                onClick: () => setAgentLogOpen((value) => !value),
+              }, '>_'),
+            ),
+          ),
           h('aside', {
             className: 'bpnd-tree-pane',
             style: { width: `${treeWidth}px` },
@@ -7939,17 +7983,18 @@ window.__ModuleLoader__.load({
           }),
           h('section', { className: 'bpnd-editor-column' },
             h('section', { className: 'bpnd-editor-pane' }, editor),
-            terminals.length === 0 ? null : h('div', {
+            terminalsOpen && terminals.length > 0 ? h('div', {
               className: 'bpnd-terminal-splitter',
               role: 'separator',
               'aria-orientation': 'horizontal',
               onMouseDown: startTerminalResize,
-            }),
-            terminals.length === 0 ? null : h('section', {
-              className: 'bpnd-terminal-pane',
+            }) : null,
+            terminalsOpen || terminals.length > 0 ? h('section', {
+              // Kept mounted while hidden: unmounting closes the host PTY.
+              className: 'bpnd-terminal-pane' + (terminalsOpen ? '' : ' is-hidden'),
               style: { height: `${terminalHeight}px` },
             },
-              h('div', { className: 'bpnd-terminal-tabs' },
+              terminals.length === 0 ? null : h('div', { className: 'bpnd-terminal-tabs' },
                 terminals.map((term, index) => h('div', {
                   key: term.key,
                   className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
@@ -7977,25 +8022,27 @@ window.__ModuleLoader__.load({
                 }, '+'),
               ),
               h('div', { className: 'bpnd-terminal-body' },
-                terminals.map((term) => h('div', {
-                  key: term.key,
-                  className: 'bpnd-term-slot' + (term.key === activeTerminal ? ' is-active' : ''),
-                },
-                  h(TerminalPane, {
-                    connectionId: term.connectionId,
-                    initialTerminalId: term.terminalId,
-                    onTerminalId: (terminalId) => {
-                      setTerminals((prev) => prev.map((item) => item.key === term.key
-                        ? { ...item, terminalId }
-                        : item))
-                    },
-                    t,
-                    dark,
-                    active: term.key === activeTerminal,
-                  }),
-                )),
+                terminals.length === 0
+                  ? h('div', { className: 'bpnd-terminal-empty' }, t('terminalEmpty'))
+                  : terminals.map((term) => h('div', {
+                    key: term.key,
+                    className: 'bpnd-term-slot' + (term.key === activeTerminal ? ' is-active' : ''),
+                  },
+                    h(TerminalPane, {
+                      connectionId: term.connectionId,
+                      initialTerminalId: term.terminalId,
+                      onTerminalId: (terminalId) => {
+                        setTerminals((prev) => prev.map((item) => item.key === term.key
+                          ? { ...item, terminalId }
+                          : item))
+                      },
+                      t,
+                      dark,
+                      active: terminalsOpen && term.key === activeTerminal,
+                    }),
+                  )),
               ),
-            ),
+            ) : null,
             agentLogOpen ? h('section', { className: 'bpnd-agent-pane' },
               h('div', { className: 'bpnd-agent-head' },
                 h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
@@ -9556,7 +9603,7 @@ window.__ModuleLoader__.load({
      */
     const SYNTAX_ROLES = {
       dark: {
-        foreground: '#cccccc',
+        foreground: '#f9fafb',
         comment: '#6a9955',
         string: '#ce9178',
         escape: '#d7ba7d',
@@ -9584,10 +9631,10 @@ window.__ModuleLoader__.load({
         invalid: '#f44747',
         heading: '#569cd6',
         strong: '#569cd6',
-        emphasis: '#cccccc',
+        emphasis: '#f9fafb',
       },
       light: {
-        foreground: '#3b3b3b',
+        foreground: '#0f1115',
         comment: '#008000',
         string: '#a31515',
         escape: '#ee0000',
@@ -9615,7 +9662,7 @@ window.__ModuleLoader__.load({
         invalid: '#cd3131',
         heading: '#800000',
         strong: '#000080',
-        emphasis: '#3b3b3b',
+        emphasis: '#0f1115',
       },
     }
 
@@ -9828,9 +9875,10 @@ window.__ModuleLoader__.load({
       const errorInk = dark ? '#ff7b72' : '#d1242f'
       const guideInk = dark ? 'rgba(255,255,255,.13)' : 'rgba(0,0,0,.13)'
       return EditorView.theme({
-        // The reference editor paints its own canvas: dark #1F1F1F on #CCCCCC,
-        // light #FFFFFF on #3B3B3B (editor.colors of the palette spec).
-        '&': { height: '100%', backgroundColor: dark ? '#1f1f1f' : '#ffffff', color: dark ? '#cccccc' : '#3b3b3b', fontSize: 'inherit' },
+        // The reference editor paints its own canvas; the plain-text ink comes
+        // from the Harness-scale token so documents read like the rest of the
+        // app in both schemes.
+        '&': { height: '100%', backgroundColor: dark ? '#1f1f1f' : '#ffffff', color: 'var(--bpnd-ink, #0f1115)', fontSize: 'inherit' },
         '&.cm-focused': { outline: 'none' },
         '.cm-scroller': {
           fontFamily: "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
@@ -9845,7 +9893,7 @@ window.__ModuleLoader__.load({
           // Gutters are chrome, not text: a drag that starts on a fold chevron
           // used to select the line numbers below it.
           userSelect: 'none',
-          color: dark ? 'rgba(255,255,255,.38)' : 'rgba(0,0,0,.38)',
+          color: 'var(--bpnd-ink-3, #81858c)',
         },
         '.cm-lineNumbers .cm-gutterElement': { padding: '0 .25em 0 .9em' },
         '.cm-foldGutter .cm-gutterElement': {
@@ -12445,40 +12493,59 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color-scheme: light; color: inherit; font: inherit; font-size: ${BASE_PX}px;
-        --bpnd-error: #d1242f; --bpnd-ok: #1a7f37; --bpnd-warn: #9a6700; --bpnd-accent: #0969da;
+      .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color-scheme: light; color: var(--bpnd-ink, #0f1115); font: inherit; font-size: ${BASE_PX}px;
+        --bpnd-error: #d1242f; --bpnd-ok: #1a7f37; --bpnd-warn: #9a6700; --bpnd-accent: var(--dsw-alias-link, #4176e6);
         --bpnd-primary: #0969da; --bpnd-primary-hover: #0550ae;
         --bpnd-danger: #cf222e; --bpnd-danger-hover: #a40e26;
         --bpnd-dialog-bg: #ffffff; --bpnd-dialog-border: rgba(0,0,0,.12); --bpnd-dialog-shadow: 0 12px 32px rgba(0,0,0,.25);
-        --bpnd-pop-bg: #ffffff; --bpnd-pop-fg: #1f2328; --bpnd-pop-border: rgba(0,0,0,.15);
+        --bpnd-pop-bg: #ffffff; --bpnd-pop-fg: #0f1115; --bpnd-pop-border: rgba(0,0,0,.15);
         --bpnd-backdrop: rgba(0,0,0,.35);
+        /* Ink and control scale of the Harness UI: primary/secondary/tertiary
+           text, icon ink, interaction fills. The panel lives in the same
+           document, so the Harness tokens resolve live when present; the
+           fallbacks are the matching Harness light values. */
+        --bpnd-ink: var(--dsw-alias-label-primary, #0f1115);
+        --bpnd-ink-2: var(--dsw-alias-label-secondary, #61666b);
+        --bpnd-ink-3: var(--dsw-alias-label-tertiary, #81858c);
+        --bpnd-icon: var(--dsw-alias-menu-icon, #353638);
+        --bpnd-hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
+        --bpnd-active-fill: var(--dsw-alias-button-ghost-active-fill, #ebeef2);
+        --bpnd-active-border: var(--dsw-alias-button-ghost-active-border, #979da6);
       }
       body[data-ds-dark-theme] .bpnd-panel { color-scheme: dark;
-        --bpnd-error: #ff7b72; --bpnd-ok: #7ee787; --bpnd-warn: #d29922; --bpnd-accent: #70a8ff;
+        --bpnd-error: #ff7b72; --bpnd-ok: #7ee787; --bpnd-warn: #d29922; --bpnd-accent: var(--dsw-alias-link, #7aaaff);
         --bpnd-primary: #2f6feb; --bpnd-primary-hover: #3b7bf7;
         --bpnd-danger: #c93c37; --bpnd-danger-hover: #d94a45;
         --bpnd-dialog-bg: #232327; --bpnd-dialog-border: rgba(255,255,255,.12); --bpnd-dialog-shadow: 0 12px 32px rgba(0,0,0,.55);
-        --bpnd-pop-bg: #232327; --bpnd-pop-fg: #e7eaf0; --bpnd-pop-border: rgba(255,255,255,.12);
+        --bpnd-pop-bg: #232327; --bpnd-pop-fg: #f9fafb; --bpnd-pop-border: rgba(255,255,255,.12);
         --bpnd-backdrop: rgba(0,0,0,.45);
+        --bpnd-ink: var(--dsw-alias-label-primary, #f9fafb);
+        --bpnd-ink-2: var(--dsw-alias-label-secondary, #cfd3d6);
+        --bpnd-ink-3: var(--dsw-alias-label-tertiary, #adb2b8);
+        --bpnd-icon: var(--dsw-alias-menu-icon, #ebeef2);
+        --bpnd-hover: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.08));
+        --bpnd-active-fill: var(--dsw-alias-button-ghost-active-fill, #43454a);
+        --bpnd-active-border: var(--dsw-alias-button-ghost-active-border, #81858c);
       }
       .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
-      .bpnd-title { flex: 1 1 auto; min-width: 0; font-weight: 400; font-size: .82em; opacity: .6; line-height: 1.25; overflow-wrap: anywhere; }
+      .bpnd-title { flex: 1 1 auto; min-width: 0; font-weight: 400; font-size: .82em; color: var(--bpnd-ink-2, #61666b); line-height: 1.25; overflow-wrap: anywhere; }
       .bpnd-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
       .bpnd-zbtn, .bpnd-zval { background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; font: inherit; font-size: .88em; line-height: 1.4; cursor: pointer; padding: 0 .4em; }
       .bpnd-zbtn { min-width: 1.6em; text-align: center; }
       .bpnd-zval { min-width: 3.2em; }
-      .bpnd-zbtn:hover, .bpnd-zval:hover { background: rgba(127,127,127,.14); }
+      .bpnd-zbtn:hover, .bpnd-zval:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-menu-wrap { position: relative; display: flex; align-items: center; margin-left: .15em; }
-      .bpnd-menu-btn { background: transparent; border: 1px solid transparent; color: inherit; border-radius: 5px; font: inherit; font-size: 1.05em; line-height: 1; cursor: pointer; padding: 0 .3em .12em; min-width: 1.7em; text-align: center; }
-      .bpnd-menu-btn:hover, .bpnd-menu-btn.is-open { background: rgba(127,127,127,.14); border-color: rgba(127,127,127,.3); }
+      .bpnd-menu-btn { background: transparent; border: 1px solid transparent; color: var(--bpnd-icon, #353638); border-radius: 5px; font: inherit; font-size: 1.05em; line-height: 1; cursor: pointer; padding: 0 .3em .12em; min-width: 1.7em; text-align: center; }
+      .bpnd-menu-btn:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); border-color: rgba(127,127,127,.3); }
+      .bpnd-menu-btn.is-open { background: var(--bpnd-active-fill, #ebeef2); border-color: var(--bpnd-active-border, #979da6); }
       .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid var(--bpnd-pop-border, rgba(0,0,0,.12)); background: var(--bpnd-pop-bg, #fff); color: var(--bpnd-pop-fg, inherit); box-shadow: var(--bpnd-dialog-shadow, 0 10px 28px rgba(0,0,0,.18)); font-size: var(--bpnd-menu-zoom, 1em); }
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
-      .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: rgba(127,127,127,.16); outline: none; }
+      .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: var(--bpnd-hover, rgba(38,49,72,.06)); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
-      .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; opacity: .55; }
+      .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-zoom { padding: .1em .45em .35em .7em; }
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
-      .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; opacity: .85; }
+      .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; color: var(--bpnd-icon, #353638); }
       .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
       .bpnd-editor-menu { min-width: 11em; right: auto; }
       .bpnd-menu-item:disabled { opacity: .45; cursor: default; }
@@ -12487,51 +12554,59 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; overflow: auto; padding: 1em; background: var(--bpnd-backdrop, rgba(0,0,0,.35)); }
       .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; margin: auto; padding: .9em; border-radius: 8px; border: 1px solid var(--bpnd-dialog-border, rgba(0,0,0,.12)); background: var(--bpnd-dialog-bg, #fff); box-shadow: var(--bpnd-dialog-shadow, 0 12px 32px rgba(0,0,0,.25)); font-size: var(--bpnd-menu-zoom, 1em); }
       .bpnd-dialog-title { font-size: 1em; font-weight: 600; margin-bottom: .6em; }
-      .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; opacity: .6; word-break: break-all; }
-      .bpnd-dialog-warning { margin: .2em 0 .4em; font-size: .9em; opacity: .8; }
-      .bpnd-dialog-list { max-height: 9em; overflow-y: auto; margin: .2em 0 .4em; font-size: .85em; opacity: .8; }
+      .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); word-break: break-all; }
+      .bpnd-dialog-warning { margin: .2em 0 .4em; font-size: .9em; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-dialog-list { max-height: 9em; overflow-y: auto; margin: .2em 0 .4em; font-size: .85em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-dialog-list > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-dialog-check { display: flex; align-items: center; gap: .4em; margin-top: .5em; font-size: .9em; opacity: .85; cursor: pointer; }
+      .bpnd-dialog-check { display: flex; align-items: center; gap: .4em; margin-top: .5em; font-size: .9em; color: var(--bpnd-ink, #0f1115); cursor: pointer; }
       .bpnd-dialog-input { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; color: inherit; font: inherit; padding: .4em .6em; outline: none; }
       .bpnd-dialog-input:focus { border-color: var(--bpnd-accent, rgba(112,168,255,.95)); }
       .bpnd-dialog-error { margin-top: .45em; color: var(--bpnd-error, #d1242f); font-size: .9em; }
       .bpnd-pwd-wrap { position: relative; display: flex; align-items: center; margin: .35em 0 .6em; }
       .bpnd-pwd-wrap .bpnd-dialog-input { padding-right: 2.4em; }
-      .bpnd-pwd-eye { position: absolute; right: .3em; top: 50%; transform: translateY(-50%); width: 1.9em; height: 1.9em; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; opacity: .55; cursor: pointer; }
-      .bpnd-pwd-eye:hover, .bpnd-pwd-eye[aria-pressed="true"] { opacity: 1; background: rgba(127,127,127,.18); }
+      .bpnd-pwd-eye { position: absolute; right: .3em; top: 50%; transform: translateY(-50%); width: 1.9em; height: 1.9em; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; }
+      .bpnd-pwd-eye:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-pwd-eye[aria-pressed="true"] { background: var(--bpnd-active-fill, #ebeef2); }
       .bpnd-dialog-actions { display: flex; justify-content: flex-end; gap: .5em; margin-top: .8em; }
       .bpnd-dialog-btn { background: transparent; border: 1px solid rgba(127,127,127,.35); color: inherit; border-radius: 5px; font: inherit; font-size: .95em; padding: .25em .9em; cursor: pointer; }
-      .bpnd-dialog-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); }
+      .bpnd-dialog-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-dialog-btn.is-primary { background: var(--bpnd-primary, rgba(112,168,255,.92)); border-color: transparent; color: #fff; }
       .bpnd-dialog-btn.is-primary:hover:not(:disabled) { background: var(--bpnd-primary-hover, rgba(112,168,255,1)); }
       .bpnd-dialog-btn.is-danger { background: var(--bpnd-danger, rgba(229,83,75,.95)); border-color: transparent; color: #fff; }
       .bpnd-dialog-btn.is-danger:hover:not(:disabled) { background: var(--bpnd-danger-hover, rgb(229,83,75)); }
       .bpnd-dialog-btn:disabled { opacity: .5; cursor: default; }
       .bpnd-workbench { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      /* The narrow left rail is about one icon wide; its window buttons sit at
+         the bottom, above the status bar. */
+      .bpnd-rail { flex: 0 0 auto; display: flex; flex-direction: column; width: 2.2em; box-sizing: border-box; border-right: 1px solid rgba(127,127,127,.18); background: rgba(127,127,127,.04); }
+      .bpnd-rail-actions { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: .25em; padding: .35em 0 .4em; }
+      .bpnd-rail-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.8em; height: 1.8em; min-width: 0; padding: 0; box-sizing: border-box; }
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
+      .bpnd-terminal-pane.is-hidden { display: none; }
+      .bpnd-terminal-empty { color: var(--bpnd-ink-3, #81858c); padding: .6em .7em; font-size: .85em; }
       .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 50vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
       .bpnd-agent-head { display: flex; align-items: center; gap: .5em; padding: .25em .6em; border-bottom: 1px solid rgba(127,127,127,.2); }
-      .bpnd-agent-title { font-size: .85em; font-weight: 600; opacity: .8; }
-      .bpnd-agent-count { font-size: .75em; opacity: .45; }
-      .bpnd-agent-close { margin-left: auto; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; opacity: .6; }
-      .bpnd-agent-close:hover { opacity: 1; background: rgba(127,127,127,.15); }
+      .bpnd-agent-title { font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); }
+      .bpnd-agent-count { font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-agent-close { margin-left: auto; appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; }
+      .bpnd-agent-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.35; }
       .bpnd-agent-entry { padding: .3em 0 .45em; border-bottom: 1px solid rgba(127,127,127,.14); }
       .bpnd-agent-entry:last-child { border-bottom: 0; }
       .bpnd-agent-cmd { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
-      .bpnd-agent-meta { opacity: .5; font-size: .9em; margin: .1em 0 .2em; }
-      .bpnd-agent-entry.is-error .bpnd-agent-meta { color: var(--bpnd-error, #e5534b); opacity: .9; }
-      .bpnd-agent-entry.is-running .bpnd-agent-meta { color: var(--bpnd-warn, #d29922); opacity: .9; }
+      .bpnd-agent-meta { color: var(--bpnd-ink-3, #81858c); font-size: .9em; margin: .1em 0 .2em; }
+      .bpnd-agent-entry.is-error .bpnd-agent-meta { color: var(--bpnd-error, #e5534b); opacity: 1; }
+      .bpnd-agent-entry.is-running .bpnd-agent-meta { color: var(--bpnd-warn, #d29922); opacity: 1; }
       .bpnd-agent-out { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 12em; overflow: auto; }
-      .bpnd-agent-empty { opacity: .5; padding: .4em 0; }
+      .bpnd-agent-empty { color: var(--bpnd-ink-3, #81858c); padding: .4em 0; }
       .bpnd-terminal-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow: auto; border-bottom: 1px solid rgba(127,127,127,.18); }
-      .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: inherit; opacity: .72; }
-      .bpnd-terminal-tab.is-active { opacity: 1; background: rgba(127,127,127,.16); }
+      .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-terminal-tab.is-active { color: var(--bpnd-ink, #0f1115); background: var(--bpnd-active-fill, #ebeef2); }
       .bpnd-terminal-tab-label { border: 0; background: transparent; color: inherit; font: inherit; font-size: .8em; padding: .2em .4em; cursor: pointer; white-space: nowrap; }
-      .bpnd-terminal-tab-close { border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; padding: 0 .25em; cursor: pointer; opacity: .7; }
-      .bpnd-terminal-tab-close:hover { opacity: 1; }
-      .bpnd-terminal-new { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font: inherit; font-size: .95em; padding: 0 .4em; cursor: pointer; opacity: .7; }
-      .bpnd-terminal-new:hover { opacity: 1; }
+      .bpnd-terminal-tab-close { border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; padding: 0 .25em; cursor: pointer; }
+      .bpnd-terminal-tab-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-terminal-new { flex: 0 0 auto; border: 0; background: transparent; color: var(--bpnd-icon, #353638); font: inherit; font-size: .95em; padding: 0 .4em; cursor: pointer; }
+      .bpnd-terminal-new:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-terminal-body { flex: 1 1 auto; position: relative; min-height: 0; }
       .bpnd-term-slot { position: absolute; inset: 0; padding: 3px 4px; display: none; }
       .bpnd-term-slot.is-active { display: block; }
@@ -12541,10 +12616,10 @@ window.__ModuleLoader__.load({
       .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .bpnd-status-action { flex: 0 0 auto; margin-left: .6em; border: 0; border-radius: .3em; background: transparent; color: var(--bpnd-accent, #70a8ff); font: inherit; padding: .08em .45em; cursor: pointer; }
       .bpnd-status-action:hover { background: rgba(112,168,255,.16); }
-      .bpnd-status-selection { flex: 0 0 auto; margin-left: auto; padding-left: .9em; opacity: .65; white-space: nowrap; }
+      .bpnd-status-selection { flex: 0 0 auto; margin-left: auto; padding-left: .9em; color: var(--bpnd-ink-3, #81858c); white-space: nowrap; }
       .bpnd-status-msg.is-error { color: var(--bpnd-error, #e5534b); }
       .bpnd-status-msg.is-ok { color: var(--bpnd-ok, #7ccf8a); }
-      .bpnd-status-msg.is-warn { opacity: .7; }
+      .bpnd-status-msg.is-warn { color: var(--bpnd-ink-2, #61666b); }
       .bpnd-drop-hint { position: fixed; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 90; pointer-events: none; padding: .45em .95em; border-radius: 6px; background: var(--bpnd-primary, rgba(112,168,255,.95)); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); white-space: nowrap; }
       .bpnd-tree-pane { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 200px; max-width: 60%; min-height: 0; }
       .bpnd-tree { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
@@ -12582,8 +12657,8 @@ window.__ModuleLoader__.load({
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
       .bpnd-group-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; border-left: 1px solid rgba(127,127,127,.18); }
       [data-ds-dark-theme] .bpnd-group-actions { background: #181818; }
-      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; opacity: .62; cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
-      .bpnd-group-action:hover:not(:disabled) { opacity: 1; background: rgba(127,127,127,.18); }
+      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: var(--bpnd-icon, #353638); cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
+      .bpnd-group-action:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-group-action:disabled { opacity: .25; cursor: default; }
       .bpnd-group-bodies { min-width: 0; }
       .bpnd-group-empty { padding: 1em .5em; }
@@ -12591,12 +12666,11 @@ window.__ModuleLoader__.load({
          in the editor colour with a blue cap, no separators between tabs. */
       .bpnd-doc-tabs { display: flex; flex: 1 1 auto; min-width: 0; align-items: stretch; overflow-x: auto; overflow-y: hidden; background: #f8f8f8; scrollbar-width: thin; }
       [data-ds-dark-theme] .bpnd-doc-tabs { background: #181818; }
-      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .3em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; color: #6e6e6e; }
-      [data-ds-dark-theme] .bpnd-doc-tab { color: #9d9d9d; }
-      .bpnd-doc-tab:hover { background: #e8e8e8; color: #000000; }
-      [data-ds-dark-theme] .bpnd-doc-tab:hover { background: #2a2d2e; color: #d4d4d4; }
-      .bpnd-doc-tab.is-active { background: #ffffff; color: #000000; box-shadow: inset 0 2px 0 #005fb8; }
-      [data-ds-dark-theme] .bpnd-doc-tab.is-active { background: #1f1f1f; color: #cccccc; box-shadow: inset 0 2px 0 #0078d4; }
+      .bpnd-doc-tab { display: flex; align-items: center; gap: .35em; max-width: 15em; padding: 0 .3em 0 .8em; font-size: 1em; line-height: 2.2em; cursor: pointer; user-select: none; white-space: nowrap; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-doc-tab:hover { background: #e8e8e8; color: var(--bpnd-ink, #0f1115); }
+      [data-ds-dark-theme] .bpnd-doc-tab:hover { background: #2a2d2e; }
+      .bpnd-doc-tab.is-active { background: #ffffff; color: var(--bpnd-ink, #0f1115); box-shadow: inset 0 2px 0 var(--bpnd-accent, #4176e6); }
+      [data-ds-dark-theme] .bpnd-doc-tab.is-active { background: #1f1f1f; }
       .bpnd-doc-tab.is-active:hover { background: #ffffff; }
       [data-ds-dark-theme] .bpnd-doc-tab.is-active:hover { background: #1f1f1f; }
       /* Tabs of a non-focused group fade together with their label, so the
@@ -12606,18 +12680,18 @@ window.__ModuleLoader__.load({
       .bpnd-group:not(.is-active) .bpnd-doc-tab:hover { opacity: 1; }
       .bpnd-doc-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-doc-dirty { flex: 0 0 auto; color: var(--bpnd-error, #d1242f); font-size: .9em; line-height: 1; }
-      .bpnd-doc-save { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: inherit; opacity: .62; cursor: pointer; font: inherit; line-height: 1; padding: .15em .22em; border-radius: 3px; }
-      .bpnd-doc-save:hover { opacity: 1; background: rgba(127,127,127,.22); }
+      .bpnd-doc-save { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: var(--bpnd-icon, #353638); cursor: pointer; font: inherit; line-height: 1; padding: .15em .22em; border-radius: 3px; }
+      .bpnd-doc-save:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       /* Like the reference: the close mark belongs to the active tab, and shows
          up on hover for the others. */
       .bpnd-doc-close { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: 0; cursor: pointer; font: inherit; line-height: 1; padding: .15em .25em; border-radius: 3px; }
       .bpnd-doc-tab:hover .bpnd-doc-close, .bpnd-doc-tab.is-active .bpnd-doc-close { opacity: .75; }
-      .bpnd-doc-close:hover { opacity: 1; background: rgba(127,127,127,.22); }
+      .bpnd-doc-close:hover { opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-doc-bodies { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; font-size: var(--bpnd-content-zoom, 1em); }
       .bpnd-doc-body { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-      .bpnd-empty { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: .45em; padding: 2em; text-align: center; opacity: .55; }
-      .bpnd-empty-title { font-size: 1em; font-weight: 600; }
-      .bpnd-empty-sub { font-size: .85em; opacity: .8; max-width: 26em; }
+      .bpnd-empty { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: .45em; padding: 2em; text-align: center; }
+      .bpnd-empty-title { font-size: 1em; font-weight: 600; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-empty-sub { font-size: .85em; max-width: 26em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: .5em .9em .3em; }
       /* Keep the status dot and the session title as one left-aligned group so
          the gap does not depend on the title length; buttons stay on the right. */
@@ -12625,7 +12699,7 @@ window.__ModuleLoader__.load({
       .bpnd-att-ssh-head .bpnd-tool-btns { margin-left: auto; }
       .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
       .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
-      .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; opacity: .9; }
+      .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; color: var(--bpnd-ink, #0f1115); }
       .bpnd-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-rows > * { flex: 0 0 auto; }
       /* One row of empty space closes each tree area: a comfortable place to
@@ -12645,23 +12719,25 @@ window.__ModuleLoader__.load({
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
       .bpnd-att-input:focus { border-color: rgba(112,168,255,.85); }
       .bpnd-att-error { padding: .1em .9em .45em; color: var(--bpnd-error, #d1242f); font-size: .85em; }
-      .bpnd-att-hint { padding: .1em .9em .45em; font-size: .85em; opacity: .7; }
-      .bpnd-att-note { padding: .1em .9em .5em; font-size: .85em; opacity: .55; }
+      .bpnd-att-hint { padding: .1em .9em .45em; font-size: .85em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-att-note { padding: .1em .9em .5em; font-size: .85em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-att-row { position: relative; display: flex; align-items: center; gap: ${pxEm(7.15)}; height: ${pxEm(27.95)}; padding-right: .45em; cursor: default; user-select: none; }
-      .bpnd-att-row:hover { background: rgba(127,127,127,.12); }
+      .bpnd-att-row:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-att-row.is-selected { background: rgba(112,168,255,.18); }
       .bpnd-att-row.is-selected:hover { background: rgba(112,168,255,.24); }
       .bpnd-att-row.is-root { cursor: pointer; }
-      .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: rgba(0,0,0,.42); }
+      .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-att-chev.is-empty { visibility: hidden; }
-      body[data-ds-dark-theme] .bpnd-att-chev { color: rgba(255,255,255,.5); }
       .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
       .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-      .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; opacity: .5; }
-      .bpnd-att-ssh-state { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: currentColor; opacity: .3; }
-      .bpnd-att-ssh-state.is-on { background: var(--bpnd-ok, #3fb950); opacity: 1; }
-      .bpnd-att-ssh-state.is-busy, .bpnd-att-ssh-state.is-warn { background: var(--bpnd-warn, #d29922); opacity: 1; }
-      .bpnd-att-ssh-state.is-err { background: var(--bpnd-error, #e5534b); opacity: 1; }
+      .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; color: var(--bpnd-ink-3, #81858c); }
+      /* Same dot as the SSH-sessions list in the left sidebar
+         (ssh-sessions.js .dot): the two markers must look identical in both
+         schemes. */
+      .bpnd-att-ssh-state { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: currentColor; opacity: .25; }
+      .bpnd-att-ssh-state.is-on { background: #3fb950; opacity: 1; }
+      .bpnd-att-ssh-state.is-busy, .bpnd-att-ssh-state.is-warn { background: #d29922; opacity: 1; }
+      .bpnd-att-ssh-state.is-err { background: #e5534b; opacity: 1; }
       .bpnd-att-root-toggle {
         appearance: none; flex: 0 0 auto; margin-right: .35em;
         min-width: 20px; height: 18px; padding: 0 5px;
@@ -12690,7 +12766,7 @@ window.__ModuleLoader__.load({
       body[data-ds-dark-theme] .bpnd-guide-line { background: rgba(255,255,255,.15); }
       body[data-ds-dark-theme] .bpnd-guide-line.is-active { background: rgba(255,255,255,.5); }
       .bpnd-row-drag { display: flex; align-items: center; gap: ${pxEm(7.15)}; min-width: 0; flex: 0 1 auto; cursor: pointer; }
-      .bpnd-row:hover { background: rgba(127,127,127,.12); }
+      .bpnd-row:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-row:focus-visible { box-shadow: inset 0 0 0 1px rgba(127,127,127,.55); }
       .bpnd-row.is-drag { opacity: .5; }
       .bpnd-row.is-cut { opacity: .55; }
@@ -12707,12 +12783,11 @@ window.__ModuleLoader__.load({
       .bpnd-row.is-editing { cursor: default; }
       .bpnd-rename { flex: 1 1 auto; min-width: 0; height: ${pxEm(23.4)}; background: rgba(127,127,127,.08); border: 1px solid rgba(112,168,255,.85); border-radius: 4px; color: inherit; font: inherit; padding: 0 .35em; outline: none; }
       .bpnd-rename:disabled { opacity: .6; }
-      .bpnd-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; color: rgba(0,0,0,.42); flex: 0 0 auto; cursor: pointer; }
-      body[data-ds-dark-theme] .bpnd-chev { color: rgba(255,255,255,.5); }
+      .bpnd-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; color: var(--bpnd-ink-3, #81858c); flex: 0 0 auto; cursor: pointer; }
       .bpnd-chev.is-empty { visibility: hidden; }
       .bpnd-icon { flex: 0 0 auto; display: block; overflow: visible; }
       .bpnd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-note { height: 1.85em; display: flex; align-items: center; opacity: .55; font-size: .92em; }
+      .bpnd-note { height: 1.85em; display: flex; align-items: center; color: var(--bpnd-ink-3, #81858c); font-size: .92em; }
       .bpnd-note.is-error { color: var(--bpnd-error, #d1242f); opacity: .9; }
 
       /* File area: the editor fills the pane; the paged preview stays for big files. */
@@ -12722,19 +12797,19 @@ window.__ModuleLoader__.load({
       .bpnd-doc-toolbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .35em; padding: .3em .8em; border-bottom: 1px solid #e5e5e5; background: #ffffff; }
       [data-ds-dark-theme] .bpnd-doc-toolbar { border-bottom-color: #2b2b2b; background: #1f1f1f; }
       .bpnd-doc-toolbar-left, .bpnd-doc-toolbar-actions { display: flex; align-items: center; gap: .35em; min-width: 0; }
-      .bpnd-tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid rgba(127,127,127,.25); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 1em; line-height: 1; cursor: pointer; opacity: .75; }
-      .bpnd-tool-btn:hover:not(:disabled) { background: rgba(127,127,127,.14); opacity: 1; }
+      .bpnd-tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid rgba(127,127,127,.25); border-radius: 4px; background: transparent; color: var(--bpnd-icon, #353638); font: inherit; font-size: 1em; line-height: 1; cursor: pointer; }
+      .bpnd-tool-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-tool-btn:disabled { opacity: .3; cursor: default; }
-      .bpnd-view-btn { background: transparent; border: 1px solid rgba(127,127,127,.25); color: inherit; border-radius: 4px; font: inherit; font-size: 1em; line-height: 1.7; padding: 0 .55em; cursor: pointer; opacity: .7; }
-      .bpnd-view-btn:hover { background: rgba(127,127,127,.14); opacity: 1; }
-      .bpnd-view-btn.is-active { background: rgba(112,168,255,.18); border-color: rgba(112,168,255,.45); opacity: 1; }
+      .bpnd-view-btn { background: transparent; border: 1px solid rgba(127,127,127,.25); color: var(--bpnd-ink-2, #61666b); border-radius: 4px; font: inherit; font-size: 1em; line-height: 1.7; padding: 0 .55em; cursor: pointer; }
+      .bpnd-view-btn:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-view-btn.is-active { background: rgba(112,168,255,.18); border-color: rgba(112,168,255,.45); color: var(--bpnd-ink, #0f1115); }
       .bpnd-preview { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .8em 1.2em; }
       .bpnd-preview.is-html { padding: 0; display: flex; }
       .bpnd-csv { padding: .4em .6em; }
       .bpnd-csv table { border-collapse: collapse; font-size: .92em; }
       .bpnd-csv th, .bpnd-csv td { border: 1px solid rgba(127,127,127,.3); padding: .2em .55em; text-align: left; vertical-align: top; white-space: pre; }
       .bpnd-csv th { position: sticky; top: 0; background: rgba(127,127,127,.12); font-weight: 600; }
-      .bpnd-csv-note { margin-top: .6em; font-size: .85em; opacity: .6; }
+      .bpnd-csv-note { margin-top: .6em; font-size: .85em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-html-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #fff; }
       .bpnd-md { line-height: 1.6; }
       .bpnd-md > :first-child { margin-top: 0; }
@@ -12746,11 +12821,11 @@ window.__ModuleLoader__.load({
       .bpnd-md p { margin: .55em 0; }
       .bpnd-md ul, .bpnd-md ol { padding-left: 1.5em; margin: .5em 0; }
       .bpnd-md li { margin: .15em 0; }
-      .bpnd-md a { color: var(--bpnd-accent, #0969da); }
+      .bpnd-md a { color: var(--bpnd-accent, #4176e6); }
       .bpnd-md code { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; background: rgba(127,127,127,.13); padding: .05em .3em; border-radius: 3px; font-size: .92em; }
       .bpnd-md pre { background: rgba(127,127,127,.1); padding: .6em .8em; border-radius: 6px; overflow: auto; }
       .bpnd-md pre code { background: transparent; padding: 0; font-size: 1em; }
-      .bpnd-md blockquote { margin: .6em 0; padding: .1em .9em; border-left: 3px solid rgba(112,168,255,.45); opacity: .85; }
+      .bpnd-md blockquote { margin: .6em 0; padding: .1em .9em; border-left: 3px solid rgba(112,168,255,.45); color: var(--bpnd-ink-2, #61666b); }
       .bpnd-md table { border-collapse: collapse; margin: .6em 0; }
       .bpnd-md th, .bpnd-md td { border: 1px solid rgba(127,127,127,.3); padding: .25em .55em; }
       .bpnd-md img { max-width: 100%; height: auto; }
@@ -12764,7 +12839,7 @@ window.__ModuleLoader__.load({
       .bpnd-image-tools { position: absolute; top: .55em; right: .75em; z-index: 2; display: flex; align-items: center; gap: .1em; padding: .1em .25em; border-radius: 6px; border: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.16); backdrop-filter: blur(2px); }
       .bpnd-image-tool { background: transparent; border: 0; color: inherit; font: inherit; font-size: .8em; line-height: 1.7; padding: 0 .4em; border-radius: 4px; cursor: pointer; }
       .bpnd-image-tool:hover { background: rgba(127,127,127,.22); }
-      .bpnd-image-zoom { font-size: .8em; opacity: .8; min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
+      .bpnd-image-zoom { font-size: .8em; color: var(--bpnd-ink-2, #61666b); min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
       /* The find card shares the canvas with the code, so the strip around it is
          painted in the editor colour instead of the panel colour. */
       .bpnd-cm-wrap { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; background: #ffffff; }
@@ -12772,16 +12847,16 @@ window.__ModuleLoader__.load({
       /* The find card is a normal block above the editor, so the code is pushed
          down instead of being covered. The runaway drag-scroll it used to cause
          came from the hidden built-in panel, not from this layout. */
-      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(38em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: grid; grid-template-columns: 1.9em minmax(0, 1fr) auto; align-items: center; gap: .28em .25em; padding: .35em; border: 1px solid #d4d4d4; border-radius: 5px; background: #ffffff; color: #3b3b3b; box-shadow: 0 .35em 1.2em rgba(0,0,0,.18); }
-      [data-ds-dark-theme] .bpnd-find { background: #1f1f1f; border-color: #3c3c3c; color: #cccccc; box-shadow: 0 .35em 1.2em rgba(0,0,0,.45); }
+      .bpnd-find { flex: 0 0 auto; align-self: flex-start; width: min(38em, calc(100% - .9em)); margin: .35em .45em; box-sizing: border-box; display: grid; grid-template-columns: 1.9em minmax(0, 1fr) auto; align-items: center; gap: .28em .25em; padding: .35em; border: 1px solid #d4d4d4; border-radius: 5px; background: #ffffff; color: var(--bpnd-ink, #0f1115); box-shadow: 0 .35em 1.2em rgba(0,0,0,.18); }
+      [data-ds-dark-theme] .bpnd-find { background: #1f1f1f; border-color: #3c3c3c; box-shadow: 0 .35em 1.2em rgba(0,0,0,.45); }
       .bpnd-find-row { display: contents; }
       .bpnd-find-controls { display: flex; align-items: center; gap: .2em; justify-self: start; }
-      .bpnd-find-input { min-width: 0; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid #d4d4d4; border-radius: 3px; background: #ffffff; color: #3b3b3b; font: inherit; }
-      [data-ds-dark-theme] .bpnd-find-input { background: #2a2a2a; border-color: #3c3c3c; color: #cccccc; }
-      .bpnd-find-count { flex: 0 0 auto; min-width: 0; font-size: 1em; opacity: .7; text-align: right; white-space: nowrap; }
-      .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: inherit; font: inherit; font-size: 1em; cursor: pointer; opacity: .72; }
+      .bpnd-find-input { min-width: 0; height: 1.9em; box-sizing: border-box; padding: 0 .4em; border: 1px solid #d4d4d4; border-radius: 3px; background: #ffffff; color: var(--bpnd-ink, #0f1115); font: inherit; }
+      [data-ds-dark-theme] .bpnd-find-input { background: #2a2a2a; border-color: #3c3c3c; }
+      .bpnd-find-count { flex: 0 0 auto; min-width: 0; font-size: 1em; color: var(--bpnd-ink-3, #81858c); text-align: right; white-space: nowrap; }
+      .bpnd-find-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.9em; height: 1.9em; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--bpnd-icon, #353638); font: inherit; font-size: 1em; cursor: pointer; }
       .bpnd-find-gutter { flex: 0 0 auto; width: 1.9em; }
-      .bpnd-find-btn:hover { background: rgba(127,127,127,.18); opacity: 1; }
+      .bpnd-find-btn:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-find-btn:disabled { opacity: .35; cursor: default; background: transparent; }
       .bpnd-find-btn.is-active { background: rgba(112,168,255,.28); border-color: rgba(112,168,255,.5); opacity: 1; }
       .bpnd-find-btn.is-invalid { color: var(--bpnd-error, #d1242f); opacity: 1; }
@@ -12794,29 +12869,29 @@ window.__ModuleLoader__.load({
       .bpnd-external-text { flex: 1 1 auto; min-width: 0; }
       .bpnd-external-action { flex: 0 0 auto; background: transparent; border: 1px solid rgba(127,127,127,.4); color: inherit; border-radius: 4px; font: inherit; font-size: .95em; padding: .1em .6em; cursor: pointer; }
       .bpnd-external-action:hover { background: rgba(127,127,127,.16); }
-      .bpnd-external-dismiss { flex: 0 0 auto; background: transparent; border: 0; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; padding: 0 .2em; }
-      .bpnd-external-dismiss:hover { opacity: 1; }
+      .bpnd-external-dismiss { flex: 0 0 auto; background: transparent; border: 0; color: var(--bpnd-icon, #353638); cursor: pointer; font: inherit; line-height: 1; padding: 0 .2em; }
+      .bpnd-external-dismiss:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-cm { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(127,127,127,.35); background: #f6f7f9; color: #62666b; font: inherit; font-size: 1em; line-height: 1.5; cursor: pointer; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); white-space: nowrap; }
-      [data-ds-dark-theme] .bpnd-add-to-chat { background: #141d2f; color: #cccccc; }
+      .bpnd-add-to-chat { position: absolute; z-index: 6; display: inline-flex; align-items: center; padding: .25em .65em; border-radius: 5px; border: 1px solid rgba(127,127,127,.35); background: #f6f7f9; color: var(--bpnd-ink, #0f1115); font: inherit; font-size: 1em; line-height: 1.5; cursor: pointer; box-shadow: 0 .35em 1.2em rgba(0,0,0,.28); white-space: nowrap; }
+      [data-ds-dark-theme] .bpnd-add-to-chat { background: #141d2f; }
       .bpnd-add-to-chat:hover { background: #d1e1fb; border-color: rgba(112,168,255,.5); }
       [data-ds-dark-theme] .bpnd-add-to-chat:hover { background: #2e4469; border-color: rgba(112,168,255,.5); }
       .bpnd-add-to-chat:focus-visible { outline: 2px solid rgba(112,168,255,.85); outline-offset: 1px; }
       .bpnd-cm-wrap .cm-selectionBackground { transition: opacity .12s ease; }
       .bpnd-cm-wrap:not(:focus-within) .cm-selectionBackground { opacity: .45; }
       .bpnd-cm .cm-editor { flex: 1 1 auto; min-width: 0; }
-      .bpnd-readonly-note { flex: 0 0 auto; padding: .45em .9em; font-size: .82em; opacity: .7; background: rgba(246,190,96,.1); border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-readonly-note { flex: 0 0 auto; padding: .45em .9em; font-size: .82em; color: var(--bpnd-ink-2, #61666b); background: rgba(246,190,96,.1); border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-code { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: .35em 0 .9em; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 1em; line-height: 1.6; tab-size: 4; }
       .bpnd-line { display: flex; width: max-content; min-width: 100%; min-height: 1.6em; }
       .bpnd-line:hover { background: rgba(127,127,127,.08); }
-      .bpnd-ln { flex: 0 0 auto; width: var(--bpnd-ln-width, 3.2ch); padding-right: .9em; text-align: right; color: rgba(127,127,127,.55); user-select: none; font-variant-numeric: tabular-nums; }
+      .bpnd-ln { flex: 0 0 auto; width: var(--bpnd-ln-width, 3.2ch); padding-right: .9em; text-align: right; color: var(--bpnd-ink-3, #81858c); user-select: none; font-variant-numeric: tabular-nums; }
       .bpnd-src { flex: 1 1 auto; white-space: pre; padding-right: 1.4em; }
-      .bpnd-more { display: block; margin: .6em auto .2em; background: transparent; border: 1px solid rgba(127,127,127,.3); color: inherit; border-radius: 5px; padding: .1em .8em; font: inherit; font-size: .82em; cursor: pointer; opacity: .8; }
-      .bpnd-more:hover:not(:disabled) { background: rgba(127,127,127,.14); }
+      .bpnd-more { display: block; margin: .6em auto .2em; background: transparent; border: 1px solid rgba(127,127,127,.3); color: var(--bpnd-ink-2, #61666b); border-radius: 5px; padding: .1em .8em; font: inherit; font-size: .82em; cursor: pointer; }
+      .bpnd-more:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-more:disabled { cursor: default; opacity: .45; }
       .bpnd-inline-error { padding: .1em .9em .3em; color: var(--bpnd-error, #d1242f); font-size: .85em; }
       .bpnd-status { display: flex; align-items: center; gap: .7em; min-width: 0; padding: .3em .9em; border-top: 1px solid rgba(127,127,127,.18); font-size: .78em; }
-      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+      .bpnd-status-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-status-lint { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .3em; height: 1.7em; padding: 0 .35em 0 .45em; border-radius: .35em; color: var(--bpnd-error, #e5534b); background: rgba(229,83,75,.1); font-size: 1.05em; font-variant-numeric: tabular-nums; }
       .bpnd-status-lint-dot { flex: 0 0 auto; width: .45em; height: .45em; border-radius: 50%; background: currentColor; }
       .bpnd-status-lint-count { white-space: nowrap; }
@@ -12829,7 +12904,7 @@ window.__ModuleLoader__.load({
       .bpnd-problems-resize::after { content: ''; display: block; width: 2.4em; height: 2px; margin: .2em auto 0; border-radius: 1px; background: rgba(127,127,127,.35); }
       .bpnd-problems-resize:hover { background: rgba(112,168,255,.18); }
       .bpnd-problems-resize:hover::after { background: rgba(112,168,255,.8); }
-      .bpnd-problems-head { display: flex; align-items: center; gap: .5em; padding: .25em .9em; font-size: .9em; opacity: .9; border-bottom: 1px solid rgba(127,127,127,.15); }
+      .bpnd-problems-head { display: flex; align-items: center; gap: .5em; padding: .25em .9em; font-size: .9em; color: var(--bpnd-ink, #0f1115); border-bottom: 1px solid rgba(127,127,127,.15); }
       .bpnd-problems-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-problems-close { display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; padding: 0; border: 0; border-radius: .2em; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .bpnd-problems-close:hover { background: rgba(127,127,127,.14); }
@@ -12840,12 +12915,12 @@ window.__ModuleLoader__.load({
       .bpnd-problem.is-active { background: rgba(229,83,75,.16); border-left-color: var(--bpnd-error, #e5534b); }
       .bpnd-problem-line { flex: 0 0 auto; min-width: 5.25em; color: var(--bpnd-error, #e5534b); font-variant-numeric: tabular-nums; }
       .bpnd-problem-message { flex: 0 0 auto; }
-      .bpnd-problem-code { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: .95em; opacity: .7; }
-      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; opacity: .7; }
-      .bpnd-notice { padding: 2.2em 1.2em; text-align: center; opacity: .6; }
+      .bpnd-problem-code { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: .95em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-status-meta { flex: 0 0 auto; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-notice { padding: 2.2em 1.2em; text-align: center; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-error-stack { flex: 1 1 auto; min-height: 0; margin: 0; padding: 1em; overflow: auto; white-space: pre-wrap; font-size: .82em; user-select: text; }
       .bpnd-notice.is-error { color: var(--bpnd-error, #d1242f); opacity: .95; }
-      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; opacity: .45; font-size: .85em; word-break: break-all; }
+      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; color: var(--bpnd-ink-3, #81858c); font-size: .85em; word-break: break-all; }
       .bpnd-tab-title { display: inline-flex; align-items: center; gap: .35em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     `
 
