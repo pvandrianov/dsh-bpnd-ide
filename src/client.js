@@ -3741,6 +3741,8 @@ window.__ModuleLoader__.load({
       const rootLoaded = useRef(false)
       /** Latest "reload every listed folder" closure for timers and the header. */
       const reloadRef = useRef(() => {})
+      /** True while a background or manual tree reload is still running. */
+      const reloadingRef = useRef(false)
       const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
       const connectionState = connection === null ? '' : connection.state
@@ -3911,18 +3913,48 @@ window.__ModuleLoader__.load({
         setError('')
       }, [endpointKey])
 
-      const load = useCallback(async (id, path, asRoot) => {
+      const load = useCallback(async (id, path, asRoot, silent = false) => {
         const result = await sshBridge('fs', { id, sub: 'list', path })
         if (!alive.current) return
+        const rootOfSession = rootPath || binding.root || ''
+        const isRoot = path === '' || path === rootOfSession
+        // A listed folder that disappeared remotely is dropped from the tree
+        // instead of leaving a permanent error; the next poll shows the truth.
+        const dropStale = () => {
+          if (isRoot) return
+          const base = keyOf(id, path)
+          const matches = (key) => key === base || key.startsWith(`${base}/`) || key.startsWith(`${base}\\`)
+          setChildren((prev) => {
+            let changed = false
+            const next = new Map(prev)
+            for (const key of next.keys()) {
+              if (matches(key)) { next.delete(key); changed = true }
+            }
+            return changed ? next : prev
+          })
+          setExpanded((prev) => {
+            let changed = false
+            const next = new Set(prev)
+            for (const key of next) {
+              if (matches(key)) { next.delete(key); changed = true }
+            }
+            return changed ? next : prev
+          })
+        }
         if (!result?.ok) {
-          setError('error')
+          if (result?.code === 'not-found') {
+            dropStale()
+            if (isRoot && !silent) setError('error')
+            return
+          }
+          if (!silent) setError('error')
           return
         }
         let data
         try {
           data = JSON.parse(result.text)
         } catch {
-          setError('error')
+          if (!silent) setError('error')
           return
         }
         setError('')
@@ -3937,7 +3969,7 @@ window.__ModuleLoader__.load({
           rootLoaded.current = true
           setRootPath(resolved)
         }
-      }, [binding, t])
+      }, [binding, rootPath])
 
       // Resolve the remote home early, so the root is already a valid drop
       // target even before the user expands the tree.
@@ -3968,7 +4000,7 @@ window.__ModuleLoader__.load({
           if (!key.startsWith(`${id}\u0000`)) continue
           const path = key.slice(id.length + 1)
           if (path === '' || path === rootPath || children.has(key)) continue
-          void load(id, path)
+          void load(id, path, false, true)
         }
       }, [children, connected, expanded, id, load, rootPath])
 
@@ -3989,14 +4021,27 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [expanded, id, remote, rootPath, sessionId])
 
-      /** Reload every folder the tree has already listed. */
-      const reloadListed = useCallback(() => {
+      /**
+       * Reload every folder the tree has already listed. Background polls are
+       * silent and sequential: a transient SFTP failure must not flash a red
+       * error, and a burst of channels must not make the server reject one.
+       */
+      const reloadListed = useCallback(async (silent = false) => {
+        if (silent && reloadingRef.current) return
+        reloadingRef.current = true
         const paths = new Set([rootPath || binding.root || ''])
         for (const key of children.keys()) {
           const sep = key.indexOf('\u0000')
           if (sep >= 0) paths.add(key.slice(sep + 1))
         }
-        for (const path of paths) void load(id, path)
+        try {
+          for (const path of paths) {
+            if (!alive.current) break
+            await load(id, path, false, silent)
+          }
+        } finally {
+          reloadingRef.current = false
+        }
       }, [binding, children, id, load, rootPath])
       reloadRef.current = reloadListed
 
@@ -4004,7 +4049,7 @@ window.__ModuleLoader__.load({
       // already listed so the new entries appear without a manual refresh.
       useEffect(() => {
         if (!connected) return
-        reloadRef.current()
+        void reloadRef.current(true)
       }, [refreshSerial, connected])
 
       // SFTP has no change feed: poll the folders already listed, so a file the
@@ -4013,12 +4058,12 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!connected) return undefined
         const tick = () => {
-          if (document.visibilityState === 'hidden') return
-          reloadRef.current()
+          if (document.visibilityState === 'hidden' || reloadingRef.current) return
+          void reloadRef.current(true)
         }
         const timer = window.setInterval(tick, 5000)
         const onVisible = () => {
-          if (document.visibilityState === 'visible') reloadRef.current()
+          if (document.visibilityState === 'visible' && !reloadingRef.current) void reloadRef.current(true)
         }
         document.addEventListener('visibilitychange', onVisible)
         window.addEventListener('focus', onVisible)
