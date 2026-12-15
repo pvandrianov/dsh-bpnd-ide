@@ -10,9 +10,10 @@
  */
 import ssh2 from 'ssh2'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rm, stat, writeFile, rename } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const { Client, utils } = ssh2
 
@@ -21,7 +22,9 @@ const ROOT = join(DSH_HOME, 'bpnd-ide', 'ssh')
 const CONNECTIONS = join(ROOT, 'connections.json')
 const CONSENT = join(ROOT, 'consent.json')
 const README = join(ROOT, 'README.txt')
-const CONSENT_VERSION = 1
+const CONSENT_VERSION = 2
+const CONSENT_PROFILE_LIMIT = 16
+const OWN_PACKAGE = fileURLToPath(new URL('../package.json', import.meta.url))
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
 const MAX_BODY = 4 * 1024 * 1024
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
@@ -324,13 +327,18 @@ function authorizedKeysContains(content, pub) {
   })
 }
 
+/** Only the bytes to append for one key line; existing content is untouched. */
+function authorizedKeyAddition(content, line) {
+  const clean = String(line).replace(/[\r\n\u0000-\u001f]/gu, ' ').trim()
+  if (clean === '') return ''
+  if (content === '') return clean + '\n'
+  if (content.endsWith('\n')) return clean + '\n'
+  return '\n' + clean + '\n'
+}
+
 /** Append one key line without touching any existing line or key. */
 function appendAuthorizedKey(content, line) {
-  const clean = String(line).replace(/[\r\n\u0000-\u001f]/gu, ' ').trim()
-  if (clean === '') return content
-  if (content === '') return clean + '\n'
-  if (content.endsWith('\n')) return content + clean + '\n'
-  return content + '\n' + clean + '\n'
+  return content + authorizedKeyAddition(content, line)
 }
 
 /** The full authorized_keys line for our key, with a safe comment. */
@@ -782,8 +790,10 @@ async function ensureAuthorizedKey(client, connection, pub) {
     }
     const present = authorizedKeysContains(content, pub)
     if (!present) {
-      const next = appendAuthorizedKey(content, publicKeyEntry(pub, connection))
-      if (next !== content) await sftpCall(sftp, 'writeFile', file, Buffer.from(next, 'utf8'))
+      const addition = authorizedKeyAddition(content, publicKeyEntry(pub, connection))
+      // Append-only: the existing file (other clients, options, comments) is
+      // never rewritten or truncated; a failed append leaves it intact.
+      if (addition !== '') await sftpCall(sftp, 'appendFile', file, Buffer.from(addition, 'utf8'))
     }
     try { await sftpCall(sftp, 'chmod', dir, 0o700) } catch { /* Windows or restricted server */ }
     try { await sftpCall(sftp, 'chmod', file, 0o600) } catch { /* Windows or restricted server */ }
@@ -1292,20 +1302,191 @@ async function acceptHostKey(id, value, replace) {
   return { ok: true }
 }
 
+/** Our package name/version, read from the installed copy of the plugin. */
+async function ownPackage() {
+  try {
+    const pkg = JSON.parse(await readFile(OWN_PACKAGE, 'utf8'))
+    return {
+      name: typeof pkg.name === 'string' && pkg.name !== '' ? pkg.name : 'dsh-bpnd-ide',
+      version: typeof pkg.version === 'string' ? pkg.version : '',
+    }
+  } catch {
+    return { name: 'dsh-bpnd-ide', version: '' }
+  }
+}
+
+/**
+ * Profile that loaded this plugin: the Host environment wins; otherwise walk up
+ * from the installed package (pnpm keeps it under <profile>/node_modules) and
+ * fall back to the default profile path.
+ */
+async function resolveProfileDir() {
+  const override = process.env.DSH_PROFILE_DIR
+  if (typeof override === 'string' && override !== '') return resolve(override)
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 8; depth += 1) {
+    try {
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+      if (typeof pkg.name === 'string' && pkg.name.startsWith('dsh-profile-')) return resolve(dir)
+      if (pkg.dsh !== null && typeof pkg.dsh === 'object' && pkg.dsh.profile !== undefined) return resolve(dir)
+    } catch { /* not a profile package */ }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  const profile = process.env.DSH_PROFILE ?? 'desktop'
+  return resolve(join(DSH_HOME, 'profiles', profile))
+}
+
+/** Match a package name in a pnpm log without matching a longer name. */
+function packageMentioned(text, name) {
+  if (name === '') return false
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'u').test(text)
+}
+
+/**
+ * Latest plugin-manager operation (install, reinstall, update) whose pnpm log
+ * mentions our package. A normal DSH restart adds no operation.
+ */
+async function latestInstallOperation(profileDir, packageName) {
+  const logRoot = join(profileDir, '.plugin-manager', 'logs')
+  let entries
+  try {
+    entries = await readdir(logRoot, { withFileTypes: true })
+  } catch {
+    return ''
+  }
+  let bestKey = ''
+  let bestTime = -1
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith('operation-')) continue
+    const dir = join(logRoot, entry.name)
+    let files
+    try {
+      files = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const file of files) {
+      if (!file.isFile() || !file.name.endsWith('.log')) continue
+      const path = join(dir, file.name)
+      let text
+      try {
+        text = await readFile(path, 'utf8')
+      } catch {
+        continue
+      }
+      if (!packageMentioned(text, packageName)) continue
+      let time = 0
+      try {
+        time = (await stat(path)).mtimeMs
+      } catch { /* keep zero */ }
+      if (time > bestTime) {
+        bestTime = time
+        bestKey = `${entry.name}:${Math.round(time)}`
+      }
+      break
+    }
+  }
+  return bestKey
+}
+
+/**
+ * The profile's node_modules entry for our package (symlink/junction or
+ * directory). A reinstall or update recreates it, changing this signature;
+ * other plugins and ordinary restarts leave it alone.
+ */
+async function packageEntrySignature(profileDir, packageName) {
+  const entry = join(profileDir, 'node_modules', packageName)
+  try {
+    const info = await lstat(entry)
+    let target = ''
+    if (info.isSymbolicLink()) {
+      try {
+        target = await realpath(entry)
+      } catch { /* dangling link */ }
+    }
+    return [Math.round(info.ctimeMs), Math.round(info.mtimeMs), info.ino, target].join(':')
+  } catch {
+    return ''
+  }
+}
+
+/** Fallback when no plugin-manager log or package entry is available. */
+async function profileStamp(profileDir) {
+  const parts = []
+  for (const name of ['package.json', 'pnpm-lock.yaml']) {
+    try {
+      parts.push(`${name}:${Math.round((await stat(join(profileDir, name))).mtimeMs)}`)
+    } catch { /* absent */ }
+  }
+  return parts.join('|')
+}
+
+async function computeInstallIdentity() {
+  const pkg = await ownPackage()
+  const profileDir = await resolveProfileDir()
+  const operation = await latestInstallOperation(profileDir, pkg.name)
+  const entry = await packageEntrySignature(profileDir, pkg.name)
+  const stamp = operation === '' && entry === '' ? await profileStamp(profileDir) : ''
+  const installId = createHash('sha256')
+    .update(JSON.stringify({ name: pkg.name, version: pkg.version, operation, entry, stamp }))
+    .digest('hex')
+  return { profileDir, installId, version: pkg.version, operation, entry, stamp }
+}
+
+let installIdentityCache
+
+async function currentInstallIdentity() {
+  if (installIdentityCache === undefined) installIdentityCache = await computeInstallIdentity()
+  return installIdentityCache
+}
+
+function resetInstallIdentityCache() {
+  installIdentityCache = undefined
+}
+
+/**
+ * Consent is per profile and per installation: reinstall/update changes the
+ * identity (new operation log, recreated package entry, or new version), so the
+ * warning shows again while old connections and keys stay untouched.
+ */
+function consentSatisfied(doc, identity) {
+  if (!doc || doc.version !== CONSENT_VERSION) return false
+  const profiles = doc.profiles
+  if (profiles === null || typeof profiles !== 'object') return false
+  const record = profiles[identity.profileDir]
+  return record !== null && typeof record === 'object'
+    && record.installId === identity.installId
+    && typeof record.acceptedAt === 'string'
+}
+
 async function readConsent() {
+  const identity = await currentInstallIdentity()
   const doc = await readJson(CONSENT, undefined)
+  const accepted = consentSatisfied(doc, identity)
   return {
     version: CONSENT_VERSION,
-    required: !(doc && doc.version === CONSENT_VERSION && typeof doc.acceptedAt === 'string'),
-    acceptedAt: doc && typeof doc.acceptedAt === 'string' ? doc.acceptedAt : '',
+    required: !accepted,
+    acceptedAt: accepted ? doc.profiles[identity.profileDir].acceptedAt : '',
   }
 }
 
 async function acceptConsent() {
   await ensureRoot()
+  const identity = await currentInstallIdentity()
+  const doc = await readJson(CONSENT, undefined)
+  const previous = doc && doc.version === CONSENT_VERSION
+    && doc.profiles !== null && typeof doc.profiles === 'object' ? doc.profiles : {}
+  const profiles = { ...previous, [identity.profileDir]: { installId: identity.installId, acceptedAt: new Date().toISOString() } }
+  const kept = Object.entries(profiles)
+    .filter(([, record]) => record !== null && typeof record === 'object' && typeof record.installId === 'string')
+    .sort((left, right) => String(right[1].acceptedAt ?? '').localeCompare(String(left[1].acceptedAt ?? '')))
+    .slice(0, CONSENT_PROFILE_LIMIT)
   await writeFile(CONSENT, JSON.stringify({
     version: CONSENT_VERSION,
-    acceptedAt: new Date().toISOString(),
+    profiles: Object.fromEntries(kept),
   }, null, 2) + '\n', 'utf8')
   return { ok: true, version: CONSENT_VERSION }
 }
@@ -1979,6 +2160,7 @@ export const __internals = {
   sanitizeConnection,
   splitPublicKey,
   authorizedKeysContains,
+  authorizedKeyAddition,
   appendAuthorizedKey,
   publicKeyEntry,
   friendlyError,
@@ -2004,4 +2186,14 @@ export const __internals = {
   encodeRemoteFile,
   textFingerprint,
   detectEol,
+  ownPackage,
+  resolveProfileDir,
+  latestInstallOperation,
+  packageEntrySignature,
+  computeInstallIdentity,
+  currentInstallIdentity,
+  resetInstallIdentityCache,
+  consentSatisfied,
+  readConsent,
+  acceptConsent,
 }

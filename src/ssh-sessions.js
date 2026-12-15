@@ -244,6 +244,7 @@ export function startSshSessions(ctx, translate) {
       '<div style="font-size:17px;font-weight:600;margin:0 0 12px">' + t('sshConsentTitle') + '</div>',
       '<div style="font-size:13px;line-height:20px;opacity:.85">',
       '<p style="margin:0 0 10px">' + t('sshConsentIntro') + '</p>',
+      '<p style="margin:0 0 10px">' + t('sshConsentReinstall') + '</p>',
       '<p style="margin:0 0 10px">' + fmt(t('sshConsentStorage'), { path: '<code style="font-family:ui-monospace,Consolas,monospace">~/.dsh/bpnd-ide/ssh/</code>' }) + '</p>',
       '<p style="margin:0 0 10px">' + t('sshConsentUninstall') + '</p>',
       '<p style="margin:0 0 10px">' + t('sshConsentRights') + '</p>',
