@@ -190,14 +190,14 @@ export function startSshSessions(ctx, translate) {
     const dialog = doc.createElement('dialog')
     dialog.id = 'bpnd-ide-ssh-consent'
     dialog.style.cssText = [
-      'border:1px solid rgba(127,127,127,.35)',
+      'border:1px solid var(--bpnd-dialog-border,rgba(127,127,127,.35))',
       'border-radius:12px',
       'padding:0',
       'width:560px',
       'max-width:calc(100vw - 32px)',
-      'background:var(--dsw-alias-bg-elevated,#242424)',
+      'background:var(--bpnd-dialog-bg,Canvas)',
       'color:inherit',
-      'box-shadow:0 24px 70px rgba(0,0,0,.55)',
+      'box-shadow:var(--bpnd-dialog-shadow,0 24px 70px rgba(0,0,0,.55))',
     ].join(';')
     dialog.innerHTML = [
       '<div style="padding:22px 24px 18px">',
@@ -209,10 +209,10 @@ export function startSshSessions(ctx, translate) {
       '<p style="margin:0 0 10px">' + t('sshConsentRights') + '</p>',
       '<p style="margin:0">' + t('sshConsentKeys') + '</p>',
       '</div>',
-      '<div class="bpnd-ssh-consent-error" style="min-height:16px;font-size:12px;color:#e5534b;margin:12px 0 0"></div>',
+      '<div class="bpnd-ssh-consent-error" style="min-height:16px;font-size:12px;color:var(--bpnd-error,#d1242f);margin:12px 0 0"></div>',
       '</div>',
       '<div style="display:flex;justify-content:flex-end;padding:0 24px 20px">',
-      '<button type="button" class="bpnd-ssh-consent-ok" style="appearance:none;height:32px;padding:0 18px;border-radius:7px;border:1px solid transparent;background:#2f6feb;color:#fff;font:inherit;font-size:13px;cursor:pointer">' + t('sshConsentOk') + '</button>',
+      '<button type="button" class="bpnd-ssh-consent-ok" style="appearance:none;height:32px;padding:0 18px;border-radius:7px;border:1px solid transparent;background:var(--bpnd-primary,#2f6feb);color:#fff;font:inherit;font-size:13px;cursor:pointer">' + t('sshConsentOk') + '</button>',
       '</div>',
     ].join('')
     dialog.addEventListener('cancel', (event) => { event.preventDefault() })
@@ -235,7 +235,7 @@ export function startSshSessions(ctx, translate) {
       })
     }
     consentEl = dialog
-    doc.body.append(dialog)
+    shadow.append(dialog)
     try {
       dialog.showModal()
     } catch {
@@ -697,7 +697,7 @@ export function startSshSessions(ctx, translate) {
     shadow = host.attachShadow({ mode: 'open' })
     shadow.innerHTML = [
       '<style>',
-      ':host{display:block;}',
+      ':host{display:block;color-scheme:inherit;}',
       '*{box-sizing:border-box;}',
       '.wrap{height:100%;display:flex;flex-direction:column;color:inherit;font:inherit;',
       'border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);}',
@@ -713,9 +713,9 @@ export function startSshSessions(ctx, translate) {
       '.conn{padding:2px 0 4px;}',
       '.conn-line{display:flex;align-items:center;gap:7px;padding:0 8px 0 12px;min-width:0;}',
       '.dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.25;flex:0 0 auto;}',
-      '.dot.on{background:#3fb950;opacity:1;}',
-      '.dot.busy,.dot.warn{background:#d29922;opacity:1;}',
-      '.dot.err{background:#e5534b;opacity:1;}',
+      '.dot.on{background:var(--bpnd-ok,#3fb950);opacity:1;}',
+      '.dot.busy,.dot.warn{background:var(--bpnd-warn,#d29922);opacity:1;}',
+      '.dot.err{background:var(--bpnd-error,#e5534b);opacity:1;}',
       '.conn-main{display:flex;flex-direction:column;min-width:0;flex:1;}',
       '.name{font-size:13px;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.host{font-size:11px;line-height:15px;opacity:.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
@@ -726,14 +726,14 @@ export function startSshSessions(ctx, translate) {
       '.conn-del:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.conn-del[aria-disabled="true"]{opacity:.25;}',
       '.conn-del[aria-disabled="true"]:hover{opacity:.55;background:color-mix(in srgb,currentColor 8%,transparent);}',
-      '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid rgba(127,127,127,.3);background:rgba(24,27,35,.98);color:#e7eaf0;box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:12px;line-height:17px;}',
-      '.conn-error{padding:0 12px 0 25px;font-size:11px;line-height:15px;color:#e5534b;opacity:.9;}',
+      '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid var(--bpnd-pop-border,rgba(127,127,127,.3));background:var(--bpnd-pop-bg,Canvas);color:var(--bpnd-pop-fg,CanvasText);box-shadow:var(--bpnd-dialog-shadow,0 12px 32px rgba(0,0,0,.5));font-size:12px;line-height:17px;}',
+      '.conn-error{padding:0 12px 0 25px;font-size:11px;line-height:15px;color:var(--bpnd-error,#d1242f);opacity:.9;}',
       '.empty{padding:10px 12px;font-size:12px;line-height:18px;opacity:.55;}',
       '.list::-webkit-scrollbar{width:6px;}',
       '.list::-webkit-scrollbar-thumb{background:color-mix(in srgb,currentColor 18%,transparent);border-radius:3px;}',
       '[hidden]{display:none !important;}',
-      'dialog.modal{border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:10px;padding:0;width:380px;max-width:calc(100vw - 32px);background:var(--dsw-alias-bg-elevated,#242424);color:inherit;font:inherit;box-shadow:0 18px 50px rgba(0,0,0,.45);}',
-      'dialog.modal::backdrop{background:rgba(0,0,0,.45);}',
+      'dialog.modal{border:1px solid var(--bpnd-dialog-border,rgba(127,127,127,.35));border-radius:10px;padding:0;width:380px;max-width:calc(100vw - 32px);background:var(--bpnd-dialog-bg,Canvas);color:inherit;font:inherit;box-shadow:var(--bpnd-dialog-shadow,0 18px 50px rgba(0,0,0,.45));}',
+      'dialog.modal::backdrop{background:var(--bpnd-backdrop,rgba(0,0,0,.45));}',
       '.card{padding:16px;}',
       '.card-title{font-size:14px;font-weight:600;margin:0 0 12px;}',
       '.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px;}',
@@ -746,19 +746,20 @@ export function startSshSessions(ctx, translate) {
       '.pwd-eye:hover,.pwd-eye[aria-pressed="true"]{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.auth{display:flex;gap:14px;margin:4px 0 12px;font-size:13px;}',
       '.auth label,.key-mode label{display:flex;align-items:center;gap:6px;cursor:pointer;}',
+      '.auth input,.key-mode input,.del-check input{accent-color:var(--bpnd-accent,#2f6feb);}',
       '.key-box{border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:8px;padding:10px 10px 0;margin-bottom:8px;}',
       '.key-mode{display:flex;gap:14px;font-size:12px;margin:2px 0 10px;}',
       '.hint{font-size:11px;line-height:16px;opacity:.55;margin:0 0 8px;}',
-      '.form-error{min-height:16px;font-size:12px;color:#e5534b;margin-bottom:8px;}',
+      '.form-error{min-height:16px;font-size:12px;color:var(--bpnd-error,#d1242f);margin-bottom:8px;}',
       '.form-status{min-height:16px;font-size:12px;opacity:.7;margin-bottom:6px;}',
       '.form-status:empty{display:none;}',
       '.actions{display:flex;justify-content:flex-end;gap:8px;}',
       '.btn{appearance:none;height:30px;padding:0 12px;border-radius:6px;cursor:pointer;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:transparent;color:inherit;}',
       '.btn:hover{background:color-mix(in srgb,currentColor 8%,transparent);}',
-      '.btn.primary{border-color:transparent;background:#2f6feb;color:#fff;}',
-      '.btn.primary:hover{background:#3b7bf7;}',
-      '.btn.danger{border-color:transparent;background:#c93c37;color:#fff;}',
-      '.btn.danger:hover{background:#d94a45;}',
+      '.btn.primary{border-color:transparent;background:var(--bpnd-primary,#2f6feb);color:#fff;}',
+      '.btn.primary:hover{background:var(--bpnd-primary-hover,#3b7bf7);}',
+      '.btn.danger{border-color:transparent;background:var(--bpnd-danger,#c93c37);color:#fff;}',
+      '.btn.danger:hover{background:var(--bpnd-danger-hover,#d94a45);}',
       '.btn:disabled{opacity:.45;cursor:default;}',
       '.del-check{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:17px;margin:10px 0 4px;opacity:.85;}',
       '.del-check input{margin:2px 0 0;}',
