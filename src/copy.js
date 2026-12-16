@@ -118,8 +118,24 @@ export function createSftpProvider(remote) {
       await call(sftp, 'writeFile', path, bytes)
     },
     async mkdir(path) {
-      const value = String(path).replace(/\/+$/u, '')
-      if (value === '' || value === '/') return
+      const value = String(path).replace(/^\/([A-Za-z]:\/)/u, '$1').replace(/\/+$/u, '')
+      // A drive root is already a directory and must never be passed to
+      // `mkdir`: Windows OpenSSH answers that with a permission error.
+      if (value === '' || value === '/' || /^[A-Za-z]:$/u.test(value)) return
+      const drive = /^([A-Za-z]:)\//u.exec(value)
+      if (drive !== null) {
+        const parts = value.slice(drive[1].length + 1).split('/').filter(Boolean)
+        let current = drive[1]
+        for (const part of parts) {
+          current = `${current}/${part}`
+          try {
+            await call(sftp, 'mkdir', current)
+          } catch (error) {
+            if (error?.code !== 4 && error?.code !== 11) throw error
+          }
+        }
+        return
+      }
       const absolute = value.startsWith('/')
       const parts = value.split('/').filter(Boolean)
       let current = absolute ? '/' : ''

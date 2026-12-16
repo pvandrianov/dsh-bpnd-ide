@@ -27,8 +27,12 @@ function quotedParts(token) {
 }
 
 function maskToken(token) {
-  const parts = quotedParts(token)
-  return `${parts.quote}${REDACTED}${parts.quote}`
+  const text = String(token)
+  const first = text[0]
+  const last = text[text.length - 1]
+  const prefix = first === '"' || first === "'" ? first : ''
+  const suffix = last === '"' || last === "'" ? last : ''
+  return `${prefix}${REDACTED}${suffix}`
 }
 
 function redactPem(text) {

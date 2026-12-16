@@ -23,6 +23,10 @@ const commands = [
 for (const [command, secret] of commands) {
   masked(redactCommandText(command), secret)
 }
+assert.equal(
+  redactCommandText('echo "mysql -u root -p s3cr3tValue"'),
+  'echo "mysql -u root -p [REDACTED]"',
+)
 
 const output = [
   ['DB_PASSWORD=s3cr3tValue\n', 's3cr3tValue'],
@@ -79,6 +83,48 @@ masked(redactOutputText('{"mcpServers":{"github":{"env":{"GITHUB_PERSONAL_ACCESS
 masked(redactOutputText('{"headers":{"X-API-Key":"s3cr3tValue"}}\n'), 's3cr3tValue')
 masked(redactOutputText('DATABASE_URL=postgres://user:s3cr3tValue@db/app\n'), 's3cr3tValue')
 masked(redactOutputText('//registry.npmjs.org/:_authToken=s3cr3tValue\n'), 's3cr3tValue')
+
+const mcpConfig = `{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github", "--token", "mcpargsecret"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "mcpgithubsecret" }
+    },
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://user:mcppostgressecret@localhost/db"]
+    },
+    "remote": {
+      "url": "https://mcp.example.test/sse",
+      "headers": {
+        "Authorization": "Bearer mcpserversecret",
+        "X-API-Key": "mcpapikeysecret"
+      }
+    }
+  }
+}`
+const mcpRedacted = redactOutputText(mcpConfig)
+for (const secret of [
+  'mcpargsecret', 'mcpgithubsecret', 'mcppostgressecret',
+  'mcpserversecret', 'mcpapikeysecret',
+]) {
+  assert.equal(mcpRedacted.includes(secret), false, `MCP secret leaked: ${secret}\n${mcpRedacted}`)
+}
+assert.match(mcpRedacted, /"GITHUB_PERSONAL_ACCESS_TOKEN": "\[REDACTED\]"/u)
+assert.match(mcpRedacted, /"Authorization": "\[REDACTED\]"/u)
+assert.match(mcpRedacted, /"X-API-Key": "\[REDACTED\]"/u)
+
+const awsRedacted = redactOutputText([
+  '[default]',
+  'aws_access_key_id = AKIAIOSFODNN7EXAMPLE',
+  'aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+  'aws_session_token = sessionsecretvalue',
+  '',
+].join('\n'))
+assert.equal(awsRedacted.includes('AKIAIOSFODNN7EXAMPLE'), false)
+assert.equal(awsRedacted.includes('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'), false)
+assert.equal(awsRedacted.includes('sessionsecretvalue'), false)
 
 // Provider endpoints and model names are configuration, not secrets.
 assert.equal(

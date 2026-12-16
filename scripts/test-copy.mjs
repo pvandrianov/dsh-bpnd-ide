@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { copyItem, createLocalProvider, scanCopy } from '../src/copy.js'
+import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from '../src/copy.js'
 
 const base = await mkdtemp(join(tmpdir(), 'bpnd-copy-'))
 const source = join(base, 'src')
@@ -46,4 +46,37 @@ try {
   console.log('ok   copy scan, merge, conflict and replace-all')
 } finally {
   await rm(base, { recursive: true, force: true })
+}
+
+// Windows OpenSSH rejects `mkdir C:` with a permission error, even though the
+// drive root already exists. A copy into a Windows folder must not ask for it.
+{
+  const mkdirs = []
+  const writes = []
+  const sftp = {
+    mkdir(path, callback) {
+      mkdirs.push(path)
+      if (path === 'C:') {
+        callback(Object.assign(new Error('permission denied'), { code: 3 }))
+        return
+      }
+      callback(Object.assign(new Error('already exists'), { code: 4 }))
+    },
+    writeFile(path, bytes, callback) {
+      writes.push({ path, text: bytes.toString('utf8') })
+      callback(null)
+    },
+  }
+  const provider = createSftpProvider({ sftp })
+  await provider.write('C:/Users/Pasha/Documents/PLUGIN.md', Buffer.from('hello'))
+  await provider.write('/C:/Users/Pasha/Documents/other.md', Buffer.from('world'))
+  assert.equal(mkdirs.includes('C:'), false)
+  assert.equal(mkdirs.includes('/C:'), false)
+  assert.deepEqual(writes, [
+    { path: 'C:/Users/Pasha/Documents/PLUGIN.md', text: 'hello' },
+    { path: '/C:/Users/Pasha/Documents/other.md', text: 'world' },
+  ])
+  await provider.mkdir('C:/')
+  assert.equal(mkdirs.filter((path) => path === 'C:').length, 0)
+  console.log('ok   Windows SFTP parent creation skips the drive root')
 }
