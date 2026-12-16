@@ -10,7 +10,7 @@
  */
 import { createRequire } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile, rename } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1916,6 +1916,288 @@ export function execLogSnapshot(sinceId, workspace) {
   return index < 0 ? log.slice() : log.slice(index + 1)
 }
 
+const AGENT_LOG_DIR = '.dsh-bpnd-agent-logs'
+const AGENT_LOG_STATE = 'agent-log.json'
+
+/** Per-workspace logging state: enabled flag and stable connection folder names. */
+const agentLogState = { cache: undefined, load: undefined, lock: Promise.resolve() }
+
+function withAgentLogLock(task) {
+  const run = agentLogState.lock.then(task, task)
+  agentLogState.lock = run.then(() => undefined, () => undefined)
+  return run
+}
+
+async function agentLogStatePath() {
+  return join(await resolveProfileDir(), 'bpnd-ide', AGENT_LOG_STATE)
+}
+
+async function loadAgentLogState() {
+  if (agentLogState.cache !== undefined) return agentLogState.cache
+  if (agentLogState.load !== undefined) return await agentLogState.load
+  agentLogState.load = (async () => {
+    let raw
+    try {
+      raw = JSON.parse(await readFile(await agentLogStatePath(), 'utf8'))
+    } catch {
+      raw = undefined
+    }
+    const state = { workspaces: {}, noticeSeen: false }
+    if (raw !== null && typeof raw === 'object' && raw.noticeSeen === true) state.noticeSeen = true
+    if (raw !== null && typeof raw === 'object' && raw.workspaces !== null
+      && typeof raw.workspaces === 'object' && !Array.isArray(raw.workspaces)) {
+      for (const [key, value] of Object.entries(raw.workspaces)) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+        const folders = {}
+        if (value.folders !== null && typeof value.folders === 'object' && !Array.isArray(value.folders)) {
+          for (const [id, folder] of Object.entries(value.folders)) {
+            if (typeof id === 'string' && typeof folder === 'string' && folder !== '') folders[id] = folder
+          }
+        }
+        state.workspaces[key] = { enabled: value.enabled === true, folders }
+      }
+    }
+    agentLogState.cache = state
+    return state
+  })()
+  return await agentLogState.load
+}
+
+async function saveAgentLogState() {
+  const state = await loadAgentLogState()
+  const file = await agentLogStatePath()
+  const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(temporary, JSON.stringify(state, null, 2), 'utf8')
+    await rename(temporary, file)
+  } catch (error) {
+    try { await rm(temporary, { force: true }) } catch { /* never created */ }
+    throw error
+  }
+}
+
+function ensureAgentLogWorkspace(state, key) {
+  let entry = state.workspaces[key]
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+    entry = { enabled: true, folders: {} }
+    state.workspaces[key] = entry
+  }
+  if (entry.folders === null || typeof entry.folders !== 'object' || Array.isArray(entry.folders)) {
+    entry.folders = {}
+  }
+  return entry
+}
+
+/** Missing per-project state means the new default: logging is on. */
+function agentLogEnabledFor(state, key) {
+  const entry = state.workspaces[key]
+  return entry === undefined || entry.enabled !== false
+}
+
+/** One safe directory component for the hidden agent-log tree. */
+function agentLogSegment(value, fallback) {
+  let text = String(value ?? '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/[. ]+$/gu, '')
+  if (text === '') text = fallback
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(text)) text = `_${text}`
+  const chars = Array.from(text)
+  if (chars.length > 60) text = chars.slice(0, 60).join('').replace(/[. ]+$/gu, '') || fallback
+  return text
+}
+
+async function agentLogFolder(state, workspace, connection) {
+  const key = workspaceKey(workspace)
+  const entry = ensureAgentLogWorkspace(state, key)
+  const id = connection.id
+  const known = entry.folders[id]
+  if (typeof known === 'string' && known !== '') return known
+  const title = agentLogSegment(connection.title || connection.host || id, 'session')
+  const user = agentLogSegment(connection.user || 'user', 'user')
+  const host = agentLogSegment(connection.host || 'host', 'host')
+  const base = `${title}_${user}@${host}`
+  const used = new Set(Object.entries(entry.folders)
+    .filter(([other]) => other !== id)
+    .map(([, value]) => value.toLowerCase()))
+  const name = used.has(base.toLowerCase()) ? `${base}_${id.slice(0, 8)}` : base
+  entry.folders[id] = name
+  await saveAgentLogState()
+  return name
+}
+
+function agentLogLocalStamp(iso) {
+  let date = new Date(iso)
+  if (Number.isNaN(date.getTime())) date = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return {
+    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    time: `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`,
+  }
+}
+
+function formatAgentLogEntry(entry, connection) {
+  const command = `${entry.sudo === true ? 'sudo ' : ''}${entry.command}`
+  const title = connection?.title ?? entry.connectionId
+  const endpoint = `${connection?.user ?? ''}@${connection?.host ?? ''}`
+  const duration = Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))
+  const lines = [
+    `$ ${command}`,
+    `connection: ${title}`,
+    `user: ${endpoint}`,
+    `started: ${entry.startedAt}`,
+    `finished: ${entry.finishedAt}`,
+    `exit: ${entry.code === null || entry.code === undefined ? 'null' : entry.code}`,
+    `duration_ms: ${Number.isFinite(duration) ? duration : 0}`,
+  ]
+  if (entry.error !== undefined) lines.push(`error: ${entry.error}`)
+  if (typeof entry.message === 'string' && entry.message !== '') lines.push(`message: ${entry.message}`)
+  lines.push(`truncated: ${entry.truncated === true}`)
+  lines.push('stdout:')
+  lines.push(entry.stdout ?? '')
+  lines.push('stderr:')
+  lines.push(entry.stderr ?? '')
+  lines.push('---')
+  return lines.join('\n') + '\n'
+}
+
+async function writeAgentLogEntryLocked(state, workspace, entry) {
+  const connection = await getConnection(entry.connectionId)
+  const identity = connection ?? {
+    id: entry.connectionId,
+    title: entry.connectionId,
+    user: '',
+    host: '',
+  }
+  const folder = await agentLogFolder(state, workspace, identity)
+  const directory = join(workspace, AGENT_LOG_DIR, folder)
+  const stamp = agentLogLocalStamp(entry.finishedAt)
+  await mkdir(directory, { recursive: true })
+  let files = []
+  try {
+    files = await readdir(directory, { withFileTypes: true })
+  } catch {
+    files = []
+  }
+  const names = files
+    .filter((item) => item.isFile() && item.name.startsWith(`${stamp.date}_`) && item.name.endsWith('.log'))
+    .map((item) => item.name)
+    .sort()
+  const file = join(directory, names.length > 0 ? names[names.length - 1] : `${stamp.date}_${stamp.time}.log`)
+  await appendFile(file, formatAgentLogEntry(entry, identity), 'utf8')
+}
+
+async function logAgentEntry(entry) {
+  try {
+    if (entry === null || typeof entry !== 'object' || entry.logged === true) return false
+    const key = workspaceKey(entry.workspace)
+    if (key === '') return false
+    return await withAgentLogLock(async () => {
+      const state = await loadAgentLogState()
+      if (!agentLogEnabledFor(state, key) || entry.logged === true) return false
+      await writeAgentLogEntryLocked(state, entry.workspace, entry)
+      entry.logged = true
+      return true
+    })
+  } catch (error) {
+    console.warn('[bpnd-ide] agent log write failed:', error)
+    return false
+  }
+}
+
+async function importAgentLogIdsLocked(state, workspace, ids) {
+  const key = workspaceKey(workspace)
+  const log = execLogs.get(key) ?? []
+  const byId = new Map()
+  for (const entry of log) {
+    if (entry !== null && typeof entry === 'object' && typeof entry.id === 'string') byId.set(entry.id, entry)
+  }
+  const written = []
+  const failed = []
+  const skipped = []
+  for (const id of ids) {
+    const entry = byId.get(id)
+    if (entry === undefined || entry.logged === true || entry.running === true || entry.awaitingPassword === true) {
+      skipped.push(id)
+      continue
+    }
+    try {
+      await writeAgentLogEntryLocked(state, workspace, entry)
+      entry.logged = true
+      written.push(id)
+    } catch (error) {
+      console.warn('[bpnd-ide] agent log import failed:', error)
+      failed.push(id)
+    }
+  }
+  return { written, failed, skipped }
+}
+
+async function agentLogAction(body) {
+  const workspace = await canonicalWorkspace(body?.workspace)
+  if (workspace === '') {
+    return { ok: false, code: 'workspace-required', message: 'Не указан проект' }
+  }
+  const key = workspaceKey(workspace)
+  const op = typeof body?.op === 'string' ? body.op : ''
+  if (op === 'get') {
+    const state = await loadAgentLogState()
+    return {
+      ok: true,
+      text: JSON.stringify({
+        ok: true,
+        enabled: agentLogEnabledFor(state, key),
+        notice: state.noticeSeen !== true,
+      }),
+    }
+  }
+  if (op === 'set') {
+    if (typeof body.enabled !== 'boolean') {
+      return { ok: false, code: 'invalid-request', message: 'Некорректный запрос' }
+    }
+    return await withAgentLogLock(async () => {
+      const state = await loadAgentLogState()
+      if (body.enabled === true) {
+        const log = execLogs.get(key) ?? []
+        if (log.some((entry) => entry !== null && typeof entry === 'object' && entry.running === true)) {
+          return { ok: false, code: 'busy', message: 'Идёт выполнение команды' }
+        }
+      }
+      const entry = ensureAgentLogWorkspace(state, key)
+      entry.enabled = body.enabled
+      await saveAgentLogState()
+      return {
+        ok: true,
+        text: JSON.stringify({ ok: true, enabled: entry.enabled }),
+      }
+    })
+  }
+  if (op === 'import') {
+    const ids = Array.isArray(body.ids)
+      ? body.ids.filter((id) => typeof id === 'string' && id !== '')
+      : []
+    return await withAgentLogLock(async () => {
+      const state = await loadAgentLogState()
+      if (!agentLogEnabledFor(state, key)) {
+        return { ok: false, code: 'not-enabled', message: 'Логирование выключено' }
+      }
+      const result = await importAgentLogIdsLocked(state, workspace, ids)
+      return { ok: true, text: JSON.stringify({ ok: true, ...result }) }
+    })
+  }
+  if (op === 'notice') {
+    return await withAgentLogLock(async () => {
+      const state = await loadAgentLogState()
+      state.noticeSeen = true
+      await saveAgentLogState()
+      return { ok: true, text: JSON.stringify({ ok: true, notice: false }) }
+    })
+  }
+  return { ok: false, code: 'invalid-request', message: 'Неизвестная операция' }
+}
+
 /** Connection ids currently attached to one canonical workspace. */
 async function attachedConnectionIds(workspace) {
   if (workspace === '') return new Set()
@@ -2040,17 +2322,20 @@ async function runEntry(entry, record, command, timeoutMs) {
   const result = await runRemoteCommand(record, command, { timeoutMs })
   if (!result.ok) {
     failEntry(entry, result.code ?? 'exec-failed', result.message)
+    await logAgentEntry(entry)
     return { ok: false, code: result.code ?? 'exec-failed', message: result.message }
   }
   applyExecResult(entry, result)
+  await logAgentEntry(entry)
   return execResultResponse(entry)
 }
 
 function armSudoTimeout(entryId, pending) {
   pending.timer = setTimeout(() => {
-    pendingSudo.delete(entryId)
-    failEntry(pending.entry, 'sudo-password-timeout', 'Пароль sudo не введён')
-    pending.resolve({ ok: false, code: 'sudo-password-timeout', message: 'Пароль sudo не введён' })
+      pendingSudo.delete(entryId)
+      failEntry(pending.entry, 'sudo-password-timeout', 'Пароль sudo не введён')
+      void logAgentEntry(pending.entry)
+      pending.resolve({ ok: false, code: 'sudo-password-timeout', message: 'Пароль sudo не введён' })
   }, SUDO_WAIT_MS)
 }
 
@@ -2087,6 +2372,7 @@ export async function execAction(id, payload) {
     running: true,
     awaitingPassword: false,
     timeoutMs,
+    logged: false,
   }
   recordExec(entry)
   if (!sudo) return await runEntry(entry, record, command, timeoutMs)
@@ -2127,6 +2413,7 @@ export async function submitSudoPassword(entryId, password, workspace) {
     clearTimeout(pending.timer)
     pendingSudo.delete(entryId)
     failEntry(entry, result.code ?? 'exec-failed', result.message)
+    await logAgentEntry(entry)
     resolve({ ok: false, code: result.code ?? 'exec-failed', message: result.message })
     return { ok: false, code: result.code ?? 'exec-failed', message: result.message }
   }
@@ -2139,6 +2426,7 @@ export async function submitSudoPassword(entryId, password, workspace) {
   pendingSudo.delete(entryId)
   entry.awaitingPassword = false
   applyExecResult(entry, result)
+  await logAgentEntry(entry)
   resolve(execResultResponse(entry))
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
@@ -2155,6 +2443,7 @@ export async function cancelSudoPassword(entryId, workspace) {
   clearTimeout(pending.timer)
   pendingSudo.delete(entryId)
   failEntry(pending.entry, 'cancelled', 'Ввод пароля отменён')
+  await logAgentEntry(pending.entry)
   pending.resolve({ ok: false, code: 'cancelled', message: 'Ввод пароля отменён' })
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
@@ -2165,6 +2454,7 @@ function cancelPendingSudo(connectionId, code, message) {
     clearTimeout(pending.timer)
     pendingSudo.delete(entryId)
     failEntry(pending.entry, code, message)
+    void logAgentEntry(pending.entry)
     pending.resolve({ ok: false, code, message })
   }
 }
@@ -2277,6 +2567,7 @@ async function handle(action, body) {
         : execLogSnapshot(body.sinceId, workspace).filter((entry) => attached.has(entry.connectionId))
       return { ok: true, text: JSON.stringify({ entries }) }
     }
+    case 'agent-log': return await agentLogAction(body)
     case 'exec-sudo': {
       return await submitSudoPassword(body.entryId, body.password, body.workspace)
     }
@@ -2359,6 +2650,7 @@ export const __internals = {
   fsAction,
   execAction,
   execLogSnapshot,
+  agentLogAction,
   submitSudoPassword,
   cancelSudoPassword,
   resolveRemotePath,

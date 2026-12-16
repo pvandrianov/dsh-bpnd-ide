@@ -119,6 +119,7 @@ export function startSshSessions(ctx, translate) {
   let editHasKey = false
   let connPopEl = null
   let connPopTimer = 0
+  let connPopFadeTimer = 0
   let consentEl = null
   let consentErrorEl = null
   let pendingConnect = null
@@ -573,7 +574,7 @@ export function startSshSessions(ctx, translate) {
     input.type = visible ? 'text' : 'password'
     button.setAttribute('aria-pressed', visible ? 'true' : 'false')
     const label = t(visible ? 'sshHidePassword' : 'sshShowPassword')
-    button.title = label
+    button.setAttribute('data-bpnd-tip', label)
     button.setAttribute('aria-label', label)
   }
 
@@ -679,10 +680,32 @@ export function startSshSessions(ctx, translate) {
       window.clearTimeout(connPopTimer)
       connPopTimer = 0
     }
+    if (connPopFadeTimer) {
+      window.clearTimeout(connPopFadeTimer)
+      connPopFadeTimer = 0
+    }
     if (connPopEl !== null) {
       connPopEl.remove()
       connPopEl = null
     }
+  }
+
+  function fadeOutConnNotice() {
+    if (connPopTimer) {
+      window.clearTimeout(connPopTimer)
+      connPopTimer = 0
+    }
+    if (connPopEl === null) return
+    connPopEl.classList.remove('is-visible')
+    if (connPopFadeTimer) window.clearTimeout(connPopFadeTimer)
+    const pop = connPopEl
+    connPopFadeTimer = window.setTimeout(() => {
+      connPopFadeTimer = 0
+      if (connPopEl === pop) {
+        pop.remove()
+        connPopEl = null
+      }
+    }, 220)
   }
 
   function showConnNotice(anchor, text) {
@@ -705,7 +728,9 @@ export function startSshSessions(ctx, translate) {
       pop.style.transform = 'translateY(-100%)'
     }
     connPopEl = pop
-    connPopTimer = window.setTimeout(hideConnNotice, 4000)
+    void pop.offsetWidth
+    pop.classList.add('is-visible')
+    connPopTimer = window.setTimeout(fadeOutConnNotice, 4000)
   }
 
   async function confirmDelete() {
@@ -910,15 +935,15 @@ export function startSshSessions(ctx, translate) {
       const deleteLabel = escapeHtml(active ? t('sshDeleteBlocked') : t('sshDelete'))
       const deleteAttrs = active
         ? 'aria-disabled="true" aria-label="' + deleteLabel + '"'
-        : 'title="' + deleteLabel + '" aria-label="' + deleteLabel + '"'
+        : 'data-bpnd-tip="' + deleteLabel + '" aria-label="' + deleteLabel + '"'
       const editBusy = connection.state === 'connected' || connection.state === 'connecting'
         || connection.state === 'reconnecting'
       const editLabel = escapeHtml(editBusy ? t('sshEditBlocked') : t('sshEdit'))
       const editAttrs = editBusy
         ? 'aria-disabled="true" aria-label="' + editLabel + '"'
-        : 'title="' + editLabel + '" aria-label="' + editLabel + '"'
+        : 'data-bpnd-tip="' + editLabel + '" aria-label="' + editLabel + '"'
       return [
-        '<div class="conn" data-id="' + escapeHtml(connection.id) + '" title="' + escapeHtml(titleText) + '">',
+        '<div class="conn" data-id="' + escapeHtml(connection.id) + '" data-bpnd-tip="' + escapeHtml(titleText) + '">',
         '<div class="conn-line">',
         '<span class="dot ' + info.dot + '"></span>',
         '<span class="conn-main">',
@@ -1008,8 +1033,7 @@ export function startSshSessions(ctx, translate) {
       '.host{font-size:11px;line-height:15px;opacity:.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.conn-act{appearance:none;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:transparent;color:inherit;height:22px;padding:0 7px;border-radius:5px;font:inherit;font-size:11px;line-height:20px;cursor:pointer;white-space:nowrap;flex:0 0 auto;}',
       '.conn-act:hover{background:color-mix(in srgb,currentColor 9%,transparent);}',
-      '.conn-del{appearance:none;border:0;background:transparent;color:inherit;width:22px;height:22px;margin-right:2px;border-radius:4px;cursor:pointer;opacity:0;font-size:14px;line-height:22px;flex:0 0 auto;}',
-      '.conn:hover .conn-del{opacity:.5;}',
+      '.conn-del{appearance:none;border:0;background:transparent;color:inherit;width:22px;height:22px;margin-right:2px;border-radius:4px;cursor:pointer;opacity:.5;font-size:14px;line-height:22px;flex:0 0 auto;}',
       '.conn-del:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.conn-del[aria-disabled="true"]{opacity:.25;}',
       '.conn-del[aria-disabled="true"]:hover{opacity:.55;background:color-mix(in srgb,currentColor 8%,transparent);}',
@@ -1018,7 +1042,8 @@ export function startSshSessions(ctx, translate) {
       '.conn-edit:hover{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent);}',
       '.conn-edit[aria-disabled="true"],.conn:hover .conn-edit[aria-disabled="true"]{opacity:.2;}',
       '.conn-edit[aria-disabled="true"]:hover{opacity:.4;background:color-mix(in srgb,currentColor 8%,transparent);}',
-      '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid var(--bpnd-pop-border,rgba(127,127,127,.3));background:var(--bpnd-pop-bg,Canvas);color:var(--bpnd-pop-fg,CanvasText);box-shadow:var(--bpnd-dialog-shadow,0 12px 32px rgba(0,0,0,.5));font-size:12px;line-height:17px;}',
+      '.conn-pop{position:fixed;z-index:2147483647;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid var(--bpnd-pop-border,rgba(127,127,127,.3));background:var(--bpnd-pop-bg,Canvas);color:var(--bpnd-pop-fg,CanvasText);box-shadow:var(--bpnd-dialog-shadow,0 12px 32px rgba(0,0,0,.5));font-size:12px;line-height:17px;opacity:0;transition:opacity .18s ease;}',
+      '.conn-pop.is-visible{opacity:1;}',
       '.conn-error{padding:0 12px 0 25px;font-size:11px;line-height:15px;color:var(--bpnd-error,#d1242f);opacity:.9;}',
       '.empty{padding:10px 12px;font-size:12px;line-height:18px;opacity:.55;}',
       '.list::-webkit-scrollbar{width:6px;}',
@@ -1059,7 +1084,7 @@ export function startSshSessions(ctx, translate) {
       '.btn:disabled{opacity:.45;cursor:default;}',
       '.del-check{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:17px;margin:10px 0 4px;opacity:.85;}',
       '.del-check input{margin:2px 0 0;}',
-      '.hk-text{white-space:pre-wrap;font-size:12px;line-height:18px;opacity:.8;margin-bottom:10px;word-break:break-all;}',
+      '.hk-text{white-space:pre-wrap;font-size:12px;line-height:18px;opacity:.8;margin-bottom:10px;overflow-wrap:anywhere;}',
       '</style>',
       '<div class="wrap">',
       '<div class="head" role="button" tabindex="0" aria-expanded="true">',
@@ -1067,7 +1092,7 @@ export function startSshSessions(ctx, translate) {
       '<span class="title">' + escapeHtml(t('sshTitle')) + '</span>',
       '<span class="count">0</span>',
       '<span class="grow"></span>',
-      '<button class="add" type="button" title="' + escapeHtml(t('sshAdd')) + '">+</button>',
+      '<button class="add" type="button" data-bpnd-tip="' + escapeHtml(t('sshAdd')) + '" aria-label="' + escapeHtml(t('sshAdd')) + '">+</button>',
       '</div>',
       '<div class="body"><div class="list" role="tree"></div></div>',
       '</div>',
@@ -1104,17 +1129,17 @@ export function startSshSessions(ctx, translate) {
       '<div class="card">',
       '<div class="card-title connect-title">' + escapeHtml(t('sshConnect')) + '</div>',
       '<label class="field row-login"><span>' + escapeHtml(t('sshLogin')) + '</span><input class="c-login" autocomplete="username"></label>',
-      '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><span class="pwd-wrap"><input class="c-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
+      '<label class="field row-password"><span>' + escapeHtml(t('sshPassword')) + '</span><span class="pwd-wrap"><input class="c-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" data-bpnd-tip="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '<div class="row-key">',
       '<div class="hint key-hint"></div>',
       '<div class="field"><span>' + escapeHtml(t('sshKeyOtherFile')) + '</span>',
       '<div class="file-pick"><input class="c-key" type="file" hidden><button class="btn c-key-btn" type="button">' + escapeHtml(t('sshChooseFile')) + '</button><div class="file-pick-name c-key-name">' + escapeHtml(t('sshNoFile')) + '</div></div></div>',
-      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><span class="pwd-wrap"><input class="c-passphrase" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshKeyPassphrase')) + '</span><span class="pwd-wrap"><input class="c-passphrase" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" data-bpnd-tip="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '</div>',
       '<div class="key-bootstrap" hidden>',
       '<div class="hint">' + escapeHtml(t('sshBootstrapHint')) + '</div>',
       '<label class="field"><span>' + escapeHtml(t('sshLogin')) + '</span><input class="b-login" autocomplete="username"></label>',
-      '<label class="field"><span>' + escapeHtml(t('sshBootstrapPassword')) + '</span><span class="pwd-wrap"><input class="b-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" title="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
+      '<label class="field"><span>' + escapeHtml(t('sshBootstrapPassword')) + '</span><span class="pwd-wrap"><input class="b-password" type="password" autocomplete="off"><button class="pwd-eye" type="button" aria-pressed="false" data-bpnd-tip="' + escapeHtml(t('sshShowPassword')) + '" aria-label="' + escapeHtml(t('sshShowPassword')) + '"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></span></label>',
       '<div class="form-error b-error"></div>',
       '<div class="actions">',
       '<button class="btn b-go" type="button">' + escapeHtml(t('sshBootstrapGo')) + '</button>',

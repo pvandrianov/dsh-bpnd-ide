@@ -71,7 +71,22 @@ window.__ModuleLoader__.load({
 
   factory(require) {
     const React = require('react')
-    const h = React.createElement
+    const createElement = React.createElement
+    /**
+     * DOM `title` props of the plugin become fading tooltips (`data-bpnd-tip`)
+     * so the browser never paints its own instant tooltip. An iframe keeps its
+     * native title: there it is the frame's accessible document name.
+     */
+    const h = (type, props, ...children) => {
+      if (typeof type !== 'string' || type === 'iframe' || props == null
+        || typeof props.title !== 'string' || props.title === '') {
+        return createElement(type, props, ...children)
+      }
+      const { title, ...rest } = props
+      const next = { ...rest, 'data-bpnd-tip': title }
+      if (next['aria-label'] === undefined) next['aria-label'] = title
+      return createElement(type, next, ...children)
+    }
     const { useState, useEffect, useCallback, useMemo, useRef } = React
 
     const NS = 'bpnd-ide'
@@ -145,6 +160,11 @@ window.__ModuleLoader__.load({
       if (parts.some((part) => ALWAYS_HIDDEN.has(part))) return 'never'
       if (!showHidden && parts.some((part) => part.startsWith('.'))) return 'filtered'
       return null
+    }
+
+    /** Whether one tree entry passes the hidden-files filter. */
+    function visibleTreeEntry(entry, showHidden) {
+      return !ALWAYS_HIDDEN.has(entry.name) && (showHidden || !entry.name.startsWith('.'))
     }
 
     /**
@@ -531,6 +551,19 @@ window.__ModuleLoader__.load({
         agentLogFold: 'Collapse output',
         agentLogUnfold: 'Show output',
         agentLogSessions: 'Sessions with commands',
+        agentLogCopyCommand: 'Copy command',
+        agentLogCopyOutput: 'Copy command with output',
+        agentLogCopyAll: 'Copy all',
+        agentLogEnable: 'Enable command logging',
+        agentLogDisable: 'Disable command logging',
+        agentLogToggleBusy: 'Logging cannot be changed while a command is running',
+        agentLogImportTitle: 'Enable command logging?',
+        agentLogImportText: 'All tabs of the pane contain {count} commands not yet in the log. Add all of them?',
+        agentLogImportAll: 'Add all and enable',
+        agentLogImportNew: 'Only new commands',
+        agentLogImportProgress: 'Adding commands to the log…',
+        agentLogBadge: 'LOG',
+        agentLogNotice: 'Command logging is on by default. Logs are saved to .dsh-bpnd-agent-logs in the project root.',
         railLabel: 'Panel windows',
         sudoTitle: 'Sudo password',
         sudoHint: 'Used once for this command. Not saved and never shown in the chat.',
@@ -881,6 +914,19 @@ window.__ModuleLoader__.load({
         agentLogFold: 'Свернуть вывод',
         agentLogUnfold: 'Показать вывод',
         agentLogSessions: 'Сессии с командами',
+        agentLogCopyCommand: 'Копировать команду',
+        agentLogCopyOutput: 'Копировать команду с выводом',
+        agentLogCopyAll: 'Скопировать всё',
+        agentLogEnable: 'Включить логирование команд',
+        agentLogDisable: 'Выключить логирование команд',
+        agentLogToggleBusy: 'Логирование нельзя переключить во время выполнения команды',
+        agentLogImportTitle: 'Включить логирование команд?',
+        agentLogImportText: 'Во всех вкладках панели есть команды, ещё не записанные в лог ({count}). Добавить их все?',
+        agentLogImportAll: 'Добавить всё и включить',
+        agentLogImportNew: 'Только новые команды',
+        agentLogImportProgress: 'Добавление команд в лог…',
+        agentLogBadge: 'LOG',
+        agentLogNotice: 'Логирование команд включено по умолчанию. Логи сохраняются в .dsh-bpnd-agent-logs в корне проекта.',
         railLabel: 'Окна панели',
         sudoTitle: 'Пароль sudo',
         sudoHint: 'Используется один раз для этой команды. Не сохраняется и не попадает в чат.',
@@ -1032,6 +1078,151 @@ window.__ModuleLoader__.load({
     }
 
     const fallbackT = (key) => dicts.en[key] ?? key
+
+    /** The plugin tooltip: fades in on hover and fades out on leave. */
+    const TOOLTIP_CSS = `
+      .bpnd-tip { position: fixed; z-index: 2147483647; box-sizing: border-box; max-width: min(320px, calc(100vw - 16px)); padding: 6px 8px; border-radius: 7px; border: 1px solid var(--bpnd-pop-border, rgba(0,0,0,.15)); background: var(--bpnd-pop-bg, #ffffff); color: var(--bpnd-pop-fg, #0f1115); box-shadow: var(--bpnd-dialog-shadow, 0 8px 24px rgba(0,0,0,.25)); font-family: inherit; font-size: 12px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0; visibility: hidden; transition: opacity 180ms ease; pointer-events: none; }
+      body[data-ds-dark-theme] .bpnd-tip { border-color: var(--bpnd-pop-border, rgba(255,255,255,.12)); background: var(--bpnd-pop-bg, #232327); color: var(--bpnd-pop-fg, #f9fafb); box-shadow: var(--bpnd-dialog-shadow, 0 8px 24px rgba(0,0,0,.5)); }
+      .bpnd-tip.is-visible { opacity: 1; }
+    `
+
+    /**
+     * One shared tooltip for every element carrying `data-bpnd-tip`, across the
+     * panel and the SSH shadow root. It fades in on hover and fades out on
+     * leave; the element stays mounted until the fade-out finishes.
+     */
+    function startTooltips() {
+      if (typeof document === 'undefined' || document.body === null) return undefined
+      const SHOW_DELAY_MS = 350
+      const FADE_MS = 200
+      const tip = document.createElement('div')
+      tip.className = 'bpnd-tip'
+      tip.setAttribute('role', 'tooltip')
+      tip.setAttribute('aria-hidden', 'true')
+      tip.style.visibility = 'hidden'
+      document.body.append(tip)
+      const style = document.createElement('style')
+      style.dataset.bpndTooltip = 'true'
+      style.textContent = TOOLTIP_CSS
+      document.head.append(style)
+
+      let current = null
+      let showTimer = 0
+      let hideTimer = 0
+      let watchTimer = 0
+
+      const stopWatching = () => {
+        if (watchTimer) {
+          window.clearInterval(watchTimer)
+          watchTimer = 0
+        }
+      }
+      const hide = () => {
+        window.clearTimeout(showTimer)
+        showTimer = 0
+        stopWatching()
+        if (!tip.classList.contains('is-visible')) {
+          tip.setAttribute('aria-hidden', 'true')
+          return
+        }
+        tip.classList.remove('is-visible')
+        tip.setAttribute('aria-hidden', 'true')
+        window.clearTimeout(hideTimer)
+        hideTimer = window.setTimeout(() => {
+          hideTimer = 0
+          if (!tip.classList.contains('is-visible')) {
+            tip.style.visibility = 'hidden'
+            tip.textContent = ''
+          }
+        }, FADE_MS)
+      }
+      const targetOf = (event) => {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target]
+        for (const node of path) {
+          if (node instanceof Element) {
+            const text = node.getAttribute('data-bpnd-tip')
+            if (text !== null && text !== '') return node
+          }
+        }
+        return null
+      }
+      const reveal = (element) => {
+        if (element === null || !element.isConnected) return
+        const text = element.getAttribute('data-bpnd-tip')
+        if (text === null || text === '') return
+        window.clearTimeout(hideTimer)
+        hideTimer = 0
+        tip.textContent = text
+        tip.style.left = '0px'
+        tip.style.top = '0px'
+        tip.style.visibility = 'visible'
+        const rect = element.getBoundingClientRect()
+        const box = tip.getBoundingClientRect()
+        const gap = 6
+        const edge = 8
+        let left = rect.left + (rect.width - box.width) / 2
+        left = Math.max(edge, Math.min(left, window.innerWidth - box.width - edge))
+        let top = rect.bottom + gap
+        if (top + box.height > window.innerHeight - edge && rect.top - gap - box.height >= edge) {
+          top = rect.top - gap - box.height
+        }
+        top = Math.max(edge, Math.min(top, window.innerHeight - box.height - edge))
+        tip.style.left = `${Math.round(left)}px`
+        tip.style.top = `${Math.round(top)}px`
+        tip.setAttribute('aria-hidden', 'false')
+        void tip.offsetWidth
+        tip.classList.add('is-visible')
+        stopWatching()
+        watchTimer = window.setInterval(() => {
+          if (!element.isConnected) {
+            current = null
+            hide()
+          }
+        }, 250)
+      }
+      const schedule = (next) => {
+        if (current === next) return
+        current = next
+        window.clearTimeout(showTimer)
+        showTimer = 0
+        hide()
+        if (next === null) return
+        showTimer = window.setTimeout(() => {
+          showTimer = 0
+          if (current === next) reveal(next)
+        }, SHOW_DELAY_MS)
+      }
+      const onOver = (event) => {
+        schedule(targetOf(event))
+      }
+      const onOut = (event) => {
+        if (current === null) return
+        const related = event.relatedTarget
+        if (related instanceof Node && current.contains(related)) return
+        schedule(null)
+      }
+      const onDown = () => { schedule(null) }
+      const onScroll = () => { schedule(null) }
+      const onResize = () => { schedule(null) }
+
+      document.addEventListener('pointerover', onOver, true)
+      document.addEventListener('pointerout', onOut, true)
+      document.addEventListener('pointerdown', onDown, true)
+      window.addEventListener('scroll', onScroll, true)
+      window.addEventListener('resize', onResize)
+      return () => {
+        window.clearTimeout(showTimer)
+        window.clearTimeout(hideTimer)
+        stopWatching()
+        document.removeEventListener('pointerover', onOver, true)
+        document.removeEventListener('pointerout', onOut, true)
+        document.removeEventListener('pointerdown', onDown, true)
+        window.removeEventListener('scroll', onScroll, true)
+        window.removeEventListener('resize', onResize)
+        tip.remove()
+        style.remove()
+      }
+    }
 
     /** Panel zoom: persisted per browser profile, one step at a time. */
     const ZOOM_KEY = 'bpnd-ide.zoom.v1'
@@ -1699,6 +1890,20 @@ window.__ModuleLoader__.load({
 
     /** One structured composer reference for a workspace file or folder. */
     function referenceOf(item) {
+      if (item.kind === 'connection') {
+        const connectionId = String(item.connectionId)
+        const token = sshConnectionToken(connectionId)
+        const label = typeof item.title === 'string' && item.title !== ''
+          ? item.title
+          : sshConnectionLabelOf(connectionId)
+        return {
+          source: 'bpnd-ssh',
+          ref: token,
+          label,
+          appearance: 'session',
+          clipboardText: token,
+        }
+      }
       const folder = item.kind === 'folder'
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
@@ -1791,66 +1996,172 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    /** Styles of the reference strip below the composer (also styled without the panel). */
-    const DRAFT_CSS = `
-      .bpnd-draft-refs { display: flex; flex-wrap: wrap; align-items: center; gap: .3em; padding: .35em .1em 0; font-size: 13px; }
-      .bpnd-draft-ref { display: inline-flex; align-items: center; gap: .15em; max-width: 24em; padding: .05em .2em .05em .5em; border-radius: 999px; background: rgba(112,168,255,.1); border: 1px solid rgba(112,168,255,.22); color: inherit; font-size: .82em; line-height: 1.7; }
-      .bpnd-draft-ref-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bpnd-draft-ref-remove { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; border: 0; border-radius: 50%; background: transparent; color: inherit; opacity: .5; cursor: pointer; font: inherit; line-height: 1; padding: 0; }
-      .bpnd-draft-ref-remove:hover, .bpnd-draft-ref-remove:focus-visible { opacity: 1; background: rgba(229,83,75,.22); outline: none; }
+    /** Hover-removal control for reference chips of the draft. */
+    const DRAFT_REMOVE_CSS = `
+      .bpnd-chip-remove { position: fixed; z-index: 2147483000; display: none; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: rgba(0,0,0,.08); color: rgba(0,0,0,.62); cursor: pointer; line-height: 1; }
+      .bpnd-chip-remove:hover, .bpnd-chip-remove:focus-visible { background: rgba(229,83,75,.22); color: rgb(229,83,75); outline: none; }
+      body[data-ds-dark-theme] .bpnd-chip-remove { background: rgba(255,255,255,.14); color: rgba(255,255,255,.78); }
+      body[data-ds-dark-theme] .bpnd-chip-remove:hover, body[data-ds-dark-theme] .bpnd-chip-remove:focus-visible { background: rgba(229,83,75,.3); color: rgb(255,160,150); }
+      .bpnd-chip-remove svg { display: block; pointer-events: none; }
     `
 
     /** Inline reference chips need breathing room; the core rule has none. */
     const COMPOSER_CHIP_CSS = `
       [data-composer-chip] { margin-inline: .18em; padding-inline: .18em; }
+      [data-composer-chip="bpnd-ssh"] svg { display: none; }
+      [data-composer-chip="bpnd-ssh"]::before {
+        content: 'SSH'; display: inline-flex; align-items: center; flex: none;
+        padding: 0 3px 0 18px; color: rgb(9,105,218);
+        background: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMCAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDk2OWRhIiBzdHJva2Utd2lkdGg9IjEuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIxLjUiIHk9IjIuNSIgd2lkdGg9IjE3IiBoZWlnaHQ9IjE1IiByeD0iMyIvPjxwYXRoIGQ9Ik01LjUgNy41bDMgMi41LTMgMi41Ii8+PHBhdGggZD0iTTEwLjUgMTIuNWg0Ii8+PC9zdmc+") no-repeat 1px center / 14px 14px;
+        font-size: .68em; font-weight: 700; line-height: 1.5; letter-spacing: .02em;
+        vertical-align: middle;
+      }
+      body[data-ds-dark-theme] [data-composer-chip="bpnd-ssh"]::before {
+        color: rgb(130,180,255);
+        background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMCAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODJiNGZmIiBzdHJva2Utd2lkdGg9IjEuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIxLjUiIHk9IjIuNSIgd2lkdGg9IjE3IiBoZWlnaHQ9IjE1IiByeD0iMyIvPjxwYXRoIGQ9Ik01LjUgNy41bDMgMi41LTMgMi41Ii8+PHBhdGggZD0iTTEwLjUgMTIuNWg0Ii8+PC9zdmc+");
+      }
     `
 
     /** One SSH reference in a user message reads as a compact blue link. */
     const USER_REF_CSS = `
-      .bpnd-user-ref { display: inline-flex; align-items: center; gap: .2em; max-width: 100%; margin: 0 .08em; padding: 0 .12em; border: 0; border-radius: 4px; background: transparent; color: rgb(9,105,218); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
-      .bpnd-user-ref:hover { text-decoration: underline; background: rgba(112,168,255,.12); }
-      .bpnd-user-ref-icon { opacity: .85; font-size: .95em; }
-      body[data-ds-dark-theme] .bpnd-user-ref { color: rgb(130,180,255); }
+      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; margin-inline: .18em; padding: 0 4px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
+      .bpnd-user-ref:hover { background: var(--dsw-alias-state-business-tertiary, rgba(112,168,255,.12)); text-decoration: none; }
+      .bpnd-user-ref-icon { flex: none; opacity: .85; font-size: .95em; }
+      .bpnd-user-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-ssh-badge { flex: none; display: inline-flex; align-items: center; gap: 3px; }
+      .bpnd-ssh-badge svg { width: 1em; height: 1em; flex: none; }
+      .bpnd-ssh-caption { font-size: .68em; font-weight: 700; line-height: 1.5; letter-spacing: .02em; }
+      body[data-ds-dark-theme] .bpnd-user-ref { color: var(--dsw-alias-state-business-primary, rgb(130,180,255)); }
     `
 
-    /** Reference chips of the current draft, each with its own remove button. */
-    function DraftReferences({ useInput, inputActions, t }) {
+    /**
+     * Hover cross over the reference chips of the current draft. The core chip
+     * has no remove control, so a fixed button is placed over the hovered chip
+     * without touching the editor's own DOM.
+     */
+    function DraftReferenceRemover({ useInput, inputActions, t }) {
       const state = typeof useInput === 'function' ? useInput((value) => value) : undefined
-      if (state === undefined || inputActions === undefined || state.occurrences.length === 0) return null
       const label = typeof t === 'function' ? t : fallbackT
-      // Occurrences use clipboard-text offsets while insertText takes detect
-      // offsets, where every chip is one U+FFFC. Walk in order and keep the
-      // accumulated (clipboard length - 1) of the preceding chips.
-      let shift = 0
-      const entries = state.occurrences.map((occurrence) => {
-        const start = occurrence.offset - shift
-        shift += occurrence.length - 1
-        return { occurrence, start }
-      })
-      return h('div', { className: 'bpnd-draft-refs' },
-        h('style', null, DRAFT_CSS),
-        entries.map(({ occurrence, start }) => h('span', {
-          key: occurrence.occurrenceId,
-          className: 'bpnd-draft-ref',
-          title: occurrence.clipboardText,
-        },
-          h('span', { className: 'bpnd-draft-ref-label' }, occurrence.label),
-          h('button', {
-            type: 'button',
-            className: 'bpnd-draft-ref-remove',
-            title: label('removeReference'),
-            'aria-label': label('removeReference'),
-            onClick: () => {
-              const removed = inputActions.insertText('', {
-                start,
-                end: start + 1,
-                draftRev: state.draftRev,
-              })
-              if (!removed) console.warn('[bpnd-ide] reference removal was refused', { start, draftRev: state.draftRev })
-            },
-          }, '×'),
-        )),
-      )
+      const removeLabel = label('removeReference')
+      const anchorRef = useRef(null)
+      const stateRef = useRef(state)
+      stateRef.current = state
+      const actionsRef = useRef(inputActions)
+      actionsRef.current = inputActions
+      const hideRef = useRef(null)
+      const targetRef = useRef(null)
+
+      useEffect(() => {
+        const anchor = anchorRef.current
+        if (anchor === null || typeof document === 'undefined') return undefined
+        const seat = anchor.closest('[data-composer-seat]') ?? anchor.closest('[data-conversation-content]')
+        if (seat === null) return undefined
+
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'bpnd-chip-remove'
+        button.setAttribute('data-bpnd-tip', removeLabel)
+        button.setAttribute('aria-label', removeLabel)
+        button.innerHTML = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
+
+        let hideTimer = 0
+        let current = null
+        const hide = () => {
+          window.clearTimeout(hideTimer)
+          current = null
+          targetRef.current = null
+          button.style.display = 'none'
+        }
+        hideRef.current = hide
+
+        // Occurrences are in clipboard offsets; insertText takes detect offsets,
+        // where every chip is one U+FFFC. Walk the chips before this one and
+        // subtract their extra clipboard length.
+        const spanOf = (chip) => {
+          const value = stateRef.current
+          const actions = actionsRef.current
+          if (value === undefined || actions === undefined) return null
+          const root = chip.closest('[data-composer-input]')
+          if (root === null) return null
+          const chips = Array.from(root.querySelectorAll('[data-composer-chip]'))
+          const index = chips.indexOf(chip)
+          if (index < 0 || index >= value.occurrences.length) return null
+          const occurrence = value.occurrences[index]
+          if (occurrence.source !== 'reference' && occurrence.source !== 'bpnd-ide'
+            && occurrence.source !== 'bpnd-ssh') return null
+          let shift = 0
+          for (let i = 0; i < index; i += 1) shift += value.occurrences[i].length - 1
+          const start = occurrence.offset - shift
+          return { start, end: start + 1, draftRev: value.draftRev }
+        }
+
+        const show = (chip) => {
+          if (spanOf(chip) === null) return
+          window.clearTimeout(hideTimer)
+          current = chip
+          targetRef.current = chip
+          const rect = chip.getBoundingClientRect()
+          button.style.left = `${Math.round(rect.right - 16)}px`
+          button.style.top = `${Math.round(rect.top + (rect.height - 16) / 2)}px`
+          button.style.display = 'inline-flex'
+        }
+        const scheduleHide = () => {
+          window.clearTimeout(hideTimer)
+          hideTimer = window.setTimeout(hide, 120)
+        }
+        const onOver = (event) => {
+          if (event.target === button || button.contains(event.target)) {
+            window.clearTimeout(hideTimer)
+            return
+          }
+          if (!(event.target instanceof Element)) return
+          const chip = event.target.closest('[data-composer-chip]')
+          if (chip !== null && seat.contains(chip)) show(chip)
+        }
+        const onOut = (event) => {
+          if (current === null) return
+          const related = event.relatedTarget
+          if (related instanceof Node && (button.contains(related) || current.contains(related))) return
+          scheduleHide()
+        }
+        const onClick = (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          const chip = targetRef.current
+          const span = chip === null ? null : spanOf(chip)
+          if (span === null) return
+          if (actionsRef.current?.insertText('', span) === true) hide()
+          else console.warn('[bpnd-ide] reference removal was refused', { start: span.start, draftRev: span.draftRev })
+        }
+        const onDown = (event) => { event.preventDefault() }
+        const onViewportChange = () => { hide() }
+
+        document.addEventListener('pointerover', onOver, true)
+        document.addEventListener('pointerout', onOut, true)
+        button.addEventListener('click', onClick)
+        button.addEventListener('pointerdown', onDown)
+        button.addEventListener('mousedown', onDown)
+        window.addEventListener('scroll', onViewportChange, true)
+        window.addEventListener('resize', onViewportChange)
+        document.body.append(button)
+
+        return () => {
+          window.clearTimeout(hideTimer)
+          document.removeEventListener('pointerover', onOver, true)
+          document.removeEventListener('pointerout', onOut, true)
+          window.removeEventListener('scroll', onViewportChange, true)
+          window.removeEventListener('resize', onViewportChange)
+          button.remove()
+          if (hideRef.current === hide) hideRef.current = null
+        }
+      }, [removeLabel, inputActions])
+
+      useEffect(() => {
+        const chip = targetRef.current
+        if (chip !== null && !chip.isConnected) hideRef.current?.()
+      }, [state])
+
+      return h('span', { ref: anchorRef, hidden: true, 'data-bpnd-draft-anchor': '' })
     }
 
     /** Bytes as a short human-readable size. */
@@ -2048,6 +2359,59 @@ window.__ModuleLoader__.load({
       return `dsh-resource://ssh/${encodeURIComponent(connectionId)}/${encoded}`
     }
 
+    /** Model-visible token of one whole SSH connection, with no file path. */
+    function sshConnectionToken(connectionId) {
+      return `@ssh://${encodeURIComponent(String(connectionId))}`
+    }
+
+    /** Standard SSH URI of one connection, shown as the header hint. */
+    function sshConnectionUrl(connection) {
+      if (connection === null || connection === undefined) return ''
+      const host = String(connection.host ?? '')
+      const shownHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+      const portValue = Number(connection.port)
+      const port = Number.isFinite(portValue) && portValue > 0 && portValue !== 22 ? `:${portValue}` : ''
+      const user = typeof connection.user === 'string' && connection.user !== '' ? `${connection.user}@` : ''
+      return `ssh://${user}${shownHost}${port}`
+    }
+
+    /** Connection titles by id, used by chat references to a whole server. */
+    const sshConnectionTitles = new Map()
+    const sshConnectionTitleListeners = new Set()
+
+    /** Remember one connection title and refresh chat chips that show it. */
+    function rememberSshConnectionTitle(connectionId, title) {
+      if (typeof connectionId !== 'string' || connectionId === ''
+        || typeof title !== 'string' || title === '') return
+      if (sshConnectionTitles.get(connectionId) === title) return
+      sshConnectionTitles.set(connectionId, title)
+      for (const listener of sshConnectionTitleListeners) {
+        try { listener() } catch (error) { console.warn('[bpnd-ide] connection title listener failed', error) }
+      }
+    }
+
+    /** Display title of one connection reference, falling back to its id. */
+    function sshConnectionLabelOf(connectionId) {
+      const title = sshConnectionTitles.get(connectionId)
+      return typeof title === 'string' && title !== '' ? title : connectionId
+    }
+
+    /** Parse a bare `@ssh://<connectionId>` or resource connection token. */
+    function sshConnectionOfToken(text) {
+      if (typeof text !== 'string') return null
+      let rest
+      if (text.startsWith('dsh-resource://ssh/')) rest = text.slice('dsh-resource://ssh/'.length)
+      else if (text.startsWith('@ssh://')) rest = text.slice('@ssh://'.length)
+      else return null
+      if (rest === '' || rest.includes('/') || /[?#]/u.test(rest)) return null
+      try {
+        const connectionId = decodeURIComponent(rest)
+        return connectionId === '' ? null : connectionId
+      } catch {
+        return null
+      }
+    }
+
     /** Parse a `dsh-resource://ssh/<connectionId>/<path>` address. */
     function sshAddressTarget(address) {
       const prefix = 'dsh-resource://ssh/'
@@ -2070,6 +2434,16 @@ window.__ModuleLoader__.load({
 
     /** Parse one SSH reference in a user message: a resource address or the older token. */
     function parseSshReferenceText(text) {
+      const bareConnection = sshConnectionOfToken(text)
+      if (bareConnection !== null) {
+        return {
+          connectionId: bareConnection,
+          path: '',
+          line: 1,
+          column: 1,
+          label: sshConnectionLabelOf(bareConnection),
+        }
+      }
       let rest
       if (text.startsWith('dsh-resource://ssh/')) rest = text.slice('dsh-resource://ssh/'.length)
       else if (text.startsWith('@ssh://')) rest = text.slice('@ssh://'.length)
@@ -2106,7 +2480,9 @@ window.__ModuleLoader__.load({
     /** One user-text rule that finds SSH references and hands them to the node slot. */
     const SSH_USER_TEXT_RULE = {
       id: SSH_USER_TEXT_ID,
-      order: 40,
+      // Before the core `@path` file rule (order 30): a bare `@ssh://<id>`
+      // token must stay a server link, not become a missing-file mention.
+      order: 25,
       match(text, from) {
         for (let start = from; start < text.length; start += 1) {
           const prefix = text.startsWith('dsh-resource://ssh/', start)
@@ -2129,6 +2505,15 @@ window.__ModuleLoader__.load({
     /** Inline chip of one SSH reference in the transcript: a compact blue link. */
     function SshUserTextNode({ node, raw, interactive, sessionId }) {
       const data = node.data
+      const isConnection = data.path === ''
+      const [, setTitleVersion] = useState(0)
+      useEffect(() => {
+        if (!isConnection) return undefined
+        const refresh = () => setTitleVersion((value) => value + 1)
+        sshConnectionTitleListeners.add(refresh)
+        return () => { sshConnectionTitleListeners.delete(refresh) }
+      }, [isConnection])
+      const label = isConnection ? sshConnectionLabelOf(data.connectionId) : data.label
       const open = (event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -2138,6 +2523,7 @@ window.__ModuleLoader__.load({
         if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
         else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
         else return
+        if (data.path === '') return
         deliverLinkTarget(sessionId, {
           path: sshPathOf(data.connectionId, data.path),
           line: data.line,
@@ -2147,9 +2533,28 @@ window.__ModuleLoader__.load({
       return h('button', {
         type: 'button',
         className: 'bpnd-user-ref',
-        title: raw,
+        title: isConnection ? label : raw,
         onClick: open,
-      }, h('span', { className: 'bpnd-user-ref-icon', 'aria-hidden': 'true' }, '\u25a4'), data.label)
+      },
+        isConnection
+          ? h('span', { className: 'bpnd-ssh-badge', 'aria-hidden': 'true' },
+            h('svg', {
+              viewBox: '0 0 20 20',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.4,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            },
+              h('rect', { x: 1.5, y: 2.5, width: 17, height: 15, rx: 3 }),
+              h('path', { d: 'M5.5 7.5l3 2.5-3 2.5' }),
+              h('path', { d: 'M10.5 12.5h4' }),
+            ),
+            h('span', { className: 'bpnd-ssh-caption' }, 'SSH'),
+          )
+          : h('span', { className: 'bpnd-user-ref-icon', 'aria-hidden': 'true' }, '\u25a4'),
+        h('span', { className: 'bpnd-user-ref-label' }, label),
+      )
     }
 
     /**
@@ -2782,6 +3187,76 @@ window.__ModuleLoader__.load({
         h('path', {
           d: 'M4.8 6.2 7 8.4l-2.2 2.2M8.6 10.6h2.8', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Agent-log row: copy the command text only. */
+    function CopyCommandIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.3em', height: '1.3em' },
+      },
+        h('rect', {
+          x: 5.2, y: 5.2, width: 8, height: 8, rx: 1.5,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('path', {
+          d: 'M3.6 10.2V4.6a1.2 1.2 0 0 1 1.2-1.2h5.6',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M7 7.5 8.6 8.9 7 10.2M9.5 10.2h2',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Agent-log row: copy the command together with its output. */
+    function CopyOutputIcon() {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.3em', height: '1.3em' },
+      },
+        h('rect', {
+          x: 5.2, y: 5.2, width: 8, height: 8, rx: 1.5,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('path', {
+          d: 'M3.6 10.2V4.6a1.2 1.2 0 0 1 1.2-1.2h5.6',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M7 7.4h4.4M7 9.1h4.4M7 10.8h2.8',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Agent-log header glyph: a command prompt in a log sheet. */
+    function AgentLogFileIcon({ active }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1.15em', height: '1.15em' },
+      },
+        h('rect', {
+          x: 2.9, y: 1.8, width: 10.2, height: 12.4, rx: 2,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('path', {
+          d: 'M5 5l2.2 2L5 9',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M8.2 9H11M5 11.7h5.4',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          strokeLinecap: 'round',
+        }),
+        active ? null : h('path', {
+          d: 'M2.1 13.9L13.9 2.1',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round',
         }),
       )
     }
@@ -3788,6 +4263,7 @@ window.__ModuleLoader__.load({
      */
     function SshSession({ sessionId, remote, binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
       const restoredTree = useRef(null)
+      const showHidden = useSettingsValue('showHidden')
       if (restoredTree.current === null) {
         const saved = restoreSsh !== undefined && restoreSsh !== null
           && restoreSsh[`sshTree:${binding.connectionId}`] !== undefined
@@ -3852,6 +4328,7 @@ window.__ModuleLoader__.load({
           const entries = children.get(keyOf(id, dir))
           if (entries === undefined) return
           for (const entry of entries) {
+            if (!visibleTreeEntry(entry, showHidden)) continue
             const path = joinFsPath(dir, entry.name)
             const isDir = entry.kind === 'folder'
             values.push({ path, isDir })
@@ -3860,7 +4337,7 @@ window.__ModuleLoader__.load({
         }
         walk(rootPath || binding.root || '')
         return values
-      }, [binding, children, expanded, id, rootPath])
+      }, [binding, children, expanded, id, rootPath, showHidden])
 
       /** Open the delete dialog for a set of remote paths. */
       const requestDelete = (paths, fallbackIsDir) => {
@@ -4290,15 +4767,16 @@ window.__ModuleLoader__.load({
       const renderEntries = (id, dir, depth) => {
         const entries = children.get(keyOf(id, dir))
         if (entries === undefined) return null
+        const visibleEntries = entries.filter((entry) => visibleTreeEntry(entry, showHidden))
         const indent = (level) => pxEm(10 + level * (iconTheme === ICON_THEME_VSCODE ? 11 : 14))
-        if (entries.length === 0) {
+        if (visibleEntries.length === 0) {
           return h('div', {
             key: `${id}::${dir}::empty`,
             className: 'bpnd-att-note',
             style: { paddingLeft: indent(depth) },
           }, t('emptyFolder'))
         }
-        return entries.map((entry) => {
+        return visibleEntries.map((entry) => {
           const path = joinFsPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(keyOf(id, path))
@@ -4464,6 +4942,7 @@ window.__ModuleLoader__.load({
       const title = connection === null
         ? t('sshMissingConnection')
         : connection.title
+      const sshUri = connection === null ? binding.connectionId : sshConnectionUrl(connection)
       const note = connection === null
         ? t('sshMissingConnection')
         : connected
@@ -4538,27 +5017,43 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bpnd-att-sep', role: 'separator' }),
         h('div', {
           className: 'bpnd-toolbar bpnd-att-ssh-head',
-          title: connection === null ? binding.connectionId : `${connection.user}@${connection.host}`,
+          title: sshUri,
           onContextMenu: (event) => {
             event.preventDefault()
             event.stopPropagation()
             setMenu({ x: event.clientX, y: event.clientY, header: true })
           },
         },
-          h('span', {
-            className: `bpnd-att-ssh-state is-${sshStatusTone}`,
-            role: 'img',
-            title: sshStatusText,
-            'aria-label': sshStatusText,
-          }),
-          h('span', {
-            className: 'bpnd-root',
-            title: rootTarget === '' ? undefined : rootTarget,
-          }, title),
+          h('div', {
+            className: 'bpnd-ssh-head-main' + (connected ? ' is-draggable' : ''),
+            draggable: connected,
+            onDragStart: connected
+              ? (event) => {
+                event.dataTransfer.effectAllowed = 'copy'
+                const name = title === '' ? binding.connectionId : title
+                rememberSshConnectionTitle(id, name)
+                event.dataTransfer.setData('text/plain', sshConnectionToken(id))
+                if (typeof onReferenceDrag === 'function') {
+                  onReferenceDrag([{ kind: 'connection', connectionId: id, title: name }])
+                }
+              }
+              : undefined,
+          },
+            h('span', {
+              className: `bpnd-att-ssh-state is-${sshStatusTone}`,
+              role: 'img',
+              title: sshStatusText,
+              'aria-label': sshStatusText,
+            }),
+            h('span', {
+              className: 'bpnd-root',
+              title: sshUri,
+            }, title),
+          ),
           h('div', { className: 'bpnd-tool-btns' },
             connected && homePath !== '' ? h('button', {
               type: 'button',
-              className: 'bpnd-att-root-toggle',
+              className: 'bpnd-menu-btn bpnd-att-root-toggle',
               title: `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
               'aria-label': `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
               onClick: (event) => {
@@ -4586,13 +5081,21 @@ window.__ModuleLoader__.load({
                 connectNow()
               },
             }, h(ConnectIcon)) : null,
-            h('span', { className: 'bpnd-att-badge' }, 'SSH'),
+            connected && typeof onOpenTerminal === 'function' ? h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-terminal',
+              title: t('sshOpenTerminal'),
+              'aria-label': `${t('sshOpenTerminal')} ${title}`,
+              onClick: (event) => {
+                event.stopPropagation()
+                onOpenTerminal({ id, title: connection?.title ?? title })
+              },
+            }, h(TerminalWindowIcon)) : null,
             h('button', {
               type: 'button',
               className: 'bpnd-menu-btn bpnd-att-detach',
               title: t('sshDetach'),
               'aria-label': t('sshDetach'),
-              style: { fontSize: '1.1em' },
               onClick: (event) => {
                 event.stopPropagation()
                 setDetachOpen(true)
@@ -4708,6 +5211,9 @@ window.__ModuleLoader__.load({
                 onOpenTerminal({ id, title: connection?.title ?? title })
               },
             }, t('sshOpenTerminal')) : null,
+            connected && typeof onOpenTerminal === 'function'
+              ? h('div', { className: 'bpnd-menu-sep', role: 'separator' })
+              : null,
             connected ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -4715,6 +5221,17 @@ window.__ModuleLoader__.load({
                 reloadRef.current()
               },
             }, t('refresh')) : null,
+            connected ? h('button', {
+              type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
+              className: 'bpnd-menu-item',
+              onClick: () => {
+                setMenu(null)
+                settingsSet('showHidden', !showHidden)
+              },
+            },
+              h('span', { className: 'bpnd-menu-check' }, showHidden ? '✓' : ''),
+              h('span', null, t('hiddenEntries')),
+            ) : null,
             connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -4757,6 +5274,9 @@ window.__ModuleLoader__.load({
                   onOpenTerminal({ id, title: connection?.title ?? title })
                 },
               }, t('sshOpenTerminal')) : null,
+              connected && typeof onOpenTerminal === 'function'
+                ? h('div', { className: 'bpnd-menu-sep', role: 'separator' })
+                : null,
               connected ? h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -4929,7 +5449,13 @@ window.__ModuleLoader__.load({
         if (typeof sessionId !== 'string' || sessionId === '') return
         const listed = await sshBridge('list', undefined, sessionId)
         if (!alive.current) return
-        setConnections(listed?.ok === true && Array.isArray(listed.connections) ? listed.connections : [])
+        const nextConnections = listed?.ok === true && Array.isArray(listed.connections) ? listed.connections : []
+        for (const item of nextConnections) {
+          if (typeof item?.id === 'string' && typeof item.title === 'string' && item.title !== '') {
+            rememberSshConnectionTitle(item.id, item.title)
+          }
+        }
+        setConnections(nextConnections)
         const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
         if (!alive.current || !result?.ok) return
         let ssh = []
@@ -5436,7 +5962,7 @@ window.__ModuleLoader__.load({
             dark,
           }))
         }
-        const items = node.entries.filter((entry) => !ALWAYS_HIDDEN.has(entry.name) && (showHidden || !entry.name.startsWith('.')))
+        const items = node.entries.filter((entry) => visibleTreeEntry(entry, showHidden))
         if (items.length === 0 && path !== '' && !pendingCreate) { note('empty', path, depth, t('emptyFolder')); return }
         for (const entry of items) {
           const childPath = path === '' ? entry.name : `${path}/${entry.name}`
@@ -5958,7 +6484,7 @@ window.__ModuleLoader__.load({
      */
     function terminalTheme(dark) {
       return dark
-        ? { background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#d4d4d4' }
+        ? { background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4' }
         : {
           background: '#ffffff', foreground: '#333333', cursor: '#333333',
           green: '#166b2d', brightGreen: '#1a7f37',
@@ -6249,6 +6775,12 @@ window.__ModuleLoader__.load({
       const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
       const [agentTab, setAgentTab] = useState('')
       const [agentFolded, setAgentFolded] = useState(() => new Set())
+      const [agentTabMenu, setAgentTabMenu] = useState(null)
+      const [agentLogEnabled, setAgentLogEnabled] = useState(null)
+      const [agentLogNotice, setAgentLogNotice] = useState(false)
+      const [agentLogSaving, setAgentLogSaving] = useState(false)
+      const [agentLogPrompt, setAgentLogPrompt] = useState(null)
+      const [agentLogImport, setAgentLogImport] = useState(null)
       const [agentHeight, setAgentHeight] = useState(210)
       const [agentResizing, setAgentResizing] = useState(false)
       const agentListRef = useRef(null)
@@ -6272,19 +6804,36 @@ window.__ModuleLoader__.load({
         }
         setAgentLog([])
         setAgentLogTitles({})
+        setAgentLogEnabled(null)
+        setAgentLogNotice(false)
         setAgentTab('')
         setAgentFolded(new Set())
+        setAgentTabMenu(null)
+        setAgentLogPrompt(null)
+        setAgentLogImport(null)
+        setAgentLogSaving(false)
         setAgentLogOpen(false)
         agentLogAutoOpened.current = false
         let cancelled = false
         const load = async () => {
           if (document.visibilityState === 'hidden') return
           if (typeof sessionId !== 'string' || sessionId === '') return
-          const [result, listed] = await Promise.all([
+          const [result, listed, logging] = await Promise.all([
             sshBridge('exec-log', {}, sessionId),
             sshBridge('list', undefined, sessionId),
+            sshBridge('agent-log', { op: 'get' }, sessionId),
           ])
           if (cancelled) return
+          if (logging?.ok === true) {
+            let value
+            try { value = JSON.parse(logging.text) } catch { value = undefined }
+            if (value !== null && typeof value === 'object' && typeof value.enabled === 'boolean') {
+              setAgentLogEnabled(value.enabled)
+            }
+            if (value !== null && typeof value === 'object' && typeof value.notice === 'boolean') {
+              setAgentLogNotice(value.notice)
+            }
+          }
           if (listed?.ok && Array.isArray(listed.connections)) {
             const titles = {}
             for (const connection of listed.connections) {
@@ -6362,10 +6911,171 @@ window.__ModuleLoader__.load({
         ? agentLog
         : agentLog.filter((entry) => entry !== null && typeof entry === 'object'
           && entry.connectionId === activeAgentTab)
+      /** Clipboard text of one agent-log entry: command, metadata, then output. */
+      const agentEntryText = (entry) => {
+        const command = `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`
+        const meta = entry.awaitingPassword === true
+          ? t('sudoWaiting')
+          : entry.running
+            ? t('agentLogRunning')
+            : entry.error !== undefined
+              ? execFailureText(t, entry.error, entry.message)
+              : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`
+        const hasOutput = entry.stdout !== '' || entry.stderr !== ''
+        const output = hasOutput
+          ? `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`
+          : ''
+        return hasOutput ? `${command}\n${meta}\n${output}` : `${command}\n${meta}`
+      }
+      /** Copy the whole command log of one agent tab to the OS clipboard. */
+      const copyAgentTab = (connectionId) => {
+        const text = agentLog
+          .filter((entry) => entry !== null && typeof entry === 'object'
+            && entry.connectionId === connectionId)
+          .map(agentEntryText)
+          .join('\n\n')
+        if (text !== '') void copyText(text)
+      }
+      const agentLogRunning = agentLog.some((entry) => entry !== null && typeof entry === 'object'
+        && (entry.running === true || entry.awaitingPassword === true))
+      const readAgentLogEnabled = (result) => {
+        if (result?.ok !== true) return undefined
+        try {
+          const value = JSON.parse(result.text)
+          return value !== null && typeof value === 'object' && typeof value.enabled === 'boolean'
+            ? value.enabled
+            : undefined
+        } catch {
+          return undefined
+        }
+      }
+      const requestAgentLogEnabled = async (enabled) => {
+        const result = await sshBridge('agent-log', { op: 'set', enabled }, sessionId)
+        const value = readAgentLogEnabled(result)
+        if (value !== undefined) setAgentLogEnabled(value)
+        return value === enabled
+      }
+      const setAgentLogging = async (enabled) => {
+        setAgentLogSaving(true)
+        try {
+          return await requestAgentLogEnabled(enabled)
+        } finally {
+          setAgentLogSaving(false)
+        }
+      }
+      const refreshAgentLog = async () => {
+        const result = await sshBridge('exec-log', {}, sessionId)
+        if (result?.ok !== true) return undefined
+        let value
+        try { value = JSON.parse(result.text) } catch { return undefined }
+        const entries = Array.isArray(value?.entries) ? value.entries : []
+        setAgentLog(entries)
+        return entries
+      }
+      const unloggedAgentLogIds = (entries) => entries
+        .filter((entry) => entry !== null && typeof entry === 'object'
+          && typeof entry.id === 'string' && entry.logged !== true)
+        .map((entry) => entry.id)
+      const importAgentLogEntries = async (ids) => {
+        if (ids.length === 0) return
+        const total = ids.length
+        const batchSize = 10
+        setAgentLogImport({ done: 0, total })
+        try {
+          for (let index = 0; index < total; index += batchSize) {
+            const batch = ids.slice(index, index + batchSize)
+            const result = await sshBridge('agent-log', { op: 'import', ids: batch }, sessionId)
+            if (result?.ok !== true) break
+            let value
+            try { value = JSON.parse(result.text) } catch { value = undefined }
+            const written = Array.isArray(value?.written) ? value.written : []
+            if (written.length > 0) {
+              const marked = new Set(written)
+              setAgentLog((entries) => entries.map((entry) => (
+                entry !== null && typeof entry === 'object' && marked.has(entry.id)
+                  ? { ...entry, logged: true }
+                  : entry
+              )))
+            }
+            setAgentLogImport({ done: Math.min(total, index + batch.length), total })
+            if (Array.isArray(value?.failed) && value.failed.length > 0) break
+            await new Promise((resolve) => window.setTimeout(resolve, 0))
+          }
+        } finally {
+          setAgentLogImport(null)
+        }
+      }
+      const confirmAgentLogImport = async (includeExisting) => {
+        const prompt = agentLogPrompt
+        if (prompt === null) return
+        setAgentLogPrompt(null)
+        setAgentLogSaving(true)
+        try {
+          const enabled = await requestAgentLogEnabled(true)
+          if (!enabled || !includeExisting) return
+          // Commands may finish while the dialog is open. Re-read the buffer
+          // after enabling so those entries are included as well.
+          const fresh = await refreshAgentLog()
+          await importAgentLogEntries(fresh === undefined ? prompt.ids : unloggedAgentLogIds(fresh))
+        } finally {
+          setAgentLogSaving(false)
+        }
+      }
+      const enableAgentLogging = async () => {
+        setAgentLogSaving(true)
+        try {
+          const fresh = await refreshAgentLog()
+          const source = fresh === undefined ? agentLog : fresh
+          if (source.some((entry) => entry !== null && typeof entry === 'object'
+            && (entry.running === true || entry.awaitingPassword === true))) return
+          const ids = unloggedAgentLogIds(source)
+          if (ids.length > 0) {
+            setAgentLogPrompt({ ids })
+            return
+          }
+          await requestAgentLogEnabled(true)
+        } finally {
+          setAgentLogSaving(false)
+        }
+      }
+      const toggleAgentLogging = () => {
+        if (agentLogEnabled === null || agentLogSaving || agentLogImport !== null || agentLogRunning) return
+        if (agentLogEnabled === true) {
+          void setAgentLogging(false)
+          return
+        }
+        void enableAgentLogging()
+      }
+      const agentLogToggleDisabled = agentLogEnabled === null || agentLogSaving
+        || agentLogImport !== null || agentLogRunning
+      const agentLogToggleTitle = agentLogRunning
+        ? t('agentLogToggleBusy')
+        : t(agentLogEnabled === true ? 'agentLogDisable' : 'agentLogEnable')
+      const dismissAgentLogNotice = () => {
+        setAgentLogNotice(false)
+        void sshBridge('agent-log', { op: 'notice' }, sessionId)
+      }
       useEffect(() => {
         if (activeAgentTab === agentTab) return
         setAgentTab(activeAgentTab)
       }, [activeAgentTab, agentTab])
+      useEffect(() => {
+        if (agentTabMenu === null) return undefined
+        const close = () => setAgentTabMenu(null)
+        const onDown = (event) => {
+          if (event.target instanceof Element && event.target.closest('.bpnd-agent-tab-menu') !== null) return
+          close()
+        }
+        const onKey = (event) => { if (event.key === 'Escape') close() }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        window.addEventListener('blur', close)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+          window.removeEventListener('blur', close)
+        }
+      }, [agentTabMenu])
       // Folded outputs are keyed by command id; drop ids that left the log.
       useEffect(() => {
         setAgentFolded((prev) => {
@@ -8417,6 +9127,19 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'bpnd-agent-actions' },
                   h('button', {
                     type: 'button',
+                    className: 'bpnd-agent-log-toggle' + (agentLogEnabled === true ? ' is-on' : ''),
+                    title: agentLogToggleTitle,
+                    'aria-label': agentLogToggleTitle,
+                    'aria-pressed': agentLogEnabled === true,
+                    disabled: agentLogToggleDisabled,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      toggleAgentLogging()
+                    },
+                  }, h(AgentLogFileIcon, { active: agentLogEnabled === true }),
+                  h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge'))),
+                  h('button', {
+                    type: 'button',
                     className: 'bpnd-agent-toggle',
                     title: t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
                     'aria-label': t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
@@ -8439,7 +9162,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
               agentPaneCollapsed ? null : h(React.Fragment, null,
-                agentSessions.length > 1 ? h('div', {
+                agentSessions.length > 0 ? h('div', {
                   className: 'bpnd-agent-tabs',
                   role: 'tablist',
                   'aria-label': t('agentLogSessions'),
@@ -8455,6 +9178,15 @@ window.__ModuleLoader__.load({
                     tabIndex: session.id === activeAgentTab ? 0 : -1,
                     title: session.title,
                     onClick: () => setAgentTab(session.id),
+                    onContextMenu: (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      setAgentTabMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                        sessionId: session.id,
+                      })
+                    },
                     onKeyDown: (event) => {
                       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
                         && event.key !== 'Home' && event.key !== 'End') return
@@ -8486,10 +9218,25 @@ window.__ModuleLoader__.load({
                     }) : null,
                   )),
                 ) : null,
+                agentLogEnabled === true && agentLogNotice && agentLog.length > 0
+                  ? h('div', {
+                    className: 'bpnd-agent-log-notice',
+                    role: 'status',
+                  },
+                    h('span', { className: 'bpnd-agent-log-notice-text' }, t('agentLogNotice')),
+                    h('button', {
+                      type: 'button',
+                      className: 'bpnd-agent-log-notice-close',
+                      title: t('close'),
+                      'aria-label': t('close'),
+                      onClick: dismissAgentLogNotice,
+                    }, '\u00d7'),
+                  )
+                  : null,
                 h('div', {
-                  id: agentSessions.length > 1 ? `${agentTabsId.current}-list` : undefined,
-                  role: agentSessions.length > 1 ? 'tabpanel' : undefined,
-                  'aria-labelledby': agentSessions.length > 1 && activeAgentIndex >= 0
+                  id: agentSessions.length > 0 ? `${agentTabsId.current}-list` : undefined,
+                  role: agentSessions.length > 0 ? 'tabpanel' : undefined,
+                  'aria-labelledby': agentSessions.length > 0 && activeAgentIndex >= 0
                     ? `${agentTabsId.current}-tab-${activeAgentIndex}`
                     : undefined,
                   className: 'bpnd-agent-list',
@@ -8528,6 +9275,28 @@ window.__ModuleLoader__.load({
                             onClick: () => toggleAgentEntry(entry.id),
                           }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
                           h('div', { className: 'bpnd-agent-cmd' }, `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`),
+                          h('div', { className: 'bpnd-agent-copy-btns' },
+                            h('button', {
+                              type: 'button',
+                              className: 'bpnd-agent-copy',
+                              title: t('agentLogCopyCommand'),
+                              'aria-label': t('agentLogCopyCommand'),
+                              onClick: (event) => {
+                                event.stopPropagation()
+                                void copyText(`${entry.sudo === true ? 'sudo ' : ''}${entry.command}`)
+                              },
+                            }, h(CopyCommandIcon)),
+                            h('button', {
+                              type: 'button',
+                              className: 'bpnd-agent-copy',
+                              title: t('agentLogCopyOutput'),
+                              'aria-label': t('agentLogCopyOutput'),
+                              onClick: (event) => {
+                                event.stopPropagation()
+                                void copyText(agentEntryText(entry))
+                              },
+                            }, h(CopyOutputIcon)),
+                          ),
                         ),
                         h('div', { className: 'bpnd-agent-meta' },
                           entry.awaitingPassword === true
@@ -8543,6 +9312,29 @@ window.__ModuleLoader__.load({
                           : null,
                       )
                     }),
+                ),
+                agentTabMenu === null ? null : h('div', {
+                  className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
+                  role: 'menu',
+                  style: {
+                    position: 'fixed',
+                    left: `${agentTabMenu.x}px`,
+                    top: `${agentTabMenu.y}px`,
+                    zIndex: 10000,
+                  },
+                  onClick: (event) => event.stopPropagation(),
+                  onContextMenu: (event) => event.preventDefault(),
+                },
+                  h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'bpnd-menu-item',
+                    onClick: () => {
+                      const connectionId = agentTabMenu.sessionId
+                      setAgentTabMenu(null)
+                      copyAgentTab(connectionId)
+                    },
+                  }, t('agentLogCopyAll')),
                 ),
               ),
             ) : null,
@@ -8621,6 +9413,54 @@ window.__ModuleLoader__.load({
                 onClick: () => { void submitSudo() },
               }, sudoBusy ? t('sudoSubmitting') : t('sudoSubmit')),
             ),
+          ),
+        ),
+        agentLogPrompt === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportTitle')),
+            h('div', { className: 'bpnd-dialog-sub' },
+              t('agentLogImportText').replace('{count}', String(agentLogPrompt.ids.length))),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setAgentLogPrompt(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => { void confirmAgentLogImport(false) },
+              }, t('agentLogImportNew')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                onClick: () => { void confirmAgentLogImport(true) },
+              }, t('agentLogImportAll')),
+            ),
+          ),
+        ),
+        agentLogImport === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-busy': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportProgress')),
+            h('div', {
+              className: 'bpnd-log-progress',
+              role: 'progressbar',
+              'aria-valuemin': 0,
+              'aria-valuemax': agentLogImport.total,
+              'aria-valuenow': agentLogImport.done,
+            }, h('span', {
+              style: {
+                width: `${agentLogImport.total === 0
+                  ? 0
+                  : Math.round((agentLogImport.done / agentLogImport.total) * 100)}%`,
+              },
+            })),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${agentLogImport.done} / ${agentLogImport.total}`),
           ),
         ),
         copyConfirm === null ? null : h('div', {
@@ -10327,7 +11167,9 @@ window.__ModuleLoader__.load({
     function foldMarker(open, t) {
       const box = document.createElement('span')
       box.className = open ? 'bpnd-fold-marker-box' : 'bpnd-fold-marker-box bpnd-fold-marker-box-closed'
-      box.title = t(open ? 'foldLine' : 'unfoldLine')
+      const label = t(open ? 'foldLine' : 'unfoldLine')
+      box.setAttribute('data-bpnd-tip', label)
+      box.setAttribute('aria-label', label)
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.setAttribute('viewBox', '0 0 16 16')
       svg.setAttribute('aria-hidden', 'true')
@@ -13028,7 +13870,7 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-backdrop { position: absolute; inset: 0; z-index: 55; display: flex; overflow: auto; padding: 1em; background: var(--bpnd-backdrop, rgba(0,0,0,.35)); }
       .bpnd-dialog { width: min(22em, 92%); box-sizing: border-box; margin: auto; padding: .9em; border-radius: 8px; border: 1px solid var(--bpnd-dialog-border, rgba(0,0,0,.12)); background: var(--bpnd-dialog-bg, #fff); box-shadow: var(--bpnd-dialog-shadow, 0 12px 32px rgba(0,0,0,.25)); font-size: var(--bpnd-menu-zoom, 1em); }
       .bpnd-dialog-title { font-size: 1em; font-weight: 600; margin-bottom: .6em; }
-      .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); word-break: break-all; }
+      .bpnd-dialog-sub { margin: -.35em 0 .55em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); overflow-wrap: break-word; }
       .bpnd-dialog-warning { margin: .2em 0 .4em; font-size: .9em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-dialog-list { max-height: 9em; overflow-y: auto; margin: .2em 0 .4em; font-size: .85em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-dialog-list > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -13036,6 +13878,8 @@ window.__ModuleLoader__.load({
       .bpnd-dialog-input { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; color: inherit; font: inherit; padding: .4em .6em; outline: none; }
       .bpnd-dialog-input:focus { border-color: var(--bpnd-accent, rgba(112,168,255,.95)); }
       .bpnd-dialog-error { margin-top: .45em; color: var(--bpnd-error, #d1242f); font-size: .9em; }
+      .bpnd-log-progress { height: 6px; margin: .7em 0 .35em; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; }
+      .bpnd-log-progress > span { display: block; height: 100%; background: var(--bpnd-primary, #0969da); transition: width .15s ease; }
       .bpnd-pwd-wrap { position: relative; display: flex; align-items: center; margin: .35em 0 .6em; }
       .bpnd-pwd-wrap .bpnd-dialog-input { padding-right: 2.4em; }
       .bpnd-pwd-eye { position: absolute; right: .3em; top: 50%; transform: translateY(-50%); width: 1.9em; height: 1.9em; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; }
@@ -13069,8 +13913,13 @@ window.__ModuleLoader__.load({
       .bpnd-agent-count, .bpnd-terminal-count { flex: 0 0 auto; font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-agent-strip-session, .bpnd-terminal-strip-session { flex: 0 1 auto; min-width: 0; font-size: .78em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-agent-actions, .bpnd-terminal-actions { margin-left: auto; display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
-      .bpnd-agent-toggle, .bpnd-agent-close, .bpnd-terminal-toggle, .bpnd-terminal-close { appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
-      .bpnd-agent-toggle:hover, .bpnd-agent-close:hover, .bpnd-terminal-toggle:hover, .bpnd-terminal-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-toggle, .bpnd-agent-close, .bpnd-agent-log-toggle, .bpnd-terminal-toggle, .bpnd-terminal-close { appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; width: 1.6em; height: 1.6em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1; }
+      .bpnd-agent-toggle:hover, .bpnd-agent-close:hover, .bpnd-agent-log-toggle:hover, .bpnd-terminal-toggle:hover, .bpnd-terminal-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-log-toggle { width: auto; padding: 0 .35em; gap: .25em; font: inherit; }
+      .bpnd-agent-log-toggle.is-on { background: var(--bpnd-active-fill, #ebeef2); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-agent-log-label { font-size: .68em; font-weight: 600; line-height: 1; letter-spacing: .02em; white-space: nowrap; }
+      .bpnd-agent-log-toggle:disabled { opacity: .45; cursor: default; }
+      .bpnd-agent-log-toggle:disabled:hover { background: transparent; }
       .bpnd-agent-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.16); }
       .bpnd-agent-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .35em; max-width: 14em; padding: .2em .55em; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; cursor: pointer; white-space: nowrap; }
       .bpnd-agent-tab:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
@@ -13079,7 +13928,12 @@ window.__ModuleLoader__.load({
       .bpnd-agent-tab-count { flex: 0 0 auto; font-size: .9em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-agent-tab.is-active .bpnd-agent-tab-count { color: var(--bpnd-ink-2, #61666b); }
       .bpnd-agent-tab-run { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--bpnd-warn, #d29922); }
-      .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .4em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.4; }
+      .bpnd-agent-log-notice { flex: 0 0 auto; display: flex; align-items: flex-start; gap: .4em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.16); color: var(--bpnd-ink-3, #81858c); font-size: .74em; line-height: 1.35; }
+      .bpnd-agent-log-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+      .bpnd-agent-log-notice-close { flex: 0 0 auto; appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); width: 1.5em; height: 1.5em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; font: inherit; line-height: 1; cursor: pointer; }
+      .bpnd-agent-log-notice-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .4em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.4; background: #ffffff; }
+      [data-ds-dark-theme] .bpnd-agent-list { background: #1f1f1f; }
       .bpnd-agent-entry { padding: .35em 0 .5em; border-bottom: 1px solid rgba(127,127,127,.14); }
       .bpnd-agent-entry:last-child { border-bottom: 0; }
       .bpnd-agent-cmd-row { display: flex; align-items: flex-start; gap: .4em; padding: .3em .45em; border-radius: 4px; background: var(--bpnd-active-fill, #ebeef2); }
@@ -13089,6 +13943,10 @@ window.__ModuleLoader__.load({
       .bpnd-agent-entry.is-folded .bpnd-agent-fold svg { transform: rotate(0deg); }
       .bpnd-agent-fold.is-empty { visibility: hidden; }
       .bpnd-agent-cmd { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--bpnd-ink, #0f1115); white-space: pre-wrap; word-break: break-word; }
+      .bpnd-agent-copy-btns { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .15em; }
+      .bpnd-agent-copy { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.5em; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-icon, #353638); cursor: pointer; line-height: 1; }
+      .bpnd-agent-copy:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-copy svg { display: block; }
       .bpnd-agent-meta { margin: .25em .45em 0 2.35em; color: var(--bpnd-ink-2, #61666b); font-size: .9em; line-height: 1.4; white-space: normal; word-break: break-word; }
       .bpnd-agent-entry.is-error .bpnd-agent-meta { color: var(--bpnd-error, #e5534b); opacity: 1; }
       .bpnd-agent-entry.is-running .bpnd-agent-meta { color: var(--bpnd-warn, #d29922); opacity: 1; }
@@ -13102,7 +13960,8 @@ window.__ModuleLoader__.load({
       .bpnd-terminal-tab-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-terminal-new { flex: 0 0 auto; border: 0; background: transparent; color: var(--bpnd-icon, #353638); font: inherit; font-size: .95em; padding: 0 .4em; cursor: pointer; }
       .bpnd-terminal-new:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
-      .bpnd-terminal-body { flex: 1 1 auto; position: relative; min-height: 0; }
+      .bpnd-terminal-body { flex: 1 1 auto; position: relative; min-height: 0; background: #ffffff; }
+      [data-ds-dark-theme] .bpnd-terminal-body { background: #1f1f1f; }
       .bpnd-term-slot { position: absolute; inset: 0; padding: 3px 4px; display: none; }
       .bpnd-term-slot.is-active { display: block; }
       .bpnd-term-host { width: 100%; height: 100%; }
@@ -13193,8 +14052,13 @@ window.__ModuleLoader__.load({
          the gap does not depend on the title length; buttons stay on the right. */
       .bpnd-att-ssh-head { justify-content: flex-start; }
       .bpnd-att-ssh-head .bpnd-tool-btns { margin-left: auto; }
+      .bpnd-att-ssh-head .bpnd-tool-btns .bpnd-menu-btn svg { display: inline-block; vertical-align: middle; }
+      .bpnd-ssh-head-main { display: flex; align-items: center; gap: .5em; flex: 1 1 auto; min-width: 0; }
+      .bpnd-ssh-head-main.is-draggable { cursor: grab; }
+      .bpnd-ssh-head-main.is-draggable:active { cursor: grabbing; }
+      .bpnd-ssh-head-main .bpnd-root { max-width: 100%; }
       .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
-      .bpnd-tool-btns > .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
+      .bpnd-tool-btns .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; color: var(--bpnd-ink, #0f1115); }
       .bpnd-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-rows > * { flex: 0 0 auto; }
@@ -13211,6 +14075,10 @@ window.__ModuleLoader__.load({
       .bpnd-attached-ssh { flex: 0 0 auto; }
       .bpnd-attached-ssh.is-open { flex: 1 0 auto; }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
+      /* Match the top offset of the local workspace header: the SSH title row
+         starts half an em below its separator, as the local one does from the
+         panel edge. */
+      .bpnd-attached-ssh > .bpnd-att-sep { margin-bottom: 0; }
       .bpnd-att-form { padding: .1em .9em .45em; }
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
       .bpnd-att-input:focus { border-color: rgba(112,168,255,.85); }
@@ -13234,22 +14102,6 @@ window.__ModuleLoader__.load({
       .bpnd-att-ssh-state.is-on { background: #3fb950; opacity: 1; }
       .bpnd-att-ssh-state.is-busy, .bpnd-att-ssh-state.is-warn { background: #d29922; opacity: 1; }
       .bpnd-att-ssh-state.is-err { background: #e5534b; opacity: 1; }
-      .bpnd-att-root-toggle {
-        appearance: none; flex: 0 0 auto; margin-right: .35em;
-        min-width: 20px; height: 18px; padding: 0 5px;
-        border: 1px solid rgba(127,127,127,.45); border-radius: 4px;
-        background: rgba(127,127,127,.14); color: inherit;
-        font: inherit; font-size: .78em; line-height: 16px; text-align: center;
-        cursor: pointer;
-      }
-      .bpnd-att-root-toggle:hover { background: rgba(127,127,127,.27); border-color: rgba(127,127,127,.7); }
-      .bpnd-att-root-toggle:focus-visible { outline: 2px solid rgba(112,168,255,.9); outline-offset: 1px; }
-      body[data-ds-dark-theme] .bpnd-att-root-toggle { background: rgba(255,255,255,.09); border-color: rgba(255,255,255,.28); }
-      body[data-ds-dark-theme] .bpnd-att-root-toggle:hover { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.48); }
-      .bpnd-att-connect {
-        display: inline-flex; align-items: center; justify-content: center;
-        flex: 0 0 auto; margin-right: .35em;
-      }
       .bpnd-att-badge.is-writable { color: var(--bpnd-ok, #1a7f37); opacity: .95; }
       @font-face { font-family: bpnd-seti; src: url(data:font/woff;base64,${SETI_FONT}) format('woff'); }
       .bpnd-seti { display: inline-flex; align-items: center; justify-content: center; width: ${pxEm(11.05)}; height: 1.25em; flex: 0 0 auto; font-family: bpnd-seti; font-size: 1.45em; line-height: 1; transform: translateY(.07em); }
@@ -13416,7 +14268,7 @@ window.__ModuleLoader__.load({
       .bpnd-notice { padding: 2.2em 1.2em; text-align: center; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-error-stack { flex: 1 1 auto; min-height: 0; margin: 0; padding: 1em; overflow: auto; white-space: pre-wrap; font-size: .82em; user-select: text; }
       .bpnd-notice.is-error { color: var(--bpnd-error, #d1242f); opacity: .95; }
-      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; color: var(--bpnd-ink-3, #81858c); font-size: .85em; word-break: break-all; }
+      .bpnd-notice-sub { padding: 0 1.2em 2em; text-align: center; color: var(--bpnd-ink-3, #81858c); font-size: .85em; overflow-wrap: break-word; }
       .bpnd-tab-title { display: inline-flex; align-items: center; gap: .35em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     `
 
@@ -13439,6 +14291,7 @@ window.__ModuleLoader__.load({
         // The SSH sessions block lives at the bottom of the left sidebar. It is
         // independent of the IDE tab and of the local workspace.
         ctx.effect(() => startSshSessions(ctx, ctx.locale.bind(NS)), 'bpnd-ide: ssh sessions block')
+        ctx.effect(() => startTooltips(), 'bpnd-ide: tooltips')
 
         // The core reference chip has no outer spacing; inject it once for every
         // composer in this profile so chips never touch the surrounding text.
@@ -13451,11 +14304,25 @@ window.__ModuleLoader__.load({
           return () => style.remove()
         }, 'bpnd-ide: composer chip spacing')
 
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const style = document.createElement('style')
+          style.dataset.bpndDraftChipRemove = 'true'
+          style.textContent = DRAFT_REMOVE_CSS
+          document.head.append(style)
+          return () => style.remove()
+        }, 'bpnd-ide: draft reference remove style')
+
         // Dragged entries become native composer reference chips: `ref` is what
         // the chip opens, `clipboardText` is what the model receives.
         const insertChatRefs = (sessionId, references) => {
           const actions = composerActions.get(sessionId)
           if (actions === undefined) return false
+          // The full session facade owns insertReference and focus; the
+          // public InputActions face exposes neither.
+          const actx = sessionsService?.scope?.(sessionId)
+          const conversation = actx?.get?.('conversation')
+          const input = conversation?.input?.for?.(actx)
           let inserted = 0
           let first = true
           for (const reference of references) {
@@ -13476,11 +14343,6 @@ window.__ModuleLoader__.load({
                   span = next.start === next.end ? next : { ...next, start: next.end }
                 }
               }
-              // `InputActions` has no insertReference; the full session facade
-              // does. The session scope resolves it for the matching editor.
-              const actx = sessionsService?.scope?.(sessionId)
-              const conversation = actx?.get?.('conversation')
-              const input = conversation?.input?.for?.(actx)
               if (input?.insertReference?.(reference, span) === true) placed = true
             }
             if (!placed && typeof actions.insertQuote === 'function') {
@@ -13494,41 +14356,53 @@ window.__ModuleLoader__.load({
           }
           if (inserted === 0) return false
           actions.persistDraft()
+          // Leave the keyboard in the composer with the caret after the last
+          // inserted chip, so typing continues the thought without a click.
+          if (typeof input?.focus === 'function') input.focus()
           return true
         }
 
-        // Code chips carry the full range in `ref`. A dedicated source owns
-        // their serialization (the model receives `@path#L…`, not just the
-        // path) and opens the file at the referenced line on click.
+        // Code chips carry the full range in `ref`, and a server chip a bare
+        // connection token. Dedicated sources own their serialization and open
+        // the file at the referenced line (or the IDE page) on click.
         ctx.inject(['inputTriggers'], (child) => {
           const inputTriggers = child.inputTriggers
           if (inputTriggers === undefined || typeof inputTriggers.registerSource !== 'function') return
-          ctx.effect(() => inputTriggers.registerSource({
+          const openReference = (session, reference) => {
+            const sidebar = pluginContext?.get?.('sidebarRight')
+            if (sidebar === undefined) return false
+            if (sshConnectionOfToken(reference.ref) !== null) {
+              if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(session.sessionId, KIND)
+              else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+              else return false
+              return true
+            }
+            const target = referenceTargetOf(reference.ref)
+              ?? (typeof reference.ref === 'string' && reference.ref.startsWith('dsh-resource://')
+                ? linkTargetOf(reference.ref)
+                : null)
+            if (target === null) return false
+            if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(session.sessionId, KIND)
+            else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+            else return false
+            deliverLinkTarget(session.sessionId, target)
+            return true
+          }
+          const source = (name, order) => ({
             trigger: '@',
-            name: 'bpnd-ide',
+            name,
             showGroupTitle: false,
-            order: 100,
+            order,
             candidates: async () => [],
             onPick: () => undefined,
             codec: {
               clipboardText: (ref) => ref,
               serialize: (ref) => Promise.resolve(ref),
             },
-            openReference: (session, reference) => {
-              const target = referenceTargetOf(reference.ref)
-                ?? (typeof reference.ref === 'string' && reference.ref.startsWith('dsh-resource://')
-                  ? linkTargetOf(reference.ref)
-                  : null)
-              if (target === null) return false
-              const sidebar = pluginContext?.get?.('sidebarRight')
-              if (sidebar === undefined) return false
-              if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(session.sessionId, KIND)
-              else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
-              else return false
-              deliverLinkTarget(session.sessionId, target)
-              return true
-            },
-          }), 'bpnd-ide: reference source')
+            openReference,
+          })
+          ctx.effect(() => inputTriggers.registerSource(source('bpnd-ide', 100)), 'bpnd-ide: reference source')
+          ctx.effect(() => inputTriggers.registerSource(source('bpnd-ssh', 101)), 'bpnd-ide: ssh reference source')
         })
 
         // Invisible composer bridge: it captures the per-Session input actions
@@ -13603,14 +14477,14 @@ window.__ModuleLoader__.load({
           }), 'bpnd-ide: ssh resource provider')
         })
 
-        // Click-to-remove strip for the references currently in the draft. The
-        // core chip has no remove button of its own.
+        // Hover cross for the references currently in the draft. The core chip
+        // has no remove button of its own.
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock',
           id: ID,
           order: 40,
           locale: NS,
-        }, DraftReferences)), 'bpnd-ide: draft references')
+        }, DraftReferenceRemover)), 'bpnd-ide: draft references')
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: ID,
