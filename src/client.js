@@ -6816,6 +6816,30 @@ window.__ModuleLoader__.load({
       const [agentLogOpen, setAgentLogOpen] = useState(false)
       const [agentLog, setAgentLog] = useState([])
       const [agentLogTitles, setAgentLogTitles] = useState({})
+      // Terminal tabs use the same connection titles as the Agent commands
+      // tabs. One tab keeps the bare title; more than one on the same SSH
+      // connection adds 2, 3, ... in the order of the open tabs.
+      const terminalLabels = useMemo(() => {
+        const totals = new Map()
+        for (const term of terminals) {
+          totals.set(term.connectionId, (totals.get(term.connectionId) ?? 0) + 1)
+        }
+        const ranks = new Map()
+        const labels = new Map()
+        for (const term of terminals) {
+          const rank = (ranks.get(term.connectionId) ?? 0) + 1
+          ranks.set(term.connectionId, rank)
+          const title = agentLogTitles[term.connectionId] ?? term.title ?? t('terminalTitle')
+          const base = String(title).trim() || t('terminalTitle')
+          labels.set(term.key, (totals.get(term.connectionId) ?? 0) > 1 && rank > 1
+            ? `${base} ${rank}`
+            : base)
+        }
+        return labels
+      }, [terminals, agentLogTitles, t])
+      const activeTerminalLabel = activeTerminalIndex >= 0
+        ? (terminalLabels.get(terminals[activeTerminalIndex].key) ?? t('terminalTitle'))
+        : ''
       const agentLogAutoOpened = useRef(false)
       const previousAgentSession = useRef(sessionId)
       // The pane has three states: hidden (closed), a one-line strip
@@ -9173,11 +9197,11 @@ window.__ModuleLoader__.load({
               },
                 h('span', { className: 'bpnd-terminal-title' }, t('terminalWindowTitle')),
                 h('span', { className: 'bpnd-terminal-count' }, String(terminals.length)),
-                terminalPaneCollapsed && terminals.length > 1 && activeTerminalIndex >= 0
+                terminalPaneCollapsed && activeTerminalIndex >= 0
                   ? h('span', {
                     className: 'bpnd-terminal-strip-session',
-                    title: `${t('terminalTitle')} ${activeTerminalIndex + 1}`,
-                  }, `${t('terminalTitle')} ${activeTerminalIndex + 1}`)
+                    title: activeTerminalLabel,
+                  }, activeTerminalLabel)
                   : null,
                 h('div', { className: 'bpnd-terminal-actions' },
                   h('button', {
@@ -9204,24 +9228,27 @@ window.__ModuleLoader__.load({
                 ),
               ),
               terminals.length === 0 ? null : h('div', { className: 'bpnd-terminal-tabs' },
-                terminals.map((term, index) => h('div', {
-                  key: term.key,
-                  className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
-                },
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-tab-label',
-                    title: term.title,
-                    onClick: () => setActiveTerminal(term.key),
-                  }, `${t('terminalTitle')} ${index + 1}`),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-tab-close',
-                    title: t('terminalClose'),
-                    'aria-label': t('terminalClose'),
-                    onClick: () => closeTerminal(term.key),
-                  }, '\u00d7'),
-                )),
+                terminals.map((term) => {
+                  const label = terminalLabels.get(term.key) ?? term.title
+                  return h('div', {
+                    key: term.key,
+                    className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
+                  },
+                    h('button', {
+                      type: 'button',
+                      className: 'bpnd-terminal-tab-label',
+                      title: label,
+                      onClick: () => setActiveTerminal(term.key),
+                    }, label),
+                    h('button', {
+                      type: 'button',
+                      className: 'bpnd-terminal-tab-close',
+                      title: t('terminalClose'),
+                      'aria-label': t('terminalClose'),
+                      onClick: () => closeTerminal(term.key),
+                    }, '\u00d7'),
+                  )
+                }),
                 h('button', {
                   type: 'button',
                   className: 'bpnd-terminal-new',
