@@ -38,9 +38,56 @@ for (const [text, secret] of output) {
   masked(redactOutputText(text), secret)
 }
 
+const providerVars = [
+  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+  'GOOGLE_APPLICATION_CREDENTIALS', 'AZURE_OPENAI_API_KEY', 'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'MISTRAL_API_KEY', 'COHERE_API_KEY',
+  'GROQ_API_KEY', 'TOGETHER_API_KEY', 'FIREWORKS_API_KEY', 'DEEPSEEK_API_KEY',
+  'OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY', 'XAI_API_KEY', 'HF_TOKEN',
+  'HUGGINGFACE_HUB_TOKEN', 'REPLICATE_API_TOKEN', 'SUPABASE_ACCESS_TOKEN',
+  'SUPABASE_SERVICE_ROLE_KEY', 'POSTGRES_CONNECTION_STRING', 'DATABASE_URL',
+  'MONGODB_URI', 'REDIS_URL', 'GITHUB_PERSONAL_ACCESS_TOKEN', 'SLACK_BOT_TOKEN',
+  'BRAVE_API_KEY', 'NOTION_API_KEY', 'FIGMA_ACCESS_TOKEN', 'LINEAR_API_KEY',
+  'CONTEXT7_API_KEY',
+]
+for (const name of providerVars) {
+  masked(redactOutputText(`${name}=s3cr3tValue\n`), 's3cr3tValue')
+}
+
+const tokenValues = [
+  'sk-proj-' + 'A'.repeat(24),
+  'sk-ant-' + 'B'.repeat(24),
+  'gsk_' + 'C'.repeat(24),
+  'hf_' + 'D'.repeat(24),
+  'xai-' + 'E'.repeat(24),
+  'pplx-' + 'F'.repeat(24),
+  'r8_' + 'G'.repeat(24),
+  'fw_' + 'H'.repeat(24),
+  'sbp_' + 'I'.repeat(24),
+  'npm_' + 'J'.repeat(24),
+  'dckr_pat_' + 'K'.repeat(24),
+  'ya29.' + 'L'.repeat(24),
+  'pypi-' + 'M'.repeat(24),
+]
+for (const token of tokenValues) {
+  masked(redactOutputText(token), token)
+}
+
+masked(redactCommandText('$env:OPENAI_API_KEY = "s3cr3tValue"'), 's3cr3tValue')
+masked(redactCommandText('setx OPENAI_API_KEY "s3cr3tValue"'), 's3cr3tValue')
+masked(redactOutputText('{"mcpServers":{"github":{"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"s3cr3tValue"},"args":["--token","s3cr3tValue"]}}}\n'), 's3cr3tValue')
+masked(redactOutputText('{"headers":{"X-API-Key":"s3cr3tValue"}}\n'), 's3cr3tValue')
+masked(redactOutputText('DATABASE_URL=postgres://user:s3cr3tValue@db/app\n'), 's3cr3tValue')
+masked(redactOutputText('//registry.npmjs.org/:_authToken=s3cr3tValue\n'), 's3cr3tValue')
+
+// Provider endpoints and model names are configuration, not secrets.
+assert.equal(
+  redactOutputText('OPENAI_BASE_URL=https://api.openai.com/v1\nOPENAI_MODEL=gpt-4o\n'),
+  'OPENAI_BASE_URL=https://api.openai.com/v1\nOPENAI_MODEL=gpt-4o\n',
+)
 // Unlabeled prose is not recognizable as a secret.
 assert.equal(redactOutputText('this is just a value\n'), 'this is just a value\n')
 // PWD is a working-directory variable, not a password.
 assert.equal(redactOutputText('PWD=/home/user\n'), 'PWD=/home/user\n')
 
-console.log('ok   secret redaction: commands, output, URLs, PEM, known tokens')
+console.log('ok   secret redaction: commands, output, URLs, PEM, tokens, providers, MCP')

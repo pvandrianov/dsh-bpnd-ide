@@ -699,7 +699,7 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Nothing to copy',
         close: 'Close',
         sshRootSwitchTo: 'Switch to',
-        sshOpenTerminal: 'Open terminal',
+        sshOpenTerminal: 'New terminal',
         terminalTitle: 'Terminal',
         terminalWindowTitle: 'Terminals',
         terminalEmpty: 'No terminals yet. Open one from an SSH connection.',
@@ -1069,7 +1069,7 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Нечего копировать',
         close: 'Закрыть',
         sshRootSwitchTo: 'Переключить на',
-        sshOpenTerminal: 'Открыть терминал',
+        sshOpenTerminal: 'Новый терминал',
         terminalTitle: 'Терминал',
         terminalWindowTitle: 'Терминалы',
         terminalEmpty: 'Терминалов пока нет. Откройте терминал в SSH-подключении.',
@@ -14098,7 +14098,7 @@ window.__ModuleLoader__.load({
       /* The narrow left rail is about one icon wide; its window buttons sit at
          the bottom, above the status bar. */
       .bpnd-rail { flex: 0 0 auto; display: flex; flex-direction: column; width: 2.2em; box-sizing: border-box; border-right: 1px solid rgba(127,127,127,.18); background: rgba(127,127,127,.04); }
-      .bpnd-rail-actions { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: .25em; padding: .35em 0 .4em; }
+      .bpnd-rail-actions { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: .25em; padding: .35em 0 .8em; }
       .bpnd-rail-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.8em; height: 1.8em; min-width: 0; padding: 0; box-sizing: border-box; }
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
       .bpnd-terminal-pane.is-hidden { display: none; }
@@ -14173,7 +14173,7 @@ window.__ModuleLoader__.load({
       .bpnd-term-slot.is-active { display: block; }
       .bpnd-term-host { width: 100%; height: 100%; }
       .bpnd-term-host .xterm { height: 100%; }
-      .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2.2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; }
+      .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; font-size: .7em; }
       .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .bpnd-status-action { flex: 0 0 auto; margin-left: .6em; border: 0; border-radius: .3em; background: transparent; color: var(--bpnd-accent, #70a8ff); font: inherit; padding: .08em .45em; cursor: pointer; }
       .bpnd-status-action:hover { background: rgba(112,168,255,.16); }

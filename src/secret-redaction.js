@@ -10,7 +10,9 @@
 
 export const REDACTED = '[REDACTED]'
 
-const SECRET_WORDS = /(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|credential|credentials|authorization|auth|mysql[_-]?pwd)/i
+const SECRET_WORDS = /(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|credential|credentials|authorization|auth|mysql[_-]?pwd|service[_-]?role[_-]?key|master[_-]?key|signing[_-]?key|encryption[_-]?key|connection[_-]?string|conn[_-]?str|dsn|database[_-]?url|db[_-]?url|mongo(?:db)?[_-]?(?:uri|url)|postgres(?:ql)?[_-]?(?:url|uri)|redis[_-]?url|jdbc[_-]?url|webhook[_-]?secret|(?:^|[_-])pat(?:$|[_-]))/i
+
+const SECRET_FLAG = '(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key|client[-_]?secret|credential|credentials|authorization|auth|service[-_]?role[-_]?key|master[-_]?key|signing[-_]?key|encryption[-_]?key|connection[-_]?string|conn[-_]?str|database[-_]?url|db[-_]?url|mongo(?:db)?[-_]?(?:uri|url)|postgres(?:ql)?[-_]?(?:uri|url)|redis[-_]?url|jdbc[-_]?url|dsn|api[-_]?token|access[-_]?token|auth[-_]?token|refresh[-_]?token|personal[-_]?access[-_]?token|bearer[-_]?token|session[-_]?token|id[-_]?token|bot[-_]?token|service[-_]?token)'
 
 function secretKey(key) {
   return SECRET_WORDS.test(key)
@@ -60,7 +62,7 @@ function redactAuthorizationLines(text) {
 
 function redactKeyValues(text) {
   let result = text.replace(
-    /(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;}]+))/g,
+    /(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;{}"'\[\]]+))/g,
     (match, keyQuote, key, separator, doubleQuoted, singleQuoted) => {
       if (!secretKey(key)) return match
       if (doubleQuoted !== undefined) {
@@ -73,7 +75,7 @@ function redactKeyValues(text) {
     },
   )
   result = result.replace(
-    /(^|[\s,;{[(])([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;]+))/gm,
+    /(^|[^A-Za-z0-9_$\r\n])([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;{}"'\[\]]+))/gm,
     (match, lead, key, separator, doubleQuoted, singleQuoted) => {
       if (!secretKey(key)) return match
       if (doubleQuoted !== undefined) return `${lead}${key}${separator}"${REDACTED}"`
@@ -92,6 +94,17 @@ function redactKnownTokens(text) {
     .replace(/\bglpat-[A-Za-z0-9_-]{10,}\b/g, REDACTED)
     .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED)
     .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, REDACTED)
+    .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bgsk_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bxai-[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bpplx-[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\br8_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bfw_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bsbp_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, REDACTED)
+    .replace(/\bdckr_pat_[A-Za-z0-9_-]{20,}\b/g, REDACTED)
+    .replace(/\bya29\.[A-Za-z0-9_-]{20,}\b/g, REDACTED)
+    .replace(/\bpypi-[A-Za-z0-9_-]{20,}\b/g, REDACTED)
     .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g, REDACTED)
     .replace(/\bsk-[A-Za-z0-9_-]{10,}\b/g, REDACTED)
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, REDACTED)
@@ -99,8 +112,32 @@ function redactKnownTokens(text) {
 
 function redactLongFlags(text) {
   return text.replace(
-    /(^|\s)(--?(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key|client[-_]?secret|credential|credentials|authorization|auth)(?:=|\s+))("[^"]*"|'[^']*'|[^\s;&|]+)/gi,
+    new RegExp(`(^|\\s)(--?${SECRET_FLAG}(?:=|\\s+))("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'gi'),
     (match, lead, prefix, value) => `${lead}${prefix}${maskToken(value)}`,
+  )
+}
+
+/** Flags stored as separate JSON-array strings, e.g. ["--token", "secret"]. */
+function redactQuotedFlags(text) {
+  let result = text.replace(
+    new RegExp(`(["'])(--?${SECRET_FLAG})\\1(\\s*,\\s*)(["'])([^"']*)\\4`, 'gi'),
+    (match, quote, flag, separator, valueQuote) => `${quote}${flag}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`,
+  )
+  result = result.replace(
+    new RegExp(`(["'])(--?${SECRET_FLAG})=([^"']*)\\1`, 'gi'),
+    (match, quote, flag) => `${quote}${flag}=${REDACTED}${quote}`,
+  )
+  return result
+}
+
+/** Windows `setx KEY value` stores a secret-like environment variable. */
+function redactSetx(text) {
+  return text.replace(
+    /\b(setx)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"]*"|'[^']*'|[^\s&|]+)/gi,
+    (match, command, name, value) => {
+      if (!secretKey(name)) return match
+      return `${command} ${name} ${maskToken(value)}`
+    },
   )
 }
 
@@ -150,6 +187,8 @@ export function redactCommandText(value) {
   text = redactPem(text)
   text = redactUrls(text)
   text = redactAuthSchemes(text)
+  text = redactQuotedFlags(text)
+  text = redactSetx(text)
   text = redactLongFlags(text)
   text = redactShortFlags(text)
   text = redactKeyValues(text)
@@ -165,6 +204,8 @@ export function redactOutputText(value) {
   text = redactAuthSchemes(text)
   text = redactUrls(text)
   text = redactKeyValues(text)
+  text = redactQuotedFlags(text)
+  text = redactSetx(text)
   text = redactLongFlags(text)
   text = redactShortFlags(text)
   text = redactKnownTokens(text)
