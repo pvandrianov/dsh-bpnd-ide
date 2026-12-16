@@ -1,6 +1,6 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.92.5",
+  "version": "0.92.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,6 +17,7 @@
     "index.js",
     "src/copy.js",
     "src/roots.js",
+    "src/secret-redaction.js",
     "src/ssh-agent.js",
     "src/ssh-binding.js",
     "src/ssh-host.js",

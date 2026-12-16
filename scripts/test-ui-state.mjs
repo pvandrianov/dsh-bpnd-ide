@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -66,7 +66,58 @@ try {
   assert.equal(kept['bulk-59'] !== undefined, true)
   assert.equal(kept['bulk-0'], undefined)
 
-  console.log('ok   panel state stored in the profile and restored per session')
+  // New state belongs to the workspace: two sessions of one project share it,
+  // and legacy per-session data is migrated into the project on first access.
+  const wsA = join(home, 'ws-a')
+  const wsB = join(home, 'ws-b')
+  await mkdir(wsA, { recursive: true })
+  await mkdir(wsB, { recursive: true })
+  const sessions = [
+    { id: 'legacy-a', header: { cwd: wsA } },
+    { id: 'ws-a-2', header: { cwd: wsA } },
+    { id: 'ws-b-1', header: { cwd: wsB } },
+  ]
+  const ctx = {
+    sessions: {
+      get: (id) => sessions.find((session) => session.id === id),
+      list: () => sessions,
+    },
+  }
+  const workspaceCall = (request, id) => __internals.uiState(ctx, { agent: { id } }, request)
+
+  // Seed one old session-keyed state, then read it under the workspace key.
+  await __internals.uiState({}, { agent: { id: 'legacy-a' } }, {
+    op: 'patch',
+    patch: { localTree: { expanded: ['old-tab'] } },
+  })
+  const migrated = JSON.parse((await workspaceCall({ op: 'get' }, 'legacy-a')).text)
+  assert.deepEqual(migrated.state.localTree, { expanded: ['old-tab'] })
+  assert.equal(typeof migrated.workspaceKey, 'string')
+  assert.notEqual(migrated.workspaceKey, '')
+
+  // A second session of the same project reads and writes the same workspace state.
+  assert.equal((await workspaceCall({
+    op: 'patch',
+    patch: { terminals: { active: '', items: [] } },
+  }, 'ws-a-2')).kind, 'ok')
+  const shared = JSON.parse((await workspaceCall({ op: 'get' }, 'legacy-a')).text).state
+  assert.deepEqual(shared.localTree, { expanded: ['old-tab'] })
+  assert.deepEqual(shared.terminals, { active: '', items: [] })
+
+  // Another project has its own state.
+  assert.deepEqual(JSON.parse((await workspaceCall({ op: 'get' }, 'ws-b-1')).text).state, {})
+  assert.equal((await workspaceCall({
+    op: 'patch',
+    patch: { localTree: { expanded: ['other-project'] } },
+  }, 'ws-b-1')).kind, 'ok')
+  assert.deepEqual(JSON.parse((await workspaceCall({ op: 'get' }, 'ws-b-1')).text).state.localTree,
+    { expanded: ['other-project'] })
+
+  const storedWorkspaces = JSON.parse(await readFile(file, 'utf8')).workspaces
+  assert.equal(Object.keys(storedWorkspaces).length, 2)
+  assert.deepEqual(storedWorkspaces[migrated.workspaceKey].localTree, { expanded: ['old-tab'] })
+
+  console.log('ok   panel state stored in the profile and shared per workspace')
 } finally {
   await rm(home, remove)
 }

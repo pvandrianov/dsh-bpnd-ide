@@ -73,6 +73,7 @@ if ($backups.Count -eq 0) {
     'plugin\src\seti-icons.js',
     'plugin\src\roots.js',
     'plugin\src\copy.js',
+    'plugin\src\secret-redaction.js',
     'plugin\src\pdf-worker.data.js',
     'plugin\src\xterm-css.data.js'
   )

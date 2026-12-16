@@ -271,16 +271,20 @@ async function loadUiState() {
   try {
     text = await readFile(uiStateStorePath(), 'utf8')
   } catch {
-    return { sessions: {} }
+    return { sessions: {}, workspaces: {} }
   }
   try {
     const parsed = JSON.parse(text)
-    if (parsed !== null && typeof parsed === 'object' && parsed.sessions !== null
-      && typeof parsed.sessions === 'object' && !Array.isArray(parsed.sessions)) {
-      return { sessions: parsed.sessions }
+    if (parsed !== null && typeof parsed === 'object') {
+      return {
+        sessions: parsed.sessions !== null && typeof parsed.sessions === 'object'
+          && !Array.isArray(parsed.sessions) ? parsed.sessions : {},
+        workspaces: parsed.workspaces !== null && typeof parsed.workspaces === 'object'
+          && !Array.isArray(parsed.workspaces) ? parsed.workspaces : {},
+      }
     }
   } catch { /* a broken file is replaced on the next save */ }
-  return { sessions: {} }
+  return { sessions: {}, workspaces: {} }
 }
 
 /** Write the panel state atomically: the profile survives restarts and ports. */
@@ -300,14 +304,239 @@ async function saveUiState(doc) {
 }
 
 const UI_STATE_MAX_SESSIONS = 50
+const UI_STATE_MAX_WORKSPACES = 50
 const UI_STATE_MAX_BYTES = 256 * 1024
+const UI_STATE_MERGED = '_uiStateMerged'
 
-/** Restore payload of one session: terminal tabs, expanded folders, SSH trees. */
+/** Stable project key for the panel state; Windows paths are case-insensitive. */
+function uiWorkspaceKey(value) {
+  const text = String(value).replace(/\\/gu, '/').replace(/\/+$/u, '')
+  return /^[A-Za-z]:\//u.test(text) ? text.toLowerCase() : text
+}
+
+function isUiStateObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function legacyUiStateScore(state) {
+  if (!isUiStateObject(state)) return 0
+  let score = Array.isArray(state.editor?.docs) ? state.editor.docs.length : 0
+  score += Array.isArray(state.terminals?.items) ? state.terminals.items.length : 0
+  score += Array.isArray(state.localTree?.expanded) ? state.localTree.expanded.length : 0
+  for (const [key, value] of Object.entries(state)) {
+    if (key.startsWith('sshTree:') && Array.isArray(value?.expanded)) score += value.expanded.length
+  }
+  return score
+}
+
+/** Merge the old per-session panel states that belong to one workspace. */
+function mergeLegacyUiStates(states) {
+  const list = states.filter(isUiStateObject)
+  if (list.length === 0) return undefined
+  let base = list[0]
+  for (const state of list) {
+    if (legacyUiStateScore(state) > legacyUiStateScore(base)) base = state
+  }
+  const merged = { ...base }
+
+  const editors = list.map((state) => state.editor).filter(isUiStateObject)
+  if (editors.length > 0) {
+    let chosen = editors[0]
+    for (const editor of editors) {
+      if ((editor.docs?.length ?? 0) > (chosen.docs?.length ?? 0)) chosen = editor
+    }
+    const savedGroups = Array.isArray(chosen.groups)
+      ? chosen.groups.filter((group) => isUiStateObject(group) && typeof group.id === 'string' && group.id !== '')
+        .slice(0, 9).map((group) => ({ id: group.id }))
+      : []
+    const groups = savedGroups.length > 0 ? savedGroups : [{ id: 'g0' }]
+    const ids = new Set(groups.map((group) => group.id))
+    const first = groups[0].id
+    const docs = []
+    const seen = new Set()
+    for (const editor of editors) {
+      for (const doc of Array.isArray(editor.docs) ? editor.docs : []) {
+        if (!isUiStateObject(doc) || typeof doc.path !== 'string' || doc.path === '') continue
+        const group = ids.has(doc.group) ? doc.group : first
+        const key = `${doc.path}\u0000${group}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        docs.push({ path: doc.path, group })
+        if (docs.length >= 60) break
+      }
+      if (docs.length >= 60) break
+    }
+    merged.editor = {
+      docs,
+      groups,
+      layout: chosen.layout,
+      groupActive: isUiStateObject(chosen.groupActive) ? chosen.groupActive : {},
+      activeGroupId: typeof chosen.activeGroupId === 'string' ? chosen.activeGroupId : first,
+    }
+  }
+
+  const terminalStates = list.map((state) => state.terminals).filter(isUiStateObject)
+  if (terminalStates.length > 0) {
+    let activeSource = terminalStates[0]
+    for (const terminals of terminalStates) {
+      if ((terminals.items?.length ?? 0) > (activeSource.items?.length ?? 0)) activeSource = terminals
+    }
+    const ordered = [activeSource, ...terminalStates.filter((terminals) => terminals !== activeSource)]
+    const items = []
+    const seen = new Set()
+    let active = ''
+    for (const terminals of ordered) {
+      for (const item of Array.isArray(terminals.items) ? terminals.items : []) {
+        if (!isUiStateObject(item) || typeof item.connectionId !== 'string' || item.connectionId === '') continue
+        const identity = typeof item.terminalId === 'string' && item.terminalId !== ''
+          ? `id:${item.terminalId}`
+          : `k:${item.connectionId}:${item.key}:${item.title}`
+        if (seen.has(identity)) continue
+        seen.add(identity)
+        const key = `term-${items.length + 1}`
+        if (terminals === activeSource && item.key === terminals.active) active = key
+        items.push({
+          key,
+          connectionId: item.connectionId,
+          title: typeof item.title === 'string' ? item.title : item.connectionId,
+          ...(typeof item.terminalId === 'string' && item.terminalId !== '' ? { terminalId: item.terminalId } : null),
+        })
+        if (items.length >= 64) break
+      }
+      if (items.length >= 64) break
+    }
+    merged.terminals = { active: active !== '' ? active : (items[0]?.key ?? ''), items }
+  }
+
+  const expanded = new Set()
+  for (const state of list) {
+    if (Array.isArray(state.localTree?.expanded)) {
+      for (const path of state.localTree.expanded) if (typeof path === 'string') expanded.add(path)
+    }
+  }
+  if (expanded.size > 0) merged.localTree = { expanded: [...expanded] }
+
+  const sshTrees = new Map()
+  for (const state of list) {
+    for (const [key, value] of Object.entries(state)) {
+      if (!key.startsWith('sshTree:') || !isUiStateObject(value)) continue
+      const current = sshTrees.get(key) ?? { rootPath: '', expanded: new Set() }
+      if (current.rootPath === '' && typeof value.rootPath === 'string') current.rootPath = value.rootPath
+      if (Array.isArray(value.expanded)) {
+        for (const path of value.expanded) if (typeof path === 'string') current.expanded.add(path)
+      }
+      sshTrees.set(key, current)
+    }
+  }
+  for (const [key, value] of sshTrees) {
+    merged[key] = { rootPath: value.rootPath, expanded: [...value.expanded] }
+  }
+  return merged
+}
+
+function sessionIdFromUiState(session) {
+  for (const value of [session?.id, session?.sessionId, session?.header?.id,
+    session?.header?.sessionId, session?.snapshot?.id]) {
+    if (typeof value === 'string' && value !== '') return value
+  }
+  return ''
+}
+
+/** Old per-session states that belong to this workspace (current + live sessions). */
+async function legacyWorkspaceStates(ctx, doc, sessionId, workspace) {
+  const states = []
+  const seen = new Set()
+  const add = (id) => {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) return
+    seen.add(id)
+    const state = doc.sessions[id]
+    if (isUiStateObject(state)) states.push(state)
+  }
+  add(sessionId)
+  let sessions = []
+  try {
+    sessions = ctx.sessions?.list?.() ?? []
+  } catch {
+    sessions = []
+  }
+  for (const session of Array.isArray(sessions) ? sessions : []) {
+    const id = sessionIdFromUiState(session)
+    if (id === '') continue
+    const cwd = session?.header?.cwd ?? session?.cwd ?? session?.snapshot?.header?.cwd
+    if (typeof cwd !== 'string' || cwd === '') continue
+    try {
+      const real = await realpath(resolve(cwd))
+      if (sameWorkspace(real, workspace.baseReal)) add(id)
+    } catch { /* a vanished project cannot own state */ }
+  }
+  for (const id of Object.keys(doc.sessions)) {
+    if (seen.has(id)) continue
+    let session
+    try {
+      session = ctx.sessions?.get?.(id)
+    } catch {
+      session = undefined
+    }
+    if (session === undefined || session === null) continue
+    const cwd = session?.header?.cwd ?? session?.cwd ?? session?.snapshot?.header?.cwd
+    if (typeof cwd !== 'string' || cwd === '') continue
+    try {
+      const real = await realpath(resolve(cwd))
+      if (sameWorkspace(real, workspace.baseReal)) add(id)
+    } catch { /* a vanished project cannot own state */ }
+  }
+  return states
+}
+
+/** Restore payload of one workspace (or the legacy per-session state). */
 async function uiStateAction(ctx, invocation, request) {
   const requested = typeof request?.sessionId === 'string' && request.sessionId !== '' ? request.sessionId : ''
   const agentId = typeof invocation?.agent?.id === 'string' ? invocation.agent.id : ''
   const sessionId = requested !== '' ? requested : agentId
   if (!/^[A-Za-z0-9_.-]{1,128}$/u.test(sessionId)) return { kind: 'error', text: 'invalid-request' }
+  let workspace
+  try {
+    workspace = await workspaceOf(ctx, { agent: { id: sessionId } })
+  } catch {
+    workspace = undefined
+  }
+
+  if (workspace !== undefined) {
+    const key = uiWorkspaceKey(workspace.baseReal)
+    const doc = await loadUiState()
+    let migrated = false
+    const existing = isUiStateObject(doc.workspaces[key]) ? doc.workspaces[key] : undefined
+    if (existing === undefined || existing[UI_STATE_MERGED] !== true) {
+      const states = await legacyWorkspaceStates(ctx, doc, sessionId, workspace)
+      if (existing !== undefined) states.unshift(existing)
+      const merged = mergeLegacyUiStates(states)
+      if (merged !== undefined) {
+        doc.workspaces[key] = { ...merged, [UI_STATE_MERGED]: true }
+        migrated = true
+      }
+    }
+    if (request?.op === 'get') {
+      if (migrated) await saveUiState(doc)
+      const state = isUiStateObject(doc.workspaces[key]) ? doc.workspaces[key] : {}
+      return { kind: 'ok', text: JSON.stringify({ ok: true, state, workspace: workspace.baseReal, workspaceKey: key }) }
+    }
+    if (request?.op === 'patch') {
+      const patch = request.patch
+      if (!isUiStateObject(patch)) return { kind: 'error', text: 'invalid-request' }
+      if (JSON.stringify(patch).length > UI_STATE_MAX_BYTES) return { kind: 'error', text: 'too-large' }
+      const previous = doc.workspaces[key]
+      const merged = { ...(isUiStateObject(previous) ? previous : {}), ...patch }
+      delete doc.workspaces[key]
+      doc.workspaces[key] = merged
+      const keys = Object.keys(doc.workspaces)
+      for (const oldKey of keys.slice(0, Math.max(0, keys.length - UI_STATE_MAX_WORKSPACES))) delete doc.workspaces[oldKey]
+      const saved = await saveUiState(doc)
+      return saved ? { kind: 'ok', text: JSON.stringify({ ok: true, workspaceKey: key }) } : { kind: 'error', text: 'write-failed' }
+    }
+    return { kind: 'error', text: 'invalid-request' }
+  }
+
+  // Profiles without a resolvable workspace keep the old session-keyed form.
   if (request?.op === 'get') {
     const doc = await loadUiState()
     return { kind: 'ok', text: JSON.stringify({ ok: true, state: doc.sessions[sessionId] ?? {} }) }

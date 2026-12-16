@@ -1371,8 +1371,30 @@ window.__ModuleLoader__.load({
       return { items, active }
     }
 
+    const workspaceDocCaches = new Map()
+
+    /** IDE state is owned by the workspace, not by the DSH chat session. */
+    function workspaceStorageKey(sessionId) {
+      const cwd = sessionsService?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+      if (typeof cwd === 'string' && cwd !== '') {
+        const normalized = cwd.replace(/\\/gu, '/').replace(/\/+$/u, '')
+        return `ws:${/^[A-Za-z]:\//u.test(normalized) ? normalized.toLowerCase() : normalized}`
+      }
+      return `session:${sessionId ?? ''}`
+    }
+
+    function workspaceDocCache(sessionId) {
+      const key = workspaceStorageKey(sessionId)
+      let cache = workspaceDocCaches.get(key)
+      if (cache === undefined) {
+        cache = new Map()
+        workspaceDocCaches.set(key, cache)
+      }
+      return cache
+    }
+
     function loadTerminalState(sessionId) {
-      return normalizeTerminalState(readStoreSlot(`bpnd-ide.terminals.v1:${sessionId ?? ''}`))
+      return normalizeTerminalState(readStoreSlot(`bpnd-ide.terminals.v1:${workspaceStorageKey(sessionId)}`))
     }
 
     /** Expanded remote folders and the chosen root of one bound session. */
@@ -1386,12 +1408,12 @@ window.__ModuleLoader__.load({
     }
 
     function loadSshTreeState(sessionId, connectionId) {
-      return normalizeSshTreeState(readStoreSlot(`bpnd-ide.sshTree.v1:${sessionId ?? ''}:${connectionId}`))
+      return normalizeSshTreeState(readStoreSlot(`bpnd-ide.sshTree.v1:${workspaceStorageKey(sessionId)}:${connectionId}`))
     }
 
     /** Expanded folders of the local workspace tree. */
     function loadLocalTreeState(sessionId) {
-      const raw = readStoreSlot(`bpnd-ide.tree.v1:${sessionId ?? ''}`)
+      const raw = readStoreSlot(`bpnd-ide.tree.v1:${workspaceStorageKey(sessionId)}`)
       return Array.isArray(raw?.expanded)
         ? raw.expanded.filter((path) => typeof path === 'string' && path !== '' && !path.startsWith('/') && !path.split('/').includes('..'))
         : []
@@ -4316,6 +4338,7 @@ window.__ModuleLoader__.load({
     function SshSession({ sessionId, remote, binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
       const restoredTree = useRef(null)
       const showHidden = useSettingsValue('showHidden')
+      const sshTreePersistReady = useRef(false)
       if (restoredTree.current === null) {
         const saved = restoreSsh !== undefined && restoreSsh !== null
           && restoreSsh[`sshTree:${binding.connectionId}`] !== undefined
@@ -4652,15 +4675,27 @@ window.__ModuleLoader__.load({
           .filter((key) => key.startsWith(`${id}\u0000`))
           .map((key) => key.slice(id.length + 1))
         const value = { rootPath, expanded: paths }
-        writeStoreSlot(`bpnd-ide.sshTree.v1:${sessionId ?? ''}:${id}`, value)
-        const timer = setTimeout(() => {
+        writeStoreSlot(`bpnd-ide.sshTree.v1:${workspaceStorageKey(sessionId)}:${id}`, value)
+        if (!sshTreePersistReady.current) {
+          sshTreePersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
           void runFileAction(remote, sessionId, {
             action: 'ui-state',
             op: 'patch',
             patch: { [`sshTree:${id}`]: value },
           }, 10000).catch(() => {})
-        }, 300)
-        return () => clearTimeout(timer)
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          // Switching DSH sessions must not drop the last state change.
+          persist()
+        }
       }, [expanded, id, remote, rootPath, sessionId])
 
       /**
@@ -5664,6 +5699,7 @@ window.__ModuleLoader__.load({
           : loadLocalTreeState(sessionId)
       }
       const [expanded, setExpanded] = useState(() => new Set(['', ...restoredExpanded.current]))
+      const treePersistReady = useRef(false)
       const [nodes, setNodes] = useState(() => new Map())
       const [dragging, setDragging] = useState(null)
       const [dropDir, setDropDir] = useState(null)
@@ -5876,15 +5912,27 @@ window.__ModuleLoader__.load({
       // Expanded local folders survive a page refresh.
       useEffect(() => {
         const value = { expanded: [...expanded].filter((path) => path !== '') }
-        writeStoreSlot(`bpnd-ide.tree.v1:${sessionId ?? ''}`, value)
-        const timer = setTimeout(() => {
+        writeStoreSlot(`bpnd-ide.tree.v1:${workspaceStorageKey(sessionId)}`, value)
+        if (!treePersistReady.current) {
+          treePersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
           void runFileAction(remote, sessionId, {
             action: 'ui-state',
             op: 'patch',
             patch: { localTree: value },
           }, 10000).catch(() => {})
-        }, 300)
-        return () => clearTimeout(timer)
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          // Switching DSH sessions must not drop the last state change.
+          persist()
+        }
       }, [expanded, remote, sessionId])
 
       const toggle = useCallback((path) => {
@@ -6800,7 +6848,6 @@ window.__ModuleLoader__.load({
           host.removeEventListener('paste', onPaste, true)
           inputDisposable.dispose()
           resizeDisposable.dispose()
-          if (terminalId !== undefined) void sshBridge('terminal-close', { terminalId }, sessionId)
           termRef.current = null
           fitRef.current = null
           terminal.dispose()
@@ -6852,6 +6899,7 @@ window.__ModuleLoader__.load({
           : loadTerminalState(sessionId)
       }
       const [terminals, setTerminals] = useState(() => restoredTerminals.current.items)
+      const terminalsPersistReady = useRef(false)
       const [activeTerminal, setActiveTerminal] = useState(() => restoredTerminals.current.active)
       // Hiding the terminal window must keep the panes mounted: unmounting a
       // TerminalPane closes its PTY on the host. The window starts open when
@@ -6880,15 +6928,27 @@ window.__ModuleLoader__.load({
             ...(typeof term.terminalId === 'string' && term.terminalId !== '' ? { terminalId: term.terminalId } : null),
           })),
         }
-        writeStoreSlot(`bpnd-ide.terminals.v1:${sessionId ?? ''}`, value)
-        const timer = setTimeout(() => {
+        writeStoreSlot(`bpnd-ide.terminals.v1:${workspaceStorageKey(sessionId)}`, value)
+        if (!terminalsPersistReady.current) {
+          terminalsPersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
           void runFileAction(remote, sessionId, {
             action: 'ui-state',
             op: 'patch',
             patch: { terminals: value },
           }, 10000).catch(() => {})
-        }, 300)
-        return () => clearTimeout(timer)
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          // Switching DSH sessions must not drop the last state change.
+          persist()
+        }
       }, [remote, terminals, activeTerminal, sessionId])
       // The Session cwd names the project for the panel's own checks and
       // titles; SSH requests carry the Session id and the host resolves it.
@@ -6927,6 +6987,7 @@ window.__ModuleLoader__.load({
         : ''
       const agentLogAutoOpened = useRef(false)
       const previousAgentSession = useRef(sessionId)
+      const previousAgentWorkspace = useRef(workspaceStorageKey(sessionId))
       // The pane has three states: hidden (closed), a one-line strip
       // (collapsed) and expanded. Commands keep their own folded outputs.
       const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
@@ -6957,11 +7018,16 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (previousAgentSession.current !== sessionId) {
           previousAgentSession.current = sessionId
-          // A reused panel must not keep the old Session's terminal tabs; their
-          // panes unmount with the old Session id and close their own shells.
-          setTerminals([])
-          setActiveTerminal('')
-          setTerminalsOpen(false)
+          const nextWorkspace = workspaceStorageKey(sessionId)
+          // Terminal tabs are workspace-scoped. A reused panel switching chats
+          // in the same project keeps them; only a different project resets
+          // the local view.
+          if (previousAgentWorkspace.current !== nextWorkspace) {
+            previousAgentWorkspace.current = nextWorkspace
+            setTerminals([])
+            setActiveTerminal('')
+            setTerminalsOpen(false)
+          }
         }
         setAgentLog([])
         setAgentLogTitles({})
@@ -7470,7 +7536,7 @@ window.__ModuleLoader__.load({
       if (restoredEditor.current === null) {
         const rawEditor = restore !== undefined && restore !== null && restore.editor !== undefined
           ? restore.editor
-          : readStoreSlot(`bpnd-ide.editor.v1:${sessionId ?? ''}`)
+          : readStoreSlot(`bpnd-ide.editor.v1:${workspaceStorageKey(sessionId)}`)
         restoredEditor.current = normalizeEditorState(rawEditor)
       }
       const [docs, setDocs] = useState(() => restoredEditor.current.docs)
@@ -7493,9 +7559,10 @@ window.__ModuleLoader__.load({
         const number = Number(String(doc.id).replace(/^d/u, ''))
         return Number.isFinite(number) && number > max ? number : max
       }, 0))
-      // Dirty buffers are cached while a document remounts because the layout
-      // tree changed (a split turns the leaf into a branch).
-      const docCacheRef = useRef(new Map())
+      // Dirty buffers are cached by workspace while a document remounts because
+      // the layout tree or the visible DSH session changed.
+      const docCacheRef = useRef(workspaceDocCache(sessionId))
+      const editorPersistReady = useRef(false)
       useEffect(() => {
         const ids = new Set(docs.map((doc) => doc.id))
         for (const id of docCacheRef.current.keys()) {
@@ -7522,15 +7589,27 @@ window.__ModuleLoader__.load({
           groupActive,
           activeGroupId,
         }
-        writeStoreSlot(`bpnd-ide.editor.v1:${sessionId ?? ''}`, value)
-        const timer = setTimeout(() => {
+        writeStoreSlot(`bpnd-ide.editor.v1:${workspaceStorageKey(sessionId)}`, value)
+        if (!editorPersistReady.current) {
+          editorPersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
           void runFileAction(remote, sessionId, {
             action: 'ui-state',
             op: 'patch',
             patch: { editor: value },
           }, 10000).catch(() => {})
-        }, 300)
-        return () => clearTimeout(timer)
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          // Switching DSH sessions must not drop the last state change.
+          persist()
+        }
       }, [docs, groups, layout, groupActive, activeGroupId, remote, sessionId])
       const [layoutResizing, setLayoutResizing] = useState(false)
       const [layoutDirection, setLayoutDirection] = useState('row')
@@ -8658,6 +8737,13 @@ window.__ModuleLoader__.load({
       const closeTerminal = (key) => {
         const index = terminals.findIndex((item) => item.key === key)
         if (index < 0) return
+        const item = terminals[index]
+        // Terminal tabs belong to the workspace. Switching DSH sessions must
+        // keep the shell alive, so only an explicit tab close sends
+        // terminal-close; a pending open closes itself in TerminalPane.
+        if (typeof item.terminalId === 'string' && item.terminalId !== '') {
+          void sshBridge('terminal-close', { terminalId: item.terminalId }, sessionId)
+        }
         const next = terminals.filter((item) => item.key !== key)
         setTerminals(next)
         if (activeTerminal === key) {
@@ -12016,6 +12102,7 @@ window.__ModuleLoader__.load({
       const restoreRef = useRef(undefined)
       const pulseSeqRef = useRef(savePulse?.seq ?? 0)
       const reconcileTimer = useRef(undefined)
+      const cacheTimer = useRef(undefined)
       const lintSignatureRef = useRef('')
       /** Text carried by the current drag, restored when the browser moves it. */
       const dragRef = useRef(null)
@@ -12091,6 +12178,26 @@ window.__ModuleLoader__.load({
           reconcileDirty()
         }, 160)
       }, [reconcileDirty])
+
+      const cacheDirtyBuffer = useCallback((view) => {
+        if (docCache === undefined || view === null) return
+        if (dirtyRef.current && savedDocRef.current !== undefined) {
+          docCache.current.set(docId, {
+            dirty: true,
+            text: view.state.doc.toString(),
+            saved: savedDocRef.current,
+            hash: hashRef.current,
+            encoding: encodingRef.current,
+            eol: eolRef.current,
+            bytes: bytesRef.current,
+            selection: view.state.selection,
+            scroll: view.scrollDOM.scrollTop,
+            notice: externalNoticeRef.current,
+          })
+        } else {
+          docCache.current.delete(docId)
+        }
+      }, [docId, docCache])
 
       /** Adopt `doc` as the saved baseline and clear any pending check. */
       const markClean = useCallback((doc) => {
@@ -12691,6 +12798,11 @@ window.__ModuleLoader__.load({
               }
               scheduleReconcile()
             }
+            if (cacheTimer.current !== undefined) clearTimeout(cacheTimer.current)
+            cacheTimer.current = setTimeout(() => {
+              cacheTimer.current = undefined
+              if (viewRef.current !== null) cacheDirtyBuffer(viewRef.current)
+            }, 220)
           }
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head
@@ -12754,9 +12866,10 @@ window.__ModuleLoader__.load({
                     .catch(() => { setCanPaste(true) })
                   return true
                 },
-                blur: () => {
+                blur: (_event, view) => {
                   setSelectionAction(null)
                   reconcileDirty()
+                  cacheDirtyBuffer(view)
                   return false
                 },
                 dragstart: (event, view) => {
@@ -12845,6 +12958,10 @@ window.__ModuleLoader__.load({
           clearTimeout(reconcileTimer.current)
           reconcileTimer.current = undefined
         }
+        if (cacheTimer.current !== undefined) {
+          clearTimeout(cacheTimer.current)
+          cacheTimer.current = undefined
+        }
         const onScroll = () => setSelectionAction(null)
         view.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
         const observer = new MutationObserver(() => {
@@ -12854,28 +12971,15 @@ window.__ModuleLoader__.load({
         return () => {
           observer.disconnect()
           view.scrollDOM.removeEventListener('scroll', onScroll)
-          if (docCache !== undefined) {
-            if (dirtyRef.current && savedDocRef.current !== undefined) {
-              docCache.current.set(docId, {
-                dirty: true,
-                text: view.state.doc.toString(),
-                saved: savedDocRef.current,
-                hash: hashRef.current,
-                encoding: encodingRef.current,
-                eol: eolRef.current,
-                bytes: bytesRef.current,
-                selection: view.state.selection,
-                scroll: view.scrollDOM.scrollTop,
-                notice: externalNoticeRef.current,
-              })
-            } else {
-              docCache.current.delete(docId)
-            }
+          if (cacheTimer.current !== undefined) {
+            clearTimeout(cacheTimer.current)
+            cacheTimer.current = undefined
           }
+          cacheDirtyBuffer(view)
           view.destroy()
           viewRef.current = null
         }
-      }, [status, refreshSelection, scheduleReconcile, reconcileDirty])
+      }, [status, refreshSelection, scheduleReconcile, reconcileDirty, cacheDirtyBuffer])
 
       // Another area saved the same file: refresh clean copies in place; a dirty
       // copy keeps its buffer and offers an explicit reload.
@@ -14062,10 +14166,16 @@ window.__ModuleLoader__.load({
       )
       const linkSent = useRef(false)
       const [restore, setRestore] = useState(undefined)
+      const [revision, setRevision] = useState(0)
+      const restoreRef = useRef(undefined)
+      restoreRef.current = restore
+      const tabVisible = info?.tab?.visible !== false
 
-      // The profile keeps terminal tabs and expanded folders; it survives a
-      // page reload, a changed port and a browser without local storage.
+      // The workspace state is shared by all sessions. Refresh it whenever the
+      // tab becomes visible again (a retained hidden tab would otherwise keep
+      // its stale tabs); a changed state remounts the IDE with fresh data.
       useEffect(() => {
+        if (!tabVisible) return undefined
         let cancelled = false
         void (async () => {
           let stored = {}
@@ -14082,10 +14192,18 @@ window.__ModuleLoader__.load({
               }
             }
           } catch { /* an older host: browser storage is the fallback */ }
-          if (!cancelled) setRestore(stored)
+          if (cancelled) return
+          const previous = restoreRef.current
+          if (previous === undefined) {
+            setRestore(stored)
+            return
+          }
+          if (JSON.stringify(previous) === JSON.stringify(stored)) return
+          setRestore(stored)
+          setRevision((value) => value + 1)
         })()
         return () => { cancelled = true }
-      }, [props.remote, props.sessionId])
+      }, [props.remote, props.sessionId, tabVisible])
 
       useEffect(() => {
         if (linkTarget === null || linkSent.current) return
@@ -14102,6 +14220,7 @@ window.__ModuleLoader__.load({
       if (linkTarget !== null) return null
       if (restore === undefined) return null
       return h(PanelBoundary, { t }, h(IdePanel, {
+        key: `${props.sessionId}:${revision}`,
         sessionId: props.sessionId,
         remote: props.remote,
         t,
