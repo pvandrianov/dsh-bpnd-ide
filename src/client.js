@@ -699,6 +699,8 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Nothing to copy',
         close: 'Close',
         sshRootSwitchTo: 'Switch to',
+        sshRootDrives: 'Local drives',
+        sshRootHome: 'Home folder',
         sshOpenTerminal: 'New terminal',
         terminalTitle: 'Terminal',
         terminalWindowTitle: 'Terminals',
@@ -1069,6 +1071,8 @@ window.__ModuleLoader__.load({
         copyNoItems: 'Нечего копировать',
         close: 'Закрыть',
         sshRootSwitchTo: 'Переключить на',
+        sshRootDrives: 'Локальные диски',
+        sshRootHome: 'Домашняя папка',
         sshOpenTerminal: 'Новый терминал',
         terminalTitle: 'Терминал',
         terminalWindowTitle: 'Терминалы',
@@ -4325,6 +4329,7 @@ window.__ModuleLoader__.load({
       const [rootPath, setRootPath] = useState(() => restoredTree.current.rootPath)
       const [homePath, setHomePath] = useState('')
       const [homePlatform, setHomePlatform] = useState('')
+      const [windowsDrives, setWindowsDrives] = useState([])
       const [activePath, setActivePath] = useState('')
       const [error, setError] = useState('')
       const [detachOpen, setDetachOpen] = useState(false)
@@ -4502,6 +4507,7 @@ window.__ModuleLoader__.load({
         setRootPath('')
         setHomePath('')
         setHomePlatform('')
+        setWindowsDrives([])
         setActivePath('')
       }, [binding.connectionId])
 
@@ -4604,6 +4610,29 @@ window.__ModuleLoader__.load({
           } catch { /* the list below still resolves it */ }
         })()
       }, [binding, connected, homePath, id, rootPath, sessionId])
+
+      // A Windows host can expose any mounted local disk, not just the disk
+      // that holds the home folder. The list is fetched once per connection;
+      // network drives and empty optical/removable media stay hidden.
+      useEffect(() => {
+        if (binding === null || !connected || homePlatform !== 'windows') {
+          setWindowsDrives([])
+          return undefined
+        }
+        let cancelled = false
+        void (async () => {
+          const result = await sshBridge('fs', { id, sub: 'drives' }, sessionId)
+          if (cancelled || !result?.ok) return
+          try {
+            const data = JSON.parse(result.text)
+            const next = Array.isArray(data.drives)
+              ? data.drives.filter((drive) => typeof drive === 'string' && /^[A-Za-z]:\/$/u.test(drive))
+              : []
+            if (!cancelled) setWindowsDrives(next)
+          } catch { /* keep the current list */ }
+        })()
+        return () => { cancelled = true }
+      }, [binding, connected, homePlatform, id, sessionId])
 
       // Restore expanded folders: once the root is listed, fetch every folder
       // that was open before the page refresh.
@@ -5000,11 +5029,16 @@ window.__ModuleLoader__.load({
             : connection.state === 'reconnecting'
               ? t('sshReconnecting')
               : t('sshIdle')
-      const drive = /^\/?([A-Za-z]):\//u.exec(homePath)?.[1] ?? 'C'
-      const altRoot = homePlatform === 'windows' ? `${drive}:/` : '/'
-      const toggleRoot = () => {
-        if (!connected || homePath === '') return
-        const target = rootPath === homePath ? altRoot : homePath
+      const windowsRoot = homePlatform === 'windows'
+      const rootText = (value) => String(value).replace(/\/+$/u, '')
+      const sameRoot = (left, right) => {
+        if (left === '' || right === '') return false
+        const first = rootText(left)
+        const second = rootText(right)
+        return windowsRoot ? first.toLowerCase() === second.toLowerCase() : first === second
+      }
+      const switchRoot = (target) => {
+        if (!connected || target === '' || sameRoot(rootPath, target)) return
         setRootPath(target)
         setActivePath('')
         setDropTarget(null)
@@ -5013,6 +5047,37 @@ window.__ModuleLoader__.load({
         setChildren(new Map())
         setExpanded(new Set([keyOf(id, target)]))
         void load(id, target, true)
+      }
+      const toggleRoot = () => {
+        if (!connected || homePath === '' || windowsRoot) return
+        switchRoot(sameRoot(rootPath, homePath) ? '/' : homePath)
+      }
+      const windowsRootOptions = windowsRoot
+        ? [
+          ...(homePath === '' ? [] : [{ key: homePath, path: homePath, label: t('sshRootHome') }]),
+          ...windowsDrives.map((drive) => ({ key: drive, path: drive, label: rootText(drive) })),
+        ]
+        : []
+      const renderWindowsRootOptions = () => windowsRootOptions.map((option) => {
+        const current = sameRoot(rootPath, option.path)
+        return h('button', {
+          key: option.key,
+          type: 'button',
+          role: 'menuitemradio',
+          'aria-checked': current,
+          className: 'bpnd-menu-item',
+          onClick: (event) => {
+            event.stopPropagation()
+            setMenu(null)
+            switchRoot(option.path)
+          },
+        }, h('span', { className: 'bpnd-menu-check' }, current ? '✓' : ''), h('span', null, option.label))
+      })
+      const openRootMenu = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const rect = event.currentTarget.getBoundingClientRect()
+        setMenu({ x: rect.left, y: rect.bottom + 2, drivePicker: true })
       }
       const activeRelative = activePath !== '' && rootTarget !== ''
         && (activePath === rootTarget || activePath.startsWith(rootTarget.endsWith('/') ? rootTarget : `${rootTarget}/`))
@@ -5099,16 +5164,29 @@ window.__ModuleLoader__.load({
             }, title),
           ),
           h('div', { className: 'bpnd-tool-btns' },
-            connected && homePath !== '' ? h('button', {
+            connected && homePath !== '' && homePlatform !== ''
+              && (!windowsRoot || windowsDrives.length > 0) ? h('button', {
               type: 'button',
               className: 'bpnd-menu-btn bpnd-att-root-toggle',
-              title: `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
-              'aria-label': `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`,
+              title: windowsRoot
+                ? t('sshRootDrives')
+                : `${t('sshRootSwitchTo')} ${sameRoot(rootPath, homePath) ? '/' : homePath}`,
+              'aria-label': windowsRoot
+                ? t('sshRootDrives')
+                : `${t('sshRootSwitchTo')} ${sameRoot(rootPath, homePath) ? '/' : homePath}`,
               onClick: (event) => {
+                if (windowsRoot) {
+                  openRootMenu(event)
+                  return
+                }
                 event.stopPropagation()
                 void toggleRoot()
               },
-            }, rootPath === homePath ? '~' : '/') : null,
+            }, windowsRoot
+              ? (sameRoot(rootPath, homePath)
+                ? '~'
+                : (/^([A-Za-z]:)/u.exec(rootPath)?.[1] ?? '~'))
+              : (sameRoot(rootPath, homePath) ? '~' : '/')) : null,
             connected ? h('button', {
               type: 'button',
               className: 'bpnd-menu-btn bpnd-att-refresh',
@@ -5235,7 +5313,10 @@ window.__ModuleLoader__.load({
           style: { position: 'fixed', left: `${menu.x}px`, top: `${menu.y}px`, zIndex: 10000 },
           onClick: (event) => event.stopPropagation(),
         },
-          menu.header ? h(React.Fragment, null,
+          menu.drivePicker ? h(React.Fragment, null,
+            h('div', { className: 'bpnd-menu-title' }, t('sshRootDrives')),
+            ...renderWindowsRootOptions()
+          ) : menu.header ? h(React.Fragment, null,
             canConnect ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
               onClick: () => {
@@ -5244,13 +5325,15 @@ window.__ModuleLoader__.load({
               },
             }, t('sshConnect')) : null,
             canConnect ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
-            connected ? h('button', {
-              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-              onClick: () => {
-                setMenu(null)
-                void toggleRoot()
-              },
-            }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+            connected && homePlatform === 'windows'
+              ? h(React.Fragment, null, ...renderWindowsRootOptions())
+              : connected && homePlatform === 'posix' ? h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenu(null)
+                  void toggleRoot()
+                },
+              }, `${t('sshRootSwitchTo')} ${sameRoot(rootPath, homePath) ? '/' : homePath}`) : null,
             connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             connected && typeof onOpenTerminal === 'function' ? h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -5307,13 +5390,15 @@ window.__ModuleLoader__.load({
             ) : null,
             menu.isRoot ? h(React.Fragment, null,
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              connected ? h('button', {
-                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-                onClick: () => {
-                  setMenu(null)
-                  void toggleRoot()
-                },
-              }, `${t('sshRootSwitchTo')} ${rootPath === homePath ? '/' : homePath}`) : null,
+              connected && homePlatform === 'windows'
+                ? h(React.Fragment, null, ...renderWindowsRootOptions())
+                : connected && homePlatform === 'posix' ? h('button', {
+                  type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                  onClick: () => {
+                    setMenu(null)
+                    void toggleRoot()
+                  },
+                }, `${t('sshRootSwitchTo')} ${sameRoot(rootPath, homePath) ? '/' : homePath}`) : null,
               connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
               connected && typeof onOpenTerminal === 'function' ? h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',

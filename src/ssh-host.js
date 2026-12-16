@@ -1075,6 +1075,38 @@ async function remoteHome(record, sftp) {
   return home
 }
 
+const WINDOWS_DRIVES_COMMAND = 'powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,DriveType,FileSystem,Size | Sort-Object DeviceID | ConvertTo-Json -Compress"'
+
+/** Keep fixed local disks and mounted removable/optical media; hide network and empty media. */
+function parseWindowsDriveList(text) {
+  let parsed
+  try {
+    parsed = JSON.parse(String(text))
+  } catch {
+    return []
+  }
+  const rows = Array.isArray(parsed) ? parsed : (parsed === null || parsed === undefined ? [] : [parsed])
+  const drives = new Set()
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object') continue
+    const device = typeof row.DeviceID === 'string' ? row.DeviceID.trim().toUpperCase() : ''
+    if (!/^[A-Z]:$/u.test(device)) continue
+    const type = Number(row.DriveType)
+    const fileSystem = typeof row.FileSystem === 'string' ? row.FileSystem.trim() : ''
+    const size = Number(row.Size)
+    const mounted = fileSystem !== '' && Number.isFinite(size) && size > 0
+    if (type !== 3 && !((type === 2 || type === 5) && mounted)) continue
+    drives.add(`${device}/`)
+  }
+  return [...drives].sort()
+}
+
+async function windowsDriveList(record) {
+  const result = await runRemoteCommand(record, WINDOWS_DRIVES_COMMAND, { timeoutMs: 10000 })
+  if (!result.ok || (typeof result.code === 'number' && result.code !== 0)) return []
+  return parseWindowsDriveList(result.stdout)
+}
+
 /** Dominant line ending of one remote text file. */
 function detectEol(text) {
   let crlf = 0
@@ -1195,6 +1227,11 @@ export async function fsAction(id, payload) {
 
     if (sub === 'home') {
       return { ok: true, text: JSON.stringify({ home, platform }) }
+    }
+
+    if (sub === 'drives') {
+      const drives = platform === 'windows' ? await windowsDriveList(record) : []
+      return { ok: true, text: JSON.stringify({ platform, drives }) }
     }
 
     if (sub === 'list') {
@@ -2706,6 +2743,7 @@ export const __internals = {
   cancelSudoPassword,
   resolveRemotePath,
   homePlatform,
+  parseWindowsDriveList,
   decodeRemoteFile,
   encodeRemoteFile,
   textFingerprint,
