@@ -33,6 +33,10 @@ function fakeRecord(id) {
             else if (command === 'echo morning') stderr = 'warn\n'
             else if (command === 'exit seven') stdout = ''
             else if (command === 'echo b-side') stdout = 'b\n'
+            else if (command.startsWith('mysql ')) {
+              stdout = 'DB_PASSWORD=supersecret\nAuthorization: Bearer abcdef123456\n'
+              stderr = 'password=stderrsecret\n'
+            }
             if (stdout !== '') channel.emit('data', Buffer.from(stdout))
             if (stderr !== '') channel.stderr.emit('data', Buffer.from(stderr))
             channel.emit('close', command === 'exit seven' ? 7 : 0)
@@ -78,6 +82,7 @@ try {
 
   const initial = await logToggle()
   assert.equal(initial.enabled, true, 'logging is on by default')
+  assert.equal(initial.safe, true, 'safe mode is on by default')
   assert.equal(initial.notice, true, 'the first-use notice starts unseen')
   const rootBefore = await readdir(workspace)
   assert.equal(rootBefore.includes('.dsh-bpnd-agent-logs'), false, 'the default state must not create the folder')
@@ -91,7 +96,7 @@ try {
   assert.equal(firstFiles.length, 1)
   assert.match(firstFiles[0], /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$/u)
   const firstText = await readFile(join(sessionDir, firstFiles[0]), 'utf8')
-  assert.match(firstText, /^\$ echo hello$/mu)
+  assert.match(firstText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\] \$ echo hello$/mu)
   assert.match(firstText, /^connection: alpha$/mu)
   assert.match(firstText, /^user: u@a\.test$/mu)
   assert.match(firstText, /^exit: 0$/mu)
@@ -116,7 +121,7 @@ try {
   assert.equal(imported.ok, true, JSON.stringify(imported))
   assert.deepEqual(JSON.parse(imported.text).written, [afterDisabled.id])
   const importedText = await readFile(join(sessionDir, (await readdir(sessionDir)).filter((name) => name.endsWith('.log')).sort()[0]), 'utf8')
-  assert.match(importedText, /^\$ echo b-side$/mu)
+  assert.match(importedText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\] \$ echo b-side$/mu)
   const importedAgain = await handle('agent-log', { op: 'import', workspace, ids: [afterDisabled.id] })
   assert.equal(importedAgain.ok, true, JSON.stringify(importedAgain))
   assert.deepEqual(JSON.parse(importedAgain.text).written, [])
@@ -126,7 +131,7 @@ try {
   const recreated = (await readdir(sessionDir)).filter((name) => name.endsWith('.log'))
   assert.equal(recreated.length, 1)
   const recreatedText = await readFile(join(sessionDir, recreated[0]), 'utf8')
-  assert.match(recreatedText, /^\$ echo two$/mu)
+  assert.match(recreatedText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\] \$ echo two$/mu)
 
   // Imported entries keep their own local day: a command from another day opens
   // that day's file instead of mixing with today's log.
@@ -146,8 +151,34 @@ try {
   const other = await handle('agent-log', { op: 'get', workspace: await realpath(otherWorkspace) })
   assert.equal(other.ok, true, JSON.stringify(other))
   assert.equal(JSON.parse(other.text).enabled, true)
+  assert.equal(JSON.parse(other.text).safe, true)
 
-  console.log('ok   agent log: lazy folder, import, recreation, day split, per-project state')
+  const readLatestLog = async () => {
+    const names = (await readdir(sessionDir)).filter((name) => name.endsWith('.log')).sort()
+    return await readFile(join(sessionDir, names[names.length - 1]), 'utf8')
+  }
+  const safeRun = await exec('mysql -u root -p rootpass')
+  assert.equal(safeRun.ok, true, JSON.stringify(safeRun))
+  const safeText = await readLatestLog()
+  assert.match(safeText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\] \$ mysql -u root -p \[REDACTED\]$/mu)
+  assert.match(safeText, /^DB_PASSWORD=\[REDACTED\]$/mu)
+  assert.match(safeText, /^Authorization: \[REDACTED\]$/mu)
+  assert.match(safeText, /^password=\[REDACTED\]$/mu)
+  assert.equal(safeText.includes('rootpass'), false)
+  assert.equal(safeText.includes('supersecret'), false)
+  assert.equal(safeText.includes('abcdef123456'), false)
+  assert.equal(safeText.includes('stderrsecret'), false)
+
+  const safeOff = await handle('agent-log', { op: 'set-safe', safe: false, workspace })
+  assert.equal(safeOff.ok, true, JSON.stringify(safeOff))
+  assert.equal(JSON.parse(safeOff.text).safe, false)
+  await exec('mysql -u root -p rootpass2')
+  const rawText = await readLatestLog()
+  assert.match(rawText, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}\] \$ mysql -u root -p rootpass2$/mu)
+  assert.match(rawText, /^DB_PASSWORD=supersecret$/mu)
+  assert.match(rawText, /^password=stderrsecret$/mu)
+
+  console.log('ok   agent log: lazy folder, import, recreation, day split, safe mode, per-project state')
 } finally {
   for (const path of cleanup) {
     try { await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } catch { /* best effort */ }

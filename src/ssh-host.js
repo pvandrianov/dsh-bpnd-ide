@@ -14,6 +14,7 @@ import { appendFile, chmod, lstat, mkdir, readFile, readdir, realpath, rm, stat,
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { redactCommandText, redactOutputText } from './secret-redaction.js'
 
 // Load ssh2 through the CommonJS loader rooted at this package: some DSH host
 // setups (observed on Mint with DSH 0.3.0-rc.2) expose the CJS module to an
@@ -1954,7 +1955,7 @@ async function loadAgentLogState() {
             if (typeof id === 'string' && typeof folder === 'string' && folder !== '') folders[id] = folder
           }
         }
-        state.workspaces[key] = { enabled: value.enabled === true, folders }
+        state.workspaces[key] = { enabled: value.enabled === true, safe: value.safe !== false, folders }
       }
     }
     agentLogState.cache = state
@@ -1980,9 +1981,10 @@ async function saveAgentLogState() {
 function ensureAgentLogWorkspace(state, key) {
   let entry = state.workspaces[key]
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-    entry = { enabled: true, folders: {} }
+    entry = { enabled: true, safe: true, folders: {} }
     state.workspaces[key] = entry
   }
+  if (typeof entry.safe !== 'boolean') entry.safe = true
   if (entry.folders === null || typeof entry.folders !== 'object' || Array.isArray(entry.folders)) {
     entry.folders = {}
   }
@@ -1993,6 +1995,12 @@ function ensureAgentLogWorkspace(state, key) {
 function agentLogEnabledFor(state, key) {
   const entry = state.workspaces[key]
   return entry === undefined || entry.enabled !== false
+}
+
+/** Missing per-project state means the new default: secret masking is on. */
+function agentLogSafeFor(state, key) {
+  const entry = state.workspaces[key]
+  return entry === undefined || entry.safe !== false
 }
 
 /** One safe directory component for the hidden agent-log tree. */
@@ -2038,13 +2046,26 @@ function agentLogLocalStamp(iso) {
   }
 }
 
+/** Local date/time with the machine's UTC offset, for the command block header. */
+function agentLogLocalDateTime(iso) {
+  let date = new Date(iso)
+  if (Number.isNaN(date.getTime())) date = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  const offset = -date.getTimezoneOffset()
+  const sign = offset >= 0 ? '+' : '-'
+  const absolute = Math.abs(offset)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} `
+    + `${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`
+}
+
 function formatAgentLogEntry(entry, connection) {
   const command = `${entry.sudo === true ? 'sudo ' : ''}${entry.command}`
   const title = connection?.title ?? entry.connectionId
   const endpoint = `${connection?.user ?? ''}@${connection?.host ?? ''}`
   const duration = Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))
   const lines = [
-    `$ ${command}`,
+    `[${agentLogLocalDateTime(entry.startedAt)}] $ ${command}`,
     `connection: ${title}`,
     `user: ${endpoint}`,
     `started: ${entry.startedAt}`,
@@ -2086,7 +2107,17 @@ async function writeAgentLogEntryLocked(state, workspace, entry) {
     .map((item) => item.name)
     .sort()
   const file = join(directory, names.length > 0 ? names[names.length - 1] : `${stamp.date}_${stamp.time}.log`)
-  await appendFile(file, formatAgentLogEntry(entry, identity), 'utf8')
+  let written = entry
+  if (agentLogSafeFor(state, workspaceKey(workspace))) {
+    written = {
+      ...entry,
+      command: redactCommandText(entry.command),
+      stdout: redactOutputText(entry.stdout ?? ''),
+      stderr: redactOutputText(entry.stderr ?? ''),
+      message: typeof entry.message === 'string' ? redactOutputText(entry.message) : entry.message,
+    }
+  }
+  await appendFile(file, formatAgentLogEntry(written, identity), 'utf8')
 }
 
 async function logAgentEntry(entry) {
@@ -2149,6 +2180,7 @@ async function agentLogAction(body) {
       text: JSON.stringify({
         ok: true,
         enabled: agentLogEnabledFor(state, key),
+        safe: agentLogSafeFor(state, key),
         notice: state.noticeSeen !== true,
       }),
     }
@@ -2171,6 +2203,25 @@ async function agentLogAction(body) {
       return {
         ok: true,
         text: JSON.stringify({ ok: true, enabled: entry.enabled }),
+      }
+    })
+  }
+  if (op === 'set-safe') {
+    if (typeof body.safe !== 'boolean') {
+      return { ok: false, code: 'invalid-request', message: 'Некорректный запрос' }
+    }
+    return await withAgentLogLock(async () => {
+      const state = await loadAgentLogState()
+      const log = execLogs.get(key) ?? []
+      if (log.some((entry) => entry !== null && typeof entry === 'object' && entry.running === true)) {
+        return { ok: false, code: 'busy', message: 'Идёт выполнение команды' }
+      }
+      const entry = ensureAgentLogWorkspace(state, key)
+      entry.safe = body.safe
+      await saveAgentLogState()
+      return {
+        ok: true,
+        text: JSON.stringify({ ok: true, safe: entry.safe }),
       }
     })
   }

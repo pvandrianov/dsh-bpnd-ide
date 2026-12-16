@@ -22,6 +22,7 @@ import { forceLinting, linter, lintGutter, forEachDiagnostic, setDiagnosticsEffe
 import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
+import { redactCommandText, redactOutputText } from './secret-redaction.js'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { XTERM_CSS } from './xterm-css.data.js'
@@ -87,7 +88,7 @@ window.__ModuleLoader__.load({
       if (next['aria-label'] === undefined) next['aria-label'] = title
       return createElement(type, next, ...children)
     }
-    const { useState, useEffect, useCallback, useMemo, useRef } = React
+    const { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } = React
 
     const NS = 'bpnd-ide'
     const KIND = 'bpnd-ide.editor'
@@ -566,7 +567,11 @@ window.__ModuleLoader__.load({
         agentLogImportNew: 'Only new commands',
         agentLogImportProgress: 'Adding commands to the log…',
         agentLogBadge: 'LOG',
+        agentLogSafeMode: 'Safe mode (mask secrets)',
+        agentLogSafeOn: 'safe mode on',
+        agentLogSafeOff: 'safe mode off',
         agentLogNotice: 'Command logging is on by default. Logs are saved to .dsh-bpnd-agent-logs in the project root.',
+        agentLogNoticeSafe: 'Command logging is on by default; safe mode masks recognizable secrets. Logs are saved to .dsh-bpnd-agent-logs in the project root.',
         railLabel: 'Panel windows',
         sudoTitle: 'Sudo password',
         sudoHint: 'Used once for this command. Not saved and never shown in the chat.',
@@ -932,7 +937,11 @@ window.__ModuleLoader__.load({
         agentLogImportNew: 'Только новые команды',
         agentLogImportProgress: 'Добавление команд в лог…',
         agentLogBadge: 'LOG',
+        agentLogSafeMode: 'Безопасный режим (маскировать секреты)',
+        agentLogSafeOn: 'безопасный режим включён',
+        agentLogSafeOff: 'безопасный режим выключен',
         agentLogNotice: 'Логирование команд включено по умолчанию. Логи сохраняются в .dsh-bpnd-agent-logs в корне проекта.',
+        agentLogNoticeSafe: 'Логирование команд включено по умолчанию; безопасный режим маскирует распознаваемые секреты. Логи сохраняются в .dsh-bpnd-agent-logs в корне проекта.',
         railLabel: 'Окна панели',
         sudoTitle: 'Пароль sudo',
         sudoHint: 'Используется один раз для этой команды. Не сохраняется и не попадает в чат.',
@@ -3263,6 +3272,25 @@ window.__ModuleLoader__.load({
         active ? null : h('path', {
           d: 'M2.1 13.9L13.9 2.1',
           fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round',
+        }),
+      )
+    }
+
+    /** Shield shown on the logging button while safe mode masks secrets. */
+    function AgentLogSafeIcon({ active }) {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        className: 'bpnd-icon bpnd-agent-log-safe' + (active ? '' : ' is-off'),
+        'aria-hidden': true, style: { width: '1em', height: '1em' },
+      },
+        h('path', {
+          d: 'M8 1.5l4.6 1.7v4.2c0 2.9-1.8 5.4-4.6 6.6-2.8-1.2-4.6-3.7-4.6-6.6V3.2L8 1.5Z',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M5.5 7.8l1.7 1.7 3.3-3.4',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.25,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
     }
@@ -6797,6 +6825,9 @@ window.__ModuleLoader__.load({
       const [agentFolded, setAgentFolded] = useState(() => new Set())
       const [agentTabMenu, setAgentTabMenu] = useState(null)
       const [agentLogEnabled, setAgentLogEnabled] = useState(null)
+      const [agentLogSafe, setAgentLogSafe] = useState(true)
+      const [agentLogSafeSaving, setAgentLogSafeSaving] = useState(false)
+      const [agentLogToggleMenu, setAgentLogToggleMenu] = useState(null)
       const [agentLogNotice, setAgentLogNotice] = useState(false)
       const [agentLogSaving, setAgentLogSaving] = useState(false)
       const [agentLogPrompt, setAgentLogPrompt] = useState(null)
@@ -6804,6 +6835,7 @@ window.__ModuleLoader__.load({
       const [agentHeight, setAgentHeight] = useState(210)
       const [agentResizing, setAgentResizing] = useState(false)
       const agentListRef = useRef(null)
+      const agentLogMenuRef = useRef(null)
       const agentStickBottom = useRef(true)
       const editorColumnRef = useRef(null)
       const agentTabsId = useRef(null)
@@ -6825,6 +6857,9 @@ window.__ModuleLoader__.load({
         setAgentLog([])
         setAgentLogTitles({})
         setAgentLogEnabled(null)
+        setAgentLogSafe(true)
+        setAgentLogSafeSaving(false)
+        setAgentLogToggleMenu(null)
         setAgentLogNotice(false)
         setAgentTab('')
         setAgentFolded(new Set())
@@ -6849,6 +6884,9 @@ window.__ModuleLoader__.load({
             try { value = JSON.parse(logging.text) } catch { value = undefined }
             if (value !== null && typeof value === 'object' && typeof value.enabled === 'boolean') {
               setAgentLogEnabled(value.enabled)
+            }
+            if (value !== null && typeof value === 'object' && typeof value.safe === 'boolean') {
+              setAgentLogSafe(value.safe)
             }
             if (value !== null && typeof value === 'object' && typeof value.notice === 'boolean') {
               setAgentLogNotice(value.notice)
@@ -6935,21 +6973,43 @@ window.__ModuleLoader__.load({
         ? agentLog
         : agentLog.filter((entry) => entry !== null && typeof entry === 'object'
           && entry.connectionId === activeAgentTab)
+      /** Local start date/time of a command; the browser's timezone is the user's. */
+      const agentLocalDateTime = (iso) => {
+        const date = new Date(iso)
+        if (Number.isNaN(date.getTime())) return ''
+        const pad = (value) => String(value).padStart(2, '0')
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+          + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+      }
+      const agentCommandText = (entry) => {
+        const command = `${entry.sudo === true ? 'sudo ' : ''}${entry.command}`
+        return agentLogSafe === true ? redactCommandText(command) : command
+      }
+      const agentOutputText = (entry) => {
+        const stdout = agentLogSafe === true ? redactOutputText(entry.stdout ?? '') : (entry.stdout ?? '')
+        const stderr = agentLogSafe === true ? redactOutputText(entry.stderr ?? '') : (entry.stderr ?? '')
+        if (stdout === '' && stderr === '') return ''
+        return `${stdout}${stderr !== '' ? `${stdout !== '' ? '\n' : ''}[stderr]\n${stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`
+      }
+      const agentEntryMeta = (entry) => {
+        const when = agentLocalDateTime(entry.startedAt)
+        const prefix = when === '' ? '' : `${when} · `
+        if (entry.awaitingPassword === true) return `${prefix}${t('sudoWaiting')}`
+        if (entry.running) return `${prefix}${t('agentLogRunning')}`
+        if (entry.error !== undefined) {
+          const message = agentLogSafe === true && typeof entry.message === 'string'
+            ? redactOutputText(entry.message)
+            : entry.message
+          return `${prefix}${execFailureText(t, entry.error, message)}`
+        }
+        return `${prefix}${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`
+      }
       /** Clipboard text of one agent-log entry: command, metadata, then output. */
       const agentEntryText = (entry) => {
-        const command = `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`
-        const meta = entry.awaitingPassword === true
-          ? t('sudoWaiting')
-          : entry.running
-            ? t('agentLogRunning')
-            : entry.error !== undefined
-              ? execFailureText(t, entry.error, entry.message)
-              : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`
-        const hasOutput = entry.stdout !== '' || entry.stderr !== ''
-        const output = hasOutput
-          ? `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`
-          : ''
-        return hasOutput ? `${command}\n${meta}\n${output}` : `${command}\n${meta}`
+        const command = `$ ${agentCommandText(entry)}`
+        const meta = agentEntryMeta(entry)
+        const output = agentOutputText(entry)
+        return output !== '' ? `${command}\n${meta}\n${output}` : `${command}\n${meta}`
       }
       /** Copy the whole command log of one agent tab to the OS clipboard. */
       const copyAgentTab = (connectionId) => {
@@ -7070,11 +7130,37 @@ window.__ModuleLoader__.load({
         }
         void enableAgentLogging()
       }
+      const requestAgentLogSafe = async (safe) => {
+        setAgentLogSafeSaving(true)
+        try {
+          const result = await sshBridge('agent-log', { op: 'set-safe', safe }, sessionId)
+          if (result?.ok !== true) return
+          let value
+          try { value = JSON.parse(result.text) } catch { return }
+          if (value !== null && typeof value === 'object' && typeof value.safe === 'boolean') {
+            setAgentLogSafe(value.safe)
+          }
+        } finally {
+          setAgentLogSafeSaving(false)
+        }
+      }
+      const toggleAgentLogSafe = () => {
+        if (agentLogEnabled === null || agentLogSafeSaving || agentLogSaving
+          || agentLogImport !== null || agentLogRunning) return
+        setAgentLogToggleMenu(null)
+        void requestAgentLogSafe(!agentLogSafe)
+      }
       const agentLogToggleDisabled = agentLogEnabled === null || agentLogSaving
-        || agentLogImport !== null || agentLogRunning
+        || agentLogSafeSaving || agentLogImport !== null || agentLogRunning
       const agentLogToggleTitle = agentLogRunning
         ? t('agentLogToggleBusy')
-        : t(agentLogEnabled === true ? 'agentLogDisable' : 'agentLogEnable')
+        : `${t(agentLogEnabled === true ? 'agentLogDisable' : 'agentLogEnable')} · ${t(agentLogSafe === true ? 'agentLogSafeOn' : 'agentLogSafeOff')}`
+      const openAgentLogToggleMenu = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (agentLogToggleDisabled) return
+        setAgentLogToggleMenu({ x: event.clientX, y: event.clientY })
+      }
       const dismissAgentLogNotice = () => {
         setAgentLogNotice(false)
         void sshBridge('agent-log', { op: 'notice' }, sessionId)
@@ -7100,6 +7186,35 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', close)
         }
       }, [agentTabMenu])
+      useEffect(() => {
+        if (agentLogToggleMenu === null) return undefined
+        const close = () => setAgentLogToggleMenu(null)
+        const onDown = (event) => {
+          if (event.target instanceof Element && event.target.closest('.bpnd-agent-log-menu') !== null) return
+          close()
+        }
+        const onKey = (event) => { if (event.key === 'Escape') close() }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        window.addEventListener('blur', close)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+          window.removeEventListener('blur', close)
+        }
+      }, [agentLogToggleMenu])
+      useLayoutEffect(() => {
+        if (agentLogToggleMenu === null) return
+        const node = agentLogMenuRef.current
+        if (node === null) return
+        const rect = node.getBoundingClientRect()
+        const edge = 4
+        const left = Math.max(edge, Math.min(agentLogToggleMenu.x, window.innerWidth - rect.width - edge))
+        const top = Math.max(edge, Math.min(agentLogToggleMenu.y, window.innerHeight - rect.height - edge))
+        if (left !== agentLogToggleMenu.x || top !== agentLogToggleMenu.y) {
+          setAgentLogToggleMenu({ x: left, y: top })
+        }
+      }, [agentLogToggleMenu])
       // Folded outputs are keyed by command id; drop ids that left the log.
       useEffect(() => {
         setAgentFolded((prev) => {
@@ -9174,8 +9289,10 @@ window.__ModuleLoader__.load({
                       event.stopPropagation()
                       toggleAgentLogging()
                     },
+                    onContextMenu: openAgentLogToggleMenu,
                   }, h(AgentLogFileIcon, { active: agentLogEnabled === true }),
-                  h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge'))),
+                  h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge')),
+                  h(AgentLogSafeIcon, { active: agentLogSafe === true })),
                   h('button', {
                     type: 'button',
                     className: 'bpnd-agent-toggle',
@@ -9286,7 +9403,8 @@ window.__ModuleLoader__.load({
                     className: 'bpnd-agent-log-notice',
                     role: 'status',
                   },
-                    h('span', { className: 'bpnd-agent-log-notice-text' }, t('agentLogNotice')),
+                    h('span', { className: 'bpnd-agent-log-notice-text' },
+                      t(agentLogSafe === true ? 'agentLogNoticeSafe' : 'agentLogNotice')),
                     h('button', {
                       type: 'button',
                       className: 'bpnd-agent-log-notice-close',
@@ -9337,7 +9455,7 @@ window.__ModuleLoader__.load({
                             'aria-expanded': !folded,
                             onClick: () => toggleAgentEntry(entry.id),
                           }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
-                          h('div', { className: 'bpnd-agent-cmd' }, `$ ${entry.sudo === true ? 'sudo ' : ''}${entry.command}`),
+                          h('div', { className: 'bpnd-agent-cmd' }, `$ ${agentCommandText(entry)}`),
                           h('div', { className: 'bpnd-agent-copy-btns' },
                             h('button', {
                               type: 'button',
@@ -9346,7 +9464,7 @@ window.__ModuleLoader__.load({
                               'aria-label': t('agentLogCopyCommand'),
                               onClick: (event) => {
                                 event.stopPropagation()
-                                void copyText(`${entry.sudo === true ? 'sudo ' : ''}${entry.command}`)
+                                void copyText(agentCommandText(entry))
                               },
                             }, h(CopyCommandIcon)),
                             h('button', {
@@ -9361,17 +9479,10 @@ window.__ModuleLoader__.load({
                             }, h(CopyOutputIcon)),
                           ),
                         ),
-                        h('div', { className: 'bpnd-agent-meta' },
-                          entry.awaitingPassword === true
-                            ? t('sudoWaiting')
-                            : entry.running
-                              ? t('agentLogRunning')
-                              : entry.error !== undefined
-                                ? execFailureText(t, entry.error, entry.message)
-                                : `${agentLogTitles[entry.connectionId] ?? entry.connectionId} · exit ${entry.code ?? '?'} · ${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))} ms`),
+                        h('div', { className: 'bpnd-agent-meta' }, agentEntryMeta(entry)),
                         hasOutput && !folded
                           ? h('pre', { className: 'bpnd-agent-out' },
-                            `${entry.stdout}${entry.stderr !== '' ? `${entry.stdout !== '' ? '\n' : ''}[stderr]\n${entry.stderr}` : ''}${entry.truncated ? `\n${t('agentLogTruncated')}` : ''}`)
+                            agentOutputText(entry))
                           : null,
                       )
                     }),
@@ -9401,6 +9512,31 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ) : null,
+          ),
+        ),
+        agentLogToggleMenu === null ? null : h('div', {
+          ref: agentLogMenuRef,
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-log-menu',
+          role: 'menu',
+          style: {
+            position: 'fixed',
+            left: `${agentLogToggleMenu.x}px`,
+            top: `${agentLogToggleMenu.y}px`,
+            zIndex: 10000,
+          },
+          onClick: (event) => event.stopPropagation(),
+          onContextMenu: (event) => event.preventDefault(),
+        },
+          h('button', {
+            type: 'button',
+            role: 'menuitemcheckbox',
+            'aria-checked': agentLogSafe === true,
+            className: 'bpnd-menu-item',
+            disabled: agentLogSafeSaving || agentLogRunning,
+            onClick: toggleAgentLogSafe,
+          },
+            h('span', { className: 'bpnd-menu-check' }, agentLogSafe === true ? '✓' : ''),
+            h('span', null, t('agentLogSafeMode')),
           ),
         ),
         h('div', {
@@ -13874,6 +14010,7 @@ window.__ModuleLoader__.load({
     const CSS = `
       .bpnd-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; color-scheme: light; color: var(--bpnd-ink, #0f1115); font: inherit; font-size: ${BASE_PX}px;
         --bpnd-error: #d1242f; --bpnd-ok: #1a7f37; --bpnd-warn: #9a6700; --bpnd-accent: var(--dsw-alias-link, #4176e6);
+        --bpnd-safe-on: #3d8b5f; --bpnd-safe-off: #b24a4a;
         --bpnd-primary: #0969da; --bpnd-primary-hover: #0550ae;
         --bpnd-danger: #cf222e; --bpnd-danger-hover: #a40e26;
         --bpnd-dialog-bg: #ffffff; --bpnd-dialog-border: rgba(0,0,0,.12); --bpnd-dialog-shadow: 0 12px 32px rgba(0,0,0,.25);
@@ -13893,6 +14030,7 @@ window.__ModuleLoader__.load({
       }
       body[data-ds-dark-theme] .bpnd-panel { color-scheme: dark;
         --bpnd-error: #ff7b72; --bpnd-ok: #7ee787; --bpnd-warn: #d29922; --bpnd-accent: var(--dsw-alias-link, #7aaaff);
+        --bpnd-safe-on: #6fae86; --bpnd-safe-off: #cf7d7d;
         --bpnd-primary: #2f6feb; --bpnd-primary-hover: #3b7bf7;
         --bpnd-danger: #c93c37; --bpnd-danger-hover: #d94a45;
         --bpnd-dialog-bg: #232327; --bpnd-dialog-border: rgba(255,255,255,.12); --bpnd-dialog-shadow: 0 12px 32px rgba(0,0,0,.55);
@@ -13981,6 +14119,8 @@ window.__ModuleLoader__.load({
       .bpnd-agent-log-toggle { width: auto; padding: 0 .35em; gap: .25em; font: inherit; }
       .bpnd-agent-log-toggle.is-on { background: var(--bpnd-active-fill, #ebeef2); color: var(--bpnd-ink, #0f1115); }
       .bpnd-agent-log-label { font-size: .68em; font-weight: 600; line-height: 1; letter-spacing: .02em; white-space: nowrap; }
+      .bpnd-agent-log-safe { flex: 0 0 auto; color: var(--bpnd-safe-on, #3d8b5f); }
+      .bpnd-agent-log-safe.is-off { color: var(--bpnd-safe-off, #b24a4a); }
       .bpnd-agent-log-toggle:disabled { opacity: .45; cursor: default; }
       .bpnd-agent-log-toggle:disabled:hover { background: transparent; }
       .bpnd-agent-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.16); }
