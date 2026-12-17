@@ -16005,7 +16005,7 @@ window.__ModuleLoader__.load({
       .bpnd-panel.is-resizing.is-cols { cursor: col-resize; }
       .bpnd-panel.is-resizing.is-rows { cursor: row-resize; }
       .bpnd-editor-column { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
-      .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; box-sizing: border-box; border: 1px solid rgba(127,127,127,.28); }
       .bpnd-dock-slot { display: flex; flex-direction: column; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 0; }
       .bpnd-panel.bpnd-dock-root { flex: 0 0 auto; width: 100%; height: auto; min-width: 0; min-height: 0; }
       [data-composer-dock]:has(.bpnd-chat-dock-host) { flex-wrap: wrap; row-gap: 4px; }
