@@ -4237,6 +4237,12 @@ window.__ModuleLoader__.load({
         applyDir(dir, entries)
       }, [fetchDir, applyDir, t])
 
+      // Attached roots are permanent top-level sections: always shown and
+      // always expanded. Their direct children are the first collapsible level.
+      useEffect(() => {
+        for (const root of roots) void loadDir(root.path)
+      }, [roots, loadDir])
+
       const toggle = (dir) => {
         setExpanded((prev) => {
           const next = new Set(prev)
@@ -4263,14 +4269,20 @@ window.__ModuleLoader__.load({
           }
           return next
         })
-        if (expanded.has(root.path)) void loadDir(root.path)
+        const dirs = new Set([root.path, ...expanded])
+        for (const dir of dirs) {
+          if (dir === root.path || dir.startsWith(`${root.path}/`) || dir.startsWith(`${root.path}\\`)) {
+            void loadDir(dir)
+          }
+        }
       }
 
       // Live updates for attached folders: the HTTP bridge keeps these reads
       // out of the session log, so a short poll is cheap and silent. Skip it
       // entirely when the bridge is unavailable (the command fallback logs).
       useEffect(() => {
-        if (expanded.size === 0) return undefined
+        const dirs = [...new Set([...roots.map((root) => root.path), ...expanded])].slice(0, 40)
+        if (dirs.length === 0) return undefined
         let cancelled = false
         let timer
         const schedule = () => {
@@ -4287,7 +4299,7 @@ window.__ModuleLoader__.load({
             schedule()
             return
           }
-          for (const dir of [...expanded].slice(0, 40)) {
+          for (const dir of dirs) {
             if (cancelled) return
             const entries = await bridgeAction(sessionId, { action: 'list', path: dir }, ATTACH_TIMEOUT)
             if (cancelled) return
@@ -4305,7 +4317,7 @@ window.__ModuleLoader__.load({
           cancelled = true
           clearTimeout(timer)
         }
-      }, [expanded, sessionId, applyDir])
+      }, [roots, expanded, sessionId, applyDir])
 
       const attach = async (value) => {
         const path = String(value ?? draft).trim().replace(/^"(.*)"$/u, '$1')
@@ -4398,7 +4410,7 @@ window.__ModuleLoader__.load({
 
       const startAttachedCreate = (root, kind, dir) => {
         setRootMenu(null)
-        setExpanded((prev) => new Set(prev).add(dir))
+        if (dir !== root.path) setExpanded((prev) => new Set(prev).add(dir))
         if (children.get(dir) === undefined) void loadDir(dir)
         setCreating({ rootId: root.id, dir, kind, busy: false, error: '' })
       }
@@ -4654,20 +4666,17 @@ window.__ModuleLoader__.load({
         onDrop: (event) => event.stopPropagation(),
       },
         roots.map((root) => {
-          const isOpen = expanded.has(root.path)
           return h(React.Fragment, { key: root.id },
             h('div', { className: 'bpnd-att-sep', role: 'separator' }),
             h('div', {
-              className: 'bpnd-att-row is-root' + (isOpen ? ' is-open' : ''),
-              style: { paddingLeft: pxEm(10) },
+              className: 'bpnd-att-row is-root',
+              style: { paddingLeft: pxEm(10), cursor: 'default' },
               title: root.path,
               role: 'treeitem',
-              'aria-expanded': isOpen,
-              onClick: () => toggle(root.path),
+              'aria-expanded': true,
               onContextMenu: (event) => openAttachedMenu(event, root, root.path, true, displayNameOf(root.path), true),
             },
-              chevronFor(true, isOpen),
-              iconFor(root.alias, true),
+              h('span', { className: 'bpnd-att-icon' }, h(FolderIcon, { theme: iconTheme, dark })),
               h('span', { className: 'bpnd-att-name' }, displayNameOf(root.path)),
               h('span', {
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
@@ -4730,7 +4739,7 @@ window.__ModuleLoader__.load({
                 }, h(CollapseIcon)),
               ),
             ),
-            isOpen ? renderEntries(root, root.path, 1) : null,
+            renderEntries(root, root.path, 1),
           )
         }),
         attaching || error !== '' || hint !== '' ? h(React.Fragment, null,
