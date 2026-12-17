@@ -4640,6 +4640,14 @@ window.__ModuleLoader__.load({
               onClick: isDir ? () => toggle(path) : undefined,
               onContextMenu: (event) => openAttachedMenu(event, root, path, isDir, entry.name, false),
             },
+              iconTheme === ICON_THEME_VSCODE && depth > 0
+                ? h('span', { className: 'bpnd-guides', 'aria-hidden': true },
+                  Array.from({ length: depth }, (_, level) => h('span', {
+                    key: level,
+                    className: 'bpnd-guide-line',
+                    style: { left: `${(10 + level * 11) / BASE_PX}em` },
+                  })))
+                : null,
               chevronFor(isDir, isOpen),
               iconFor(entry.name, isDir, hidden),
               h('span', {
