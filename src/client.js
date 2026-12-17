@@ -9162,16 +9162,6 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'bpnd-agent-actions' },
                   h('button', {
                     type: 'button',
-                    className: 'bpnd-agent-toggle bpnd-dock-toggle',
-                    title: t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
-                    'aria-label': t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      setAgentPlacement(agentPlacement === 'chat' ? 'ide' : 'chat')
-                    },
-                  }, h(DockPlacementIcon, { inChat: agentPlacement === 'chat' })),
-                  h('button', {
-                    type: 'button',
                     className: 'bpnd-agent-log-toggle' + (agentLogEnabled === true ? ' is-on' : ''),
                     title: agentLogToggleTitle,
                     'aria-label': agentLogToggleTitle,
@@ -9185,6 +9175,16 @@ window.__ModuleLoader__.load({
                   }, h(AgentLogFileIcon, { active: agentLogEnabled === true }),
                   h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge')),
                   h(AgentLogSafeIcon, { active: agentLogSafe === true })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-toggle bpnd-dock-toggle',
+                    title: t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
+                    'aria-label': t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setAgentPlacement(agentPlacement === 'chat' ? 'ide' : 'chat')
+                    },
+                  }, h(DockPlacementIcon, { inChat: agentPlacement === 'chat' })),
                   h('button', {
                     type: 'button',
                     className: 'bpnd-agent-toggle',
