@@ -6913,9 +6913,8 @@ window.__ModuleLoader__.load({
       let decoder = new TextDecoder('utf-8')
       let lineStart = true
       let pending = ''
-      // ANSI escape parser used only at the start of a line: 0 none, 1 after
-      // ESC, 2 CSI, 3 OSC, 4 ESC inside OSC.
-      let escapeState = 0
+      let escape = null
+      let cmdGapColumn = 0
 
       const allowedPathChars = (text) => {
         if (text.length > 512) return false
@@ -6957,31 +6956,70 @@ window.__ModuleLoader__.load({
           let output = ''
           for (let index = 0; index < text.length; index += 1) {
             const char = text[index]
-            if (escapeState !== 0) {
-              output += char
-              if (escapeState === 1) {
-                if (char === '[') escapeState = 2
-                else if (char === ']') escapeState = 3
-                else escapeState = char >= ' ' && char <= '/' ? 1 : 0
-              } else if (escapeState === 2) {
+            if (escape !== null) {
+              if (escape.kind === 'csi') {
                 const code = char.charCodeAt(0)
-                if (code >= 0x40 && code <= 0x7e) escapeState = 0
-              } else if (escapeState === 3) {
-                if (char === '\x07') escapeState = 0
-                else if (char === '\x1b') escapeState = 4
-              } else if (escapeState === 4) {
-                escapeState = char === '\\' ? 0 : 3
+                if (code >= 0x40 && code <= 0x7e) {
+                  const body = escape.text.slice(2)
+                  let sequence = escape.text + char
+                  if ((char === 'H' || char === 'f' || char === 'G')
+                    && (body === '' || body[0] !== '?' && body[0] !== '>' && body[0] !== '=' && body[0] !== '!')) {
+                    if (char === 'G') {
+                      let col = Number.parseInt(body, 10) || 1
+                      if (cmdGapColumn > 0 && col >= cmdGapColumn) col += 1
+                      sequence = `\x1b[${col}G`
+                      lineStart = col === 1
+                    } else {
+                      const parts = body.split(';')
+                      const row = Number.parseInt(parts[0], 10) || 1
+                      let col = Number.parseInt(parts[1], 10) || 1
+                      if (cmdGapColumn > 0 && col >= cmdGapColumn) col += 1
+                      sequence = `\x1b[${row};${col}${char}`
+                      lineStart = col === 1
+                    }
+                  }
+                  output += sequence
+                  escape = null
+                } else {
+                  escape.text += char
+                }
+                continue
               }
+              if (escape.kind === 'osc') {
+                escape.text += char
+                if (char === '\x07' || escape.text.endsWith('\x1b\\')) {
+                  output += escape.text
+                  escape = null
+                }
+                continue
+              }
+              escape.text += char
+              if (char === '[') {
+                escape.kind = 'csi'
+                continue
+              }
+              if (char === ']') {
+                escape.kind = 'osc'
+                continue
+              }
+              if (char >= '0' && char <= '~') {
+                output += escape.text
+                escape = null
+              }
+              continue
+            }
+            if (char === '\x1b') {
+              if (pending !== '') {
+                output += pending
+                pending = ''
+                lineStart = false
+              }
+              escape = { kind: 'esc', text: '\x1b' }
               continue
             }
             if (!lineStart) {
               output += char
               if (char === '\n' || char === '\r') lineStart = true
-              continue
-            }
-            if (char === '\x1b') {
-              output += char
-              escapeState = 1
               continue
             }
             if (pending === '') {
@@ -7002,11 +7040,16 @@ window.__ModuleLoader__.load({
               if (isCompletePrompt(candidate)) {
                 const isPowerShell = candidate.startsWith('PS ')
                 output += (isPowerShell ? PS_PROMPT_COLOR : CMD_PROMPT_COLOR) + candidate + RESET_COLOR
-                // PowerShell's own prompt already ends with a space; cmd.exe's
-                // default prompt stops at `>`. Add the same one-cell gap after
-                // cmd's prompt (the remote line editor keeps its own cursor one
-                // cell behind, as the gap is only rendered here).
-                if (!isPowerShell) output += ' '
+                if (isPowerShell) {
+                  cmdGapColumn = 0
+                } else {
+                  // cmd.exe's own prompt ends at `>`, while PowerShell already
+                  // prints a trailing space. Add the missing cell after the cmd
+                  // prompt; the matching absolute cursor positions are shifted
+                  // right below so ConPTY's echo writes after the gap.
+                  output += ' '
+                  cmdGapColumn = candidate.length + 1
+                }
               } else {
                 output += candidate
               }
@@ -7034,11 +7077,16 @@ window.__ModuleLoader__.load({
           if (text !== '') lineStart = false
           return text
         },
+        /** The user submitted/cancelled the current cmd line; its extra cell is gone. */
+        endInputLine() {
+          cmdGapColumn = 0
+        },
         reset() {
           decoder = new TextDecoder('utf-8')
           lineStart = true
           pending = ''
-          escapeState = 0
+          escape = null
+          cmdGapColumn = 0
         },
       }
     }
@@ -7200,6 +7248,9 @@ window.__ModuleLoader__.load({
 
         const inputDisposable = terminal.onData((data) => {
           if (terminalId === undefined) return
+          if (data.includes('\r') || data.includes('\n') || data.includes('\x03')) {
+            promptStyler.endInputLine()
+          }
           void sshBridge('terminal-input', { terminalId, data: base64OfText(data) }, sessionId)
         })
         const resizeDisposable = terminal.onResize(({ cols, rows }) => {
