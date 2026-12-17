@@ -4666,7 +4666,7 @@ window.__ModuleLoader__.load({
         onDrop: (event) => event.stopPropagation(),
       },
         roots.map((root) => {
-          return h(React.Fragment, { key: root.id },
+          return h('div', { key: root.id, className: 'bpnd-attached-root' },
             h('div', { className: 'bpnd-att-sep', role: 'separator' }),
             h('div', {
               className: 'bpnd-att-row is-root',
@@ -7144,15 +7144,17 @@ window.__ModuleLoader__.load({
           role: 'tree',
           style: { fontSize: `${BASE_PX * treeZoom * BASE_SCALE}px` },
         },
-          rows,
-          h('div', {
-            key: 'bpnd-tail',
-            className: 'bpnd-tail'
-              + (dropDir === '' ? (dropCopy ? ' is-drop-copy' : ' is-drop') : ''),
-            onDragOver: tailDragOver,
-            onDragLeave: tailDragLeave,
-            onDrop: tailDrop,
-          }),
+          h('div', { className: 'bpnd-local-block' },
+            rows,
+            h('div', {
+              key: 'bpnd-tail',
+              className: 'bpnd-tail'
+                + (dropDir === '' ? (dropCopy ? ' is-drop-copy' : ' is-drop') : ''),
+              onDragOver: tailDragOver,
+              onDragLeave: tailDragLeave,
+              onDrop: tailDrop,
+            }),
+          ),
           footer === undefined ? null : h(React.Fragment, { key: 'bpnd-attached' }, footer),
         ),
         marquee === null ? null : h('div', {
@@ -16731,11 +16733,23 @@ window.__ModuleLoader__.load({
       .bpnd-ssh-head-main.is-draggable { cursor: grab; }
       .bpnd-ssh-head-main.is-draggable:active { cursor: grabbing; }
       .bpnd-ssh-head-main .bpnd-root { max-width: 100%; }
-      .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; }
+      .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; max-width: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+      .bpnd-tree > .bpnd-toolbar:hover .bpnd-tool-btns,
+      .bpnd-tree:has(> .bpnd-local-block:hover) > .bpnd-toolbar .bpnd-tool-btns,
+      .bpnd-tree > .bpnd-toolbar:has(:focus-visible) .bpnd-tool-btns,
+      .bpnd-tree:has(> .bpnd-local-block :focus-visible) > .bpnd-toolbar .bpnd-tool-btns,
+      .bpnd-attached-root:hover .bpnd-tool-btns,
+      .bpnd-attached-root:has(:focus-visible) .bpnd-tool-btns,
+      .bpnd-attached-ssh:hover .bpnd-tool-btns,
+      .bpnd-attached-ssh:has(:focus-visible) .bpnd-tool-btns {
+        max-width: 100%; opacity: 1; pointer-events: auto;
+      }
       .bpnd-tool-btns .bpnd-menu-btn { font-size: ${1.05 * 1.5 * 0.8}em; }
       .bpnd-root { max-width: 70%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: .85em; color: var(--bpnd-ink, #0f1115); }
+      .bpnd-toolbar > .bpnd-root { max-width: 100%; }
       .bpnd-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .15em 0 .9em; }
       .bpnd-rows > * { flex: 0 0 auto; }
+      .bpnd-local-block { display: flex; flex-direction: column; min-width: 0; }
       /* One row of empty space closes each tree area: a comfortable place to
          drop a dragged entry onto that area's root. */
       .bpnd-tail { flex: 0 0 auto; height: ${pxEm(27.95)}; margin: .1em .35em .25em; border-radius: 5px; border: 1px dashed transparent; transition: background .12s ease, border-color .12s ease; }
