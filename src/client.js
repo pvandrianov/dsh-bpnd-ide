@@ -6888,6 +6888,116 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Paint the default Windows cmd/PowerShell prompt green on the client.
+     * cmd.exe prints the prompt without ANSI colour, unlike the usual Unix
+     * shell prompt. Only a complete prompt at the start of a line is wrapped;
+     * command echo and program output remain untouched. A partially received
+     * prompt is kept for the next output chunk, and flushed unchanged after a
+     * short pause so a custom non-prompt line cannot be held back forever.
+     */
+    function createWindowsPromptStyler() {
+      const PROMPT_COLOR = '\x1b[1;32m'
+      const RESET_COLOR = '\x1b[0m'
+      let decoder = new TextDecoder('utf-8')
+      let lineStart = true
+      let pending = ''
+
+      const allowedPathChars = (text) => {
+        if (text.length > 512) return false
+        for (const char of text) {
+          if (char === '\r' || char === '\n' || char === '>' || char === '<'
+            || char === '|' || char === '\x1b') return false
+        }
+        return true
+      }
+
+      const isDrivePrefix = (text, allowEmpty = false) => {
+        if (text === '') return allowEmpty
+        if (!/[A-Za-z]/u.test(text[0])) return false
+        if (text.length === 1) return true
+        if (text[1] !== ':') return false
+        if (text.length === 2) return true
+        if (text[2] !== '\\') return false
+        return allowedPathChars(text.slice(3))
+      }
+
+      const isPromptPrefix = (text) => {
+        if (text === '') return true
+        if (text === 'P' || text === 'PS' || text === 'PS ') return true
+        if (text.startsWith('PS ')) return isDrivePrefix(text.slice(3))
+        return isDrivePrefix(text)
+      }
+
+      const isCompletePrompt = (text) => {
+        const path = text.startsWith('PS ') ? text.slice(3) : text
+        if (!path.endsWith('>')) return false
+        const body = path.slice(0, -1)
+        return body.length >= 3 && body[2] === '\\'
+          && /^[A-Za-z]:\\/u.test(body) && allowedPathChars(body.slice(3))
+      }
+
+      return {
+        push(bytes) {
+          const text = decoder.decode(bytes, { stream: true })
+          let output = ''
+          for (let index = 0; index < text.length; index += 1) {
+            const char = text[index]
+            if (!lineStart) {
+              output += char
+              if (char === '\n' || char === '\r') lineStart = true
+              continue
+            }
+            if (pending === '') {
+              if (char === '\n' || char === '\r') {
+                output += char
+                continue
+              }
+              pending = char
+              if (!isPromptPrefix(pending)) {
+                output += pending
+                pending = ''
+                lineStart = false
+              }
+              continue
+            }
+            if (char === '>') {
+              const candidate = pending + char
+              output += isCompletePrompt(candidate)
+                ? PROMPT_COLOR + candidate + RESET_COLOR
+                : candidate
+              pending = ''
+              lineStart = false
+              continue
+            }
+            const candidate = pending + char
+            if (isPromptPrefix(candidate)) {
+              pending = candidate
+              continue
+            }
+            output += pending + char
+            pending = ''
+            lineStart = char === '\n' || char === '\r'
+          }
+          return output
+        },
+        hasPending() {
+          return pending !== ''
+        },
+        flushPending() {
+          const text = pending
+          pending = ''
+          if (text !== '') lineStart = false
+          return text
+        },
+        reset() {
+          decoder = new TextDecoder('utf-8')
+          lineStart = true
+          pending = ''
+        },
+      }
+    }
+
+    /**
      * One SSH shell tab: xterm.js in the browser, a PTY-backed shell channel on
      * the Host. Output is polled in small windows so the existing request bridge
      * works without a second streaming endpoint.
@@ -6933,6 +7043,21 @@ window.__ModuleLoader__.load({
         let timer
         let retryTimer
         let waitingShown = false
+        const promptStyler = createWindowsPromptStyler()
+        let promptFlushTimer
+        const writeTerminalOutput = (bytes) => {
+          clearTimeout(promptFlushTimer)
+          promptFlushTimer = undefined
+          const output = promptStyler.push(bytes)
+          if (output !== '') terminal.write(output)
+          if (promptStyler.hasPending()) {
+            promptFlushTimer = setTimeout(() => {
+              promptFlushTimer = undefined
+              const rest = promptStyler.flushPending()
+              if (rest !== '' && !disposed) terminal.write(rest)
+            }, 160)
+          }
+        }
         const fitNow = () => {
           // A hidden window or an inactive tab has no layout box; fitting there
           // would shrink the live PTY to minimum columns/rows.
@@ -6961,12 +7086,17 @@ window.__ModuleLoader__.load({
           }
           let data
           try { data = JSON.parse(result.text) } catch { return }
-          if (data.reset === true) terminal.reset()
+          if (data.reset === true) {
+            clearTimeout(promptFlushTimer)
+            promptFlushTimer = undefined
+            promptStyler.reset()
+            terminal.reset()
+          }
           for (const chunk of Array.isArray(data.chunks) ? data.chunks : []) {
             try {
               const raw = atob(chunk.data)
               const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0))
-              terminal.write(bytes)
+              writeTerminalOutput(bytes)
             } catch { /* malformed chunk */ }
           }
           cursor = typeof data.cursor === 'number' ? data.cursor : cursor
@@ -7058,6 +7188,7 @@ window.__ModuleLoader__.load({
           disposed = true
           clearTimeout(timer)
           clearTimeout(retryTimer)
+          clearTimeout(promptFlushTimer)
           cancelAnimationFrame(frame)
           observer?.disconnect()
           host.removeEventListener('paste', onPaste, true)
