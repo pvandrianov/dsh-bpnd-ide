@@ -3614,17 +3614,16 @@ window.__ModuleLoader__.load({
     /** Split-editor icon: a square frame with two vertical panes. */
     function SplitIcon() {
       return h('svg', {
-        viewBox: '0 0 15 15', className: 'bpnd-icon', 'aria-hidden': true,
-        width: 15, height: 15, shapeRendering: 'crispEdges',
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        width: 16, height: 16,
         style: { width: '15px', height: '15px' },
       },
-        h('rect', {
-          x: 1.5, y: 1.5, width: 12, height: 12,
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1,
+        h('path', {
+          d: 'M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z',
+          fill: 'none', stroke: 'currentColor',
         }),
-        h('line', {
-          x1: 7.5, y1: 2, x2: 7.5, y2: 13, stroke: 'currentColor',
-          strokeWidth: 1, strokeLinecap: 'butt',
+        h('path', {
+          d: 'M8 1.5V14.5', fill: 'none', stroke: 'currentColor',
         }),
       )
     }
@@ -3632,17 +3631,16 @@ window.__ModuleLoader__.load({
     /** Horizontal split icon: a square frame with two stacked panes. */
     function SplitDownIcon() {
       return h('svg', {
-        viewBox: '0 0 15 15', className: 'bpnd-icon', 'aria-hidden': true,
-        width: 15, height: 15, shapeRendering: 'crispEdges',
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        width: 16, height: 16,
         style: { width: '15px', height: '15px' },
       },
-        h('rect', {
-          x: 1.5, y: 1.5, width: 12, height: 12,
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1,
+        h('path', {
+          d: 'M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z',
+          fill: 'none', stroke: 'currentColor',
         }),
-        h('line', {
-          x1: 2, y1: 7.5, x2: 13, y2: 7.5, stroke: 'currentColor',
-          strokeWidth: 1, strokeLinecap: 'butt',
+        h('path', {
+          d: 'M1.5 8H14.5', fill: 'none', stroke: 'currentColor',
         }),
       )
     }
@@ -15810,8 +15808,8 @@ window.__ModuleLoader__.load({
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
       .bpnd-group-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; border-left: 1px solid rgba(127,127,127,.18); }
       [data-ds-dark-theme] .bpnd-group-actions { background: #181818; }
-      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: var(--bpnd-icon, #353638); cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: .35em; width: 2em; height: 2em; border-radius: 4px; box-sizing: border-box; }
-      .bpnd-group-action:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: var(--bpnd-ink-2, #61666b); cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: .35em; width: 2em; height: 2em; border-radius: 4px; box-sizing: border-box; }
+      .bpnd-group-action:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-group-action:disabled { opacity: .4; cursor: default; }
       .bpnd-group-bodies { min-width: 0; }
       .bpnd-group-empty { padding: 1em .5em; }
