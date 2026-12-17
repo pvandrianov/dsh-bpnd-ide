@@ -4676,7 +4676,12 @@ window.__ModuleLoader__.load({
               'aria-expanded': true,
               onContextMenu: (event) => openAttachedMenu(event, root, root.path, true, displayNameOf(root.path), true),
             },
-              h('span', { className: 'bpnd-att-icon' }, h(FolderIcon, { theme: iconTheme, dark })),
+              h('span', { className: 'bpnd-att-icon' },
+                isContrastTheme(iconTheme) || iconTheme === ICON_THEME_VSCODE
+                  ? h(ContrastFolderIcon)
+                  : iconTheme === ICON_THEME_PASTEL
+                    ? h(PastelFolderIcon, { dark })
+                    : h(ColorFolderIcon)),
               h('span', { className: 'bpnd-att-name' }, displayNameOf(root.path)),
               h('span', {
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
