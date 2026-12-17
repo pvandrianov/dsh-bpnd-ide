@@ -888,9 +888,9 @@ ${L}`},au=S=>{let C=Bl.filter(L=>L!==null&&typeof L=="object"&&L.connectionId===
       .bpnd-ssh-head-main .bpnd-root { max-width: 100%; }
       .bpnd-tool-btns { display: flex; align-items: center; gap: .1em; flex: 0 0 auto; max-width: 0; opacity: 0; overflow: hidden; pointer-events: none; }
       .bpnd-tree > .bpnd-toolbar:hover .bpnd-tool-btns,
-      .bpnd-tree:has(> .bpnd-local-block:hover) > .bpnd-toolbar .bpnd-tool-btns,
+      .bpnd-tree:has(> .bpnd-rows > .bpnd-local-block:hover) > .bpnd-toolbar .bpnd-tool-btns,
       .bpnd-tree > .bpnd-toolbar:has(:focus-visible) .bpnd-tool-btns,
-      .bpnd-tree:has(> .bpnd-local-block :focus-visible) > .bpnd-toolbar .bpnd-tool-btns,
+      .bpnd-tree:has(> .bpnd-rows > .bpnd-local-block :focus-visible) > .bpnd-toolbar .bpnd-tool-btns,
       .bpnd-attached-root:hover .bpnd-tool-btns,
       .bpnd-attached-root:has(:focus-visible) .bpnd-tool-btns,
       .bpnd-attached-ssh:hover .bpnd-tool-btns,
