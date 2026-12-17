@@ -6876,31 +6876,46 @@ window.__ModuleLoader__.load({
      * xterm palette per scheme. The light theme keeps the stock Tango colours
      * except for ANSI green: remote prompts commonly emit bold green (`01;32`),
      * which xterm maps to the neon bright green (#8ae234) — too loud on a white
-     * canvas. Dark keeps the stock palette untouched.
+     * canvas. The last two extended ANSI slots (254/255) are reserved for the
+     * Windows cmd/PowerShell prompts; the rest of the palette stays stock.
      */
     function terminalTheme(dark) {
+      const extendedAnsi = new Array(240)
+      // Colour 254: cmd prompt — the same ink as panel headers.
+      // Colour 255: PowerShell prompt — the active-tab accent colour.
+      extendedAnsi[238] = dark ? '#f9fafb' : '#0f1115'
+      extendedAnsi[239] = dark ? '#7aaaff' : '#4176e6'
       return dark
-        ? { background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4' }
+        ? { background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4', extendedAnsi }
         : {
           background: '#ffffff', foreground: '#333333', cursor: '#333333',
           green: '#166b2d', brightGreen: '#1a7f37',
+          extendedAnsi,
         }
     }
 
     /**
-     * Paint the default Windows cmd/PowerShell prompt green on the client.
+     * Style the default Windows cmd/PowerShell prompt on the client.
      * cmd.exe prints the prompt without ANSI colour, unlike the usual Unix
      * shell prompt. Only a complete prompt at the start of a line is wrapped;
-     * command echo and program output remain untouched. A partially received
-     * prompt is kept for the next output chunk, and flushed unchanged after a
-     * short pause so a custom non-prompt line cannot be held back forever.
+     * command echo and program output remain untouched. ANSI control sequences
+     * emitted before the first prompt are passed through while the line is
+     * still considered empty. A partially received prompt is kept for the next
+     * output chunk, and flushed unchanged after a short pause so a custom
+     * non-prompt line cannot be held back forever.
      */
     function createWindowsPromptStyler() {
-      const PROMPT_COLOR = '\x1b[1;32m'
+      // 254/255 are reserved prompt colours in terminalTheme(): cmd matches
+      // the panel-header ink, PowerShell matches the active-tab accent.
+      const CMD_PROMPT_COLOR = '\x1b[1;38;5;254m'
+      const PS_PROMPT_COLOR = '\x1b[1;38;5;255m'
       const RESET_COLOR = '\x1b[0m'
       let decoder = new TextDecoder('utf-8')
       let lineStart = true
       let pending = ''
+      // ANSI escape parser used only at the start of a line: 0 none, 1 after
+      // ESC, 2 CSI, 3 OSC, 4 ESC inside OSC.
+      let escapeState = 0
 
       const allowedPathChars = (text) => {
         if (text.length > 512) return false
@@ -6942,9 +6957,31 @@ window.__ModuleLoader__.load({
           let output = ''
           for (let index = 0; index < text.length; index += 1) {
             const char = text[index]
+            if (escapeState !== 0) {
+              output += char
+              if (escapeState === 1) {
+                if (char === '[') escapeState = 2
+                else if (char === ']') escapeState = 3
+                else escapeState = char >= ' ' && char <= '/' ? 1 : 0
+              } else if (escapeState === 2) {
+                const code = char.charCodeAt(0)
+                if (code >= 0x40 && code <= 0x7e) escapeState = 0
+              } else if (escapeState === 3) {
+                if (char === '\x07') escapeState = 0
+                else if (char === '\x1b') escapeState = 4
+              } else if (escapeState === 4) {
+                escapeState = char === '\\' ? 0 : 3
+              }
+              continue
+            }
             if (!lineStart) {
               output += char
               if (char === '\n' || char === '\r') lineStart = true
+              continue
+            }
+            if (char === '\x1b') {
+              output += char
+              escapeState = 1
               continue
             }
             if (pending === '') {
@@ -6963,7 +7000,8 @@ window.__ModuleLoader__.load({
             if (char === '>') {
               const candidate = pending + char
               output += isCompletePrompt(candidate)
-                ? PROMPT_COLOR + candidate + RESET_COLOR
+                ? (candidate.startsWith('PS ') ? PS_PROMPT_COLOR : CMD_PROMPT_COLOR)
+                  + candidate + RESET_COLOR
                 : candidate
               pending = ''
               lineStart = false
@@ -6993,6 +7031,7 @@ window.__ModuleLoader__.load({
           decoder = new TextDecoder('utf-8')
           lineStart = true
           pending = ''
+          escapeState = 0
         },
       }
     }
@@ -7163,6 +7202,11 @@ window.__ModuleLoader__.load({
         // A refreshed page reattaches to the shell that is still alive on the
         // host; only a missing one (DSH restarted, shell exited) is reopened.
         const start = async () => {
+          // Fit before opening: a new PTY must start with the pane's real row
+          // count. Growing xterm from its default 24 rows afterwards keeps
+          // the old buffer anchored at the bottom and leaves blank rows at
+          // the top of the terminal.
+          fitNow()
           if (typeof initialTerminalId === 'string' && initialTerminalId !== '') {
             const probe = await sshBridge('terminal-read', { terminalId: initialTerminalId, cursor: 0 }, sessionId)
             if (disposed) return
@@ -7175,6 +7219,11 @@ window.__ModuleLoader__.load({
               try { probeData = JSON.parse(probe.text) } catch { probeData = undefined }
               if (probeData?.closed !== true) {
                 terminalId = initialTerminalId
+                void sshBridge('terminal-resize', {
+                  terminalId,
+                  cols: terminal.cols,
+                  rows: terminal.rows,
+                }, sessionId)
                 void poll()
                 return
               }
