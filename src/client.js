@@ -374,6 +374,7 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Tree settings',
         hiddenEntries: 'Hidden files and folders',
+        hiddenEntriesLocal: 'Local workspace',
         attachedFolders: 'Attached folders',
         attachFolder: 'Attach folder…',
         attachManual: 'Enter the path manually',
@@ -754,6 +755,7 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Настройки дерева',
         hiddenEntries: 'Скрытые файлы и папки',
+        hiddenEntriesLocal: 'Локальный проект',
         attachedFolders: 'Подключённые папки',
         attachFolder: 'Подключить папку…',
         attachManual: 'Ввести путь вручную',
@@ -4578,9 +4580,8 @@ window.__ModuleLoader__.load({
      * One explicitly attached SSH root. The parent SshFolders owns the list of
      * workspace bindings; this component owns only one session tree.
      */
-    function SshSession({ sessionId, remote, binding, connection, t, dark, iconTheme, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
+    function SshSession({ sessionId, remote, binding, connection, t, dark, iconTheme, showHidden, onShowHiddenChange, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onDetached, onDetach, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
       const restoredTree = useRef(null)
-      const showHidden = useSettingsValue('showHidden')
       const sshTreePersistReady = useRef(false)
       if (restoredTree.current === null) {
         const saved = restoreSsh !== undefined && restoreSsh !== null
@@ -5635,7 +5636,7 @@ window.__ModuleLoader__.load({
               className: 'bpnd-menu-item',
               onClick: () => {
                 setMenu(null)
-                settingsSet('showHidden', !showHidden)
+                onShowHiddenChange?.(!showHidden)
               },
             },
               h('span', { className: 'bpnd-menu-check' }, showHidden ? '✓' : ''),
@@ -5849,9 +5850,10 @@ window.__ModuleLoader__.load({
      * All SSH roots attached to this workspace. The binding file holds a list;
      * each session renders its own header, root and tree.
      */
-    function SshFolders({ sessionId, remote, t, dark, iconTheme, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
+    function SshFolders({ sessionId, remote, t, dark, iconTheme, treeHidden, onSshShowHiddenChange, onTreesChange, sshAttachSerial, refreshSerial, onOpen, onCrossDrop, onOpenTerminal, onReferenceDrag, openDocsUnder, forgetDocs, renameDocs, restoreSsh, sshClipboard, onSshClipboard, onSshPaste }) {
       const [bindings, setBindings] = useState([])
       const [connections, setConnections] = useState([])
+      const [loaded, setLoaded] = useState(false)
       const alive = useRef(true)
 
       const refresh = useCallback(async () => {
@@ -5868,7 +5870,8 @@ window.__ModuleLoader__.load({
         }
         setConnections(nextConnections)
         const result = await runFileAction(remote, sessionId, { action: 'ssh-binding', op: 'get' }, 10000)
-        if (!alive.current || !result?.ok) return
+        if (!alive.current) return
+        if (!result?.ok) return
         let ssh = []
         try {
           const value = JSON.parse(result.text)
@@ -5877,6 +5880,7 @@ window.__ModuleLoader__.load({
           ssh = []
         }
         setBindings(ssh)
+        setLoaded(true)
       }, [remote, sessionId])
 
       useEffect(() => {
@@ -5896,45 +5900,63 @@ window.__ModuleLoader__.load({
         }
       }, [refresh, sshAttachSerial])
 
+      useEffect(() => {
+        if (!loaded || typeof onTreesChange !== 'function') return
+        const trees = bindings.map((binding) => {
+          const connection = connections.find((item) => item.id === binding.connectionId) ?? null
+          const title = typeof connection?.title === 'string' && connection.title !== ''
+            ? connection.title
+            : sshConnectionLabelOf(binding.connectionId)
+          return { id: binding.connectionId, title, endpoint: sshEndpointKeyOf(connection) }
+        })
+        onTreesChange({ loaded: true, trees })
+      }, [loaded, bindings, connections, onTreesChange])
+
       if (bindings.length === 0) return null
       return h(React.Fragment, null,
-        bindings.map((binding) => h(SshSession, {
-          sessionId,
-          remote,
-          key: binding.connectionId,
-          binding,
-          connection: connections.find((item) => item.id === binding.connectionId) ?? null,
-          t,
-          dark,
-          iconTheme,
-          refreshSerial,
-          onOpen,
-          onCrossDrop,
-          onOpenTerminal,
-          onReferenceDrag,
-          openDocsUnder,
-          forgetDocs,
-          renameDocs,
-          restoreSsh,
-          sshClipboard,
-          onSshClipboard,
-          onSshPaste,
-          onDetach: async (connectionId) => {
-            const result = await runFileAction(remote, sessionId, {
-              action: 'ssh-binding',
-              op: 'clear',
-              connectionId,
-            }, 10000)
-            return result?.ok === true
-          },
-          onDetached: (connectionId) => {
-            setBindings((prev) => prev.filter((item) => item.connectionId !== connectionId))
-          },
-        })),
+        bindings.map((binding) => {
+          const connection = connections.find((item) => item.id === binding.connectionId) ?? null
+          const endpoint = sshEndpointKeyOf(connection)
+          return h(SshSession, {
+            sessionId,
+            remote,
+            key: binding.connectionId,
+            binding,
+            connection,
+            t,
+            dark,
+            iconTheme,
+            showHidden: resolveSshShowHidden(treeHidden, binding.connectionId, endpoint),
+            onShowHiddenChange: (next) => onSshShowHiddenChange?.(binding.connectionId, endpoint, next),
+            refreshSerial,
+            onOpen,
+            onCrossDrop,
+            onOpenTerminal,
+            onReferenceDrag,
+            openDocsUnder,
+            forgetDocs,
+            renameDocs,
+            restoreSsh,
+            sshClipboard,
+            onSshClipboard,
+            onSshPaste,
+            onDetach: async (connectionId) => {
+              const result = await runFileAction(remote, sessionId, {
+                action: 'ssh-binding',
+                op: 'clear',
+                connectionId,
+              }, 10000)
+              return result?.ok === true
+            },
+            onDetached: (connectionId) => {
+              setBindings((prev) => prev.filter((item) => item.connectionId !== connectionId))
+            },
+          })
+        }),
       )
     }
 
-    function Tree({ sessionId, remote, workspacePath, restoreTree, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, onIconTheme, treeZoom, onTreeZoom, dark, footer, onAttachFolder }) {
+    function Tree({ sessionId, remote, workspacePath, restoreTree, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, treeZoom, dark, footer }) {
       const restoredExpanded = useRef(null)
       if (restoredExpanded.current === null) {
         restoredExpanded.current = Array.isArray(restoreTree?.expanded)
@@ -5961,8 +5983,6 @@ window.__ModuleLoader__.load({
       const [sizes, setSizes] = useState(() => new Map())
       const sizesRef = useRef(sizes)
       const sizeRequests = useRef(new Set())
-      const [themeMenu, setThemeMenu] = useState(false)
-      const themeMenuRef = useRef(null)
 
       useEffect(() => { sizesRef.current = sizes }, [sizes])
       useEffect(() => {
@@ -5980,23 +6000,6 @@ window.__ModuleLoader__.load({
       const activeLevel = primaryPath === null ? -1 : primaryPath.split('/').length - 2
 
       useEffect(() => { nodesRef.current = nodes }, [nodes])
-
-      // The icon-theme menu in the toolbar: close on an outside press or Escape.
-      useEffect(() => {
-        if (!themeMenu) return undefined
-        const onDown = (event) => {
-          if (themeMenuRef.current !== null && !themeMenuRef.current.contains(event.target)) setThemeMenu(false)
-        }
-        const onKey = (event) => {
-          if (event.key === 'Escape') setThemeMenu(false)
-        }
-        document.addEventListener('mousedown', onDown)
-        document.addEventListener('keydown', onKey)
-        return () => {
-          document.removeEventListener('mousedown', onDown)
-          document.removeEventListener('keydown', onKey)
-        }
-      }, [themeMenu])
 
       useEffect(() => () => {
         alive.current = false
@@ -6714,57 +6717,6 @@ window.__ModuleLoader__.load({
                 setExpanded(new Set(['']))
               },
             }, h(CollapseIcon)),
-          h('div', { className: 'bpnd-menu-wrap', ref: themeMenuRef },
-            h('button', {
-              type: 'button',
-              className: 'bpnd-menu-btn' + (themeMenu ? ' is-open' : ''),
-              title: t('treeMenu'),
-              'aria-label': t('treeMenu'),
-              'aria-haspopup': 'menu',
-              'aria-expanded': themeMenu,
-              onClick: () => setThemeMenu((value) => !value),
-            }, '⋯'),
-            themeMenu ? h('div', { className: 'bpnd-menu bpnd-theme-menu', role: 'menu' },
-              h('button', {
-                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-                onClick: () => {
-                  setThemeMenu(false)
-                  onAttachFolder?.()
-                },
-              },
-                h('span', { className: 'bpnd-menu-check' }),
-                h('span', null, t('attachFolder')),
-              ),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('treeZoomTitle')),
-              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: treeZoom, setZoom: onTreeZoom, t })),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
-              ICON_THEME_IDS.map((id) => h('button', {
-                key: id,
-                type: 'button',
-                role: 'menuitemradio',
-                'aria-checked': iconTheme === id,
-                className: 'bpnd-menu-item',
-                onClick: () => {
-                  onIconTheme?.(id)
-                  setThemeMenu(false)
-                },
-              },
-                h('span', { className: 'bpnd-menu-check' }, iconTheme === id ? '✓' : ''),
-                h('span', null, t(ICON_THEME_LABELS[id])),
-              )),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('button', {
-                type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden,
-                className: 'bpnd-menu-item',
-                onClick: () => settingsSet('showHidden', !showHidden),
-              },
-                h('span', { className: 'bpnd-menu-check' }, showHidden ? '✓' : ''),
-                h('span', null, t('hiddenEntries')),
-              ),
-            ) : null,
-          ),
           ),
         ),
         // Contrast themes tint the list — icons and file names — with their
@@ -7158,6 +7110,64 @@ window.__ModuleLoader__.load({
       }
       return { terminal: 'ide', agent: 'ide' }
     }
+
+    /**
+     * Per-project hidden-entry switches for the local tree and each SSH tree.
+     * `sshById` follows a connection through edits and project re-attachment;
+     * `sshByEndpoint` lets a recreated global connection inherit its old value.
+     */
+    function normalizeTreeHidden(raw, seedLocal) {
+      const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+      const sshById = {}
+      const sshByEndpoint = {}
+      if (value !== null) {
+        if (value.sshById !== null && typeof value.sshById === 'object' && !Array.isArray(value.sshById)) {
+          for (const [id, hidden] of Object.entries(value.sshById)) {
+            if (typeof hidden === 'boolean') sshById[id] = hidden
+          }
+        }
+        if (value.sshByEndpoint !== null && typeof value.sshByEndpoint === 'object' && !Array.isArray(value.sshByEndpoint)) {
+          for (const [endpoint, hidden] of Object.entries(value.sshByEndpoint)) {
+            if (typeof hidden === 'boolean') sshByEndpoint[endpoint] = hidden
+          }
+        }
+      }
+      return {
+        local: value !== null && typeof value.local === 'boolean' ? value.local : seedLocal === true,
+        sshById,
+        sshByEndpoint,
+        sshSeeded: value !== null && value.sshSeeded === true,
+      }
+    }
+
+    /** Stable endpoint fallback for a recreated SSH connection (never its title). */
+    function sshEndpointKeyOf(connection) {
+      if (connection === null || connection === undefined || typeof connection !== 'object') return ''
+      const user = typeof connection.user === 'string' ? connection.user.trim() : ''
+      const host = typeof connection.host === 'string' ? connection.host.trim().toLowerCase() : ''
+      if (user === '' || host === '') return ''
+      const portNumber = Number(connection.port)
+      const port = Number.isInteger(portNumber) && portNumber > 0 ? portNumber : 22
+      return `${user}@${host}:${port}`
+    }
+
+    function resolveSshShowHidden(state, connectionId, endpoint) {
+      if (state === null || state === undefined) return false
+      if (typeof state.sshById?.[connectionId] === 'boolean') return state.sshById[connectionId]
+      if (endpoint !== '' && typeof state.sshByEndpoint?.[endpoint] === 'boolean') return state.sshByEndpoint[endpoint]
+      return false
+    }
+
+    function sameSshTreeList(left, right) {
+      if (left.length !== right.length) return false
+      for (let index = 0; index < left.length; index += 1) {
+        const a = left[index]
+        const b = right[index]
+        if (a.id !== b.id || a.title !== b.title || a.endpoint !== b.endpoint) return false
+      }
+      return true
+    }
+
     function setDockWidgetPlacement(widget, next) {
       setDockUi({ [widget === 'terminal' ? 'terminalPlacement' : 'agentPlacement']: next === 'chat' ? 'chat' : 'ide' })
     }
@@ -9444,7 +9454,9 @@ window.__ModuleLoader__.load({
       const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
       const menuZoom = useSettingsValue('menuZoom')
-      const showHidden = useSettingsValue('showHidden')
+      // Kept only as the one-time seed for projects saved before the switch
+      // became per-tree; displays no longer read the global setting.
+      const legacyShowHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
       const dark = useDarkTheme()
       const editorColumnRef = useRef(null)
@@ -9559,6 +9571,18 @@ window.__ModuleLoader__.load({
       const drag = useRef({ x: 0, width: treeWidth })
       const [refreshSerial, setRefreshSerial] = useState(0)
       const [attachSerial, setAttachSerial] = useState(0)
+      const treeHiddenStorageKey = `bpnd-ide.treeHidden.v1:${workspaceStorageKey(sessionId)}`
+      const restoredTreeHidden = useRef(null)
+      if (restoredTreeHidden.current === null) {
+        const rawTreeHidden = restore?.treeHidden !== undefined
+          ? restore.treeHidden
+          : readStoreSlot(treeHiddenStorageKey)
+        restoredTreeHidden.current = normalizeTreeHidden(rawTreeHidden, legacyShowHidden)
+      }
+      const [treeHidden, setTreeHidden] = useState(() => restoredTreeHidden.current)
+      const [sshTrees, setSshTrees] = useState([])
+      const [sshTreesLoaded, setSshTreesLoaded] = useState(false)
+      const localShowHidden = treeHidden.local === true
       const [menuOpen, setMenuOpen] = useState(false)
       const menuRef = useRef(null)
       const [treeMenu, setTreeMenu] = useState(null)
@@ -9617,6 +9641,83 @@ window.__ModuleLoader__.load({
         for (const key of ['zoom', 'treeZoom', 'contentZoom', 'menuZoom']) settingsSet(key, 1)
         setMenuOpen(false)
       }, [])
+
+      const setLocalShowHidden = useCallback((next) => {
+        setTreeHidden((current) => {
+          const value = typeof next === 'function' ? next(current.local === true) : next === true
+          return value === current.local ? current : { ...current, local: value }
+        })
+      }, [])
+
+      const setSshShowHidden = useCallback((connectionId, endpoint, next) => {
+        setTreeHidden((current) => {
+          const previous = resolveSshShowHidden(current, connectionId, endpoint)
+          const value = typeof next === 'function' ? next(previous) : next === true
+          if (value === previous && current.sshSeeded) return current
+          return {
+            ...current,
+            sshById: { ...current.sshById, [connectionId]: value },
+            sshByEndpoint: endpoint === ''
+              ? current.sshByEndpoint
+              : { ...current.sshByEndpoint, [endpoint]: value },
+            sshSeeded: true,
+          }
+        })
+      }, [])
+
+      const handleSshTreesChange = useCallback((payload) => {
+        if (payload?.loaded === true) setSshTreesLoaded(true)
+        const next = Array.isArray(payload?.trees)
+          ? payload.trees.map((tree) => ({
+            id: typeof tree?.id === 'string' ? tree.id : '',
+            title: typeof tree?.title === 'string' && tree.title !== ''
+              ? tree.title
+              : (typeof tree?.id === 'string' ? tree.id : ''),
+            endpoint: typeof tree?.endpoint === 'string' ? tree.endpoint : '',
+          })).filter((tree) => tree.id !== '')
+          : []
+        setSshTrees((previous) => sameSshTreeList(previous, next) ? previous : next)
+      }, [])
+
+      // One-time migration for a project that has never stored per-tree
+      // switches: seed the SSH trees attached at that moment with the old
+      // global value, then mark the project seeded so later trees start off.
+      useEffect(() => {
+        if (!sshTreesLoaded || treeHidden.sshSeeded) return
+        setTreeHidden((current) => {
+          if (current.sshSeeded) return current
+          const sshById = { ...current.sshById }
+          const sshByEndpoint = { ...current.sshByEndpoint }
+          for (const tree of sshTrees) {
+            if (typeof sshById[tree.id] !== 'boolean') sshById[tree.id] = legacyShowHidden === true
+            if (tree.endpoint !== '' && typeof sshByEndpoint[tree.endpoint] !== 'boolean') {
+              sshByEndpoint[tree.endpoint] = sshById[tree.id] === true
+            }
+          }
+          return { ...current, sshById, sshByEndpoint, sshSeeded: true }
+        })
+      }, [sshTreesLoaded, sshTrees, treeHidden.sshSeeded, legacyShowHidden])
+
+      // Hidden switches follow the project: the local mirror is instant, the
+      // Host copy survives a port/origin change and a DSH restart.
+      useEffect(() => {
+        writeStoreSlot(treeHiddenStorageKey, treeHidden)
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { treeHidden },
+          }, 10000).catch(() => {})
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          persist()
+        }
+      }, [treeHidden, treeHiddenStorageKey, remote, sessionId])
 
       /**
        * Open the attach dialog: only free active SSH sessions are listed.
@@ -9954,7 +10055,7 @@ window.__ModuleLoader__.load({
           setHiddenReveal(null)
           return
         }
-        const hidden = hiddenPathKind(path, showHidden)
+        const hidden = hiddenPathKind(path, localShowHidden)
         if (hidden === 'filtered') {
           setHiddenReveal(path)
           return
@@ -9965,14 +10066,14 @@ window.__ModuleLoader__.load({
         }
         setHiddenReveal(null)
         setRevealRequest({ path, serial: Date.now() })
-      }, [showHidden])
+      }, [localShowHidden])
 
       // Enabling hidden files turns a pending reveal into a real tree reveal.
       useEffect(() => {
-        if (hiddenReveal === null || !showHidden) return
+        if (hiddenReveal === null || !localShowHidden) return
         setRevealRequest({ path: hiddenReveal, serial: Date.now() })
         setHiddenReveal(null)
-      }, [hiddenReveal, showHidden])
+      }, [hiddenReveal, localShowHidden])
 
       /** Open or activate a linked document without creating another split. */
       const handleLinkedTarget = useCallback((target) => {
@@ -11047,7 +11148,7 @@ window.__ModuleLoader__.load({
               onClick: () => setMenuOpen((value) => !value),
             }, '⋯'),
             menuOpen ? h('div', {
-              className: 'bpnd-menu',
+              className: 'bpnd-menu bpnd-head-menu',
               role: 'menu',
             },
               h('div', { className: 'bpnd-menu-title' }, t('appZoomTitle')),
@@ -11059,10 +11160,69 @@ window.__ModuleLoader__.load({
               h('div', { className: 'bpnd-menu-title' }, t('menuZoomTitle')),
               h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: menuZoom, setZoom: setMenuZoom, t })),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('div', { className: 'bpnd-menu-title' }, t('treeZoomTitle')),
+              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: treeZoom, setZoom: setTreeZoom, t })),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: resetZooms,
               }, t('resetZooms')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenuOpen(false)
+                  setAttachSerial((value) => value + 1)
+                },
+              }, t('attachFolder')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
+              ICON_THEME_IDS.map((id) => h('button', {
+                key: id,
+                type: 'button',
+                role: 'menuitemradio',
+                'aria-checked': iconTheme === id,
+                className: 'bpnd-menu-item',
+                onClick: () => {
+                  settingsSet('iconTheme', id)
+                  setMenuOpen(false)
+                },
+              },
+                h('span', { className: 'bpnd-menu-check' }, iconTheme === id ? '✓' : ''),
+                h('span', { className: 'bpnd-menu-item-label' }, t(ICON_THEME_LABELS[id])),
+              )),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('div', { className: 'bpnd-menu-title' }, t('hiddenEntries')),
+              h('button', {
+                type: 'button',
+                role: 'menuitemcheckbox',
+                'aria-checked': localShowHidden,
+                className: 'bpnd-menu-item',
+                title: t('hiddenEntriesLocal'),
+                onClick: () => setLocalShowHidden((value) => !value),
+              },
+                h('span', { className: 'bpnd-menu-check' }, localShowHidden ? '✓' : ''),
+                h('span', { className: 'bpnd-menu-item-label' }, t('hiddenEntriesLocal')),
+                h('span', { className: 'bpnd-menu-hint' }, workspaceNameOf(workspacePath ?? '')),
+              ),
+              sshTrees.map((tree) => {
+                const visible = resolveSshShowHidden(treeHidden, tree.id, tree.endpoint)
+                return h('button', {
+                  key: `hidden-tree:${tree.id}`,
+                  type: 'button',
+                  role: 'menuitemcheckbox',
+                  'aria-checked': visible,
+                  className: 'bpnd-menu-item',
+                  title: tree.endpoint === '' ? tree.title : `${tree.title} — ${tree.endpoint}`,
+                  onClick: () => setSshShowHidden(tree.id, tree.endpoint, !visible),
+                },
+                  h('span', { className: 'bpnd-menu-check' }, visible ? '✓' : ''),
+                  h('span', { className: 'bpnd-menu-item-label' }, tree.title),
+                  tree.endpoint === ''
+                    ? null
+                    : h('span', { className: 'bpnd-menu-hint' }, tree.endpoint),
+                )
+              }),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -11118,7 +11278,7 @@ window.__ModuleLoader__.load({
               onOpen: open,
               onContextMenu: showTreeMenu,
               t,
-              showHidden,
+              showHidden: localShowHidden,
               refreshSerial,
               expandRequest,
               activePath: active,
@@ -11142,14 +11302,15 @@ window.__ModuleLoader__.load({
               onReferenceDrag: startReferenceDrag,
               onCrossDrop: startCrossCopy,
               iconTheme,
-              onIconTheme: (id) => settingsSet('iconTheme', id),
               treeZoom,
-              onTreeZoom: setTreeZoom,
               dark,
               footer: h(React.Fragment, null,
           h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
           h(SshFolders, {
             sessionId, remote, t, dark, iconTheme, sshAttachSerial,
+            treeHidden,
+            onSshShowHiddenChange: setSshShowHidden,
+            onTreesChange: handleSshTreesChange,
             refreshSerial: sshRefreshSerial,
             onOpen: open,
             onCrossDrop: startCrossCopy,
@@ -11164,7 +11325,6 @@ window.__ModuleLoader__.load({
             onSshPaste: pasteSshClipboard,
           }),
         ),
-              onAttachFolder: () => setAttachSerial((value) => value + 1),
             }),
           ),
           h('div', {
@@ -11192,7 +11352,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'bpnd-status-action',
             title: hiddenReveal,
-            onClick: () => settingsSet('showHidden', true),
+            onClick: () => setLocalShowHidden(true),
           }, t('hiddenReveal')),
           selected.size > 0 ? h('span', { className: 'bpnd-status-selection' }, `${t('selected')}: ${selected.size}`) : null,
         ),
@@ -15627,14 +15787,16 @@ window.__ModuleLoader__.load({
       .bpnd-menu-btn:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); border-color: rgba(127,127,127,.3); }
       .bpnd-menu-btn.is-open { background: var(--bpnd-active-fill, #ebeef2); border-color: var(--bpnd-active-border, #979da6); }
       .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid var(--bpnd-pop-border, rgba(0,0,0,.12)); background: var(--bpnd-pop-bg, #fff); color: var(--bpnd-pop-fg, inherit); box-shadow: var(--bpnd-dialog-shadow, 0 10px 28px rgba(0,0,0,.18)); font-size: var(--bpnd-menu-zoom, 1em); }
+      .bpnd-head-menu { min-width: 19em; max-width: min(32em, calc(100vw - 1em)); max-height: min(80vh, 42em); overflow-y: auto; }
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+      .bpnd-menu-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .bpnd-menu-hint { margin-left: auto; padding-left: 1em; min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; font-size: .78em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: var(--bpnd-hover, rgba(38,49,72,.06)); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
       .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-zoom { padding: .1em .45em .35em .7em; }
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; color: var(--bpnd-icon, #353638); }
-      .bpnd-theme-menu { left: auto; right: 0; min-width: 11em; }
       .bpnd-editor-menu { min-width: 11em; right: auto; }
       .bpnd-menu-item:disabled { opacity: .45; cursor: default; }
       .bpnd-menu-item:disabled:hover { background: transparent; }
