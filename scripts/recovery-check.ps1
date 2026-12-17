@@ -132,6 +132,14 @@ if (-not (Test-Path -LiteralPath $node)) { $issues.Add("Node runtime not found: 
 $pnpm = Join-Path $runtimeRoot 'pnpm\bin\pnpm.mjs'
 if (-not (Test-Path -LiteralPath $pnpm)) { $issues.Add("pnpm runtime not found: $pnpm") }
 
+$patchFile = Join-Path $profileDir 'cordis.patch.yml'
+if (Test-Path -LiteralPath $patchFile) {
+  $patchText = [IO.File]::ReadAllText($patchFile)
+  if ($patchText -match '(?ms)^-\s+id:\s*[''"]?bpnd-ide[''"]?\s*\r?\n(?:[ \t].*\r?\n)*?[ \t]+disabled:\s*(?:true|yes|on)\s*$') {
+    $notes.Add('BPND IDE is disabled in the profile patch. Re-enable with scripts\disable-plugin.ps1 -Enable.')
+  }
+}
+
 if (-not $Quiet) {
   foreach ($note in $notes) { Write-Host "OK   $note" }
   foreach ($issue in $issues) { Write-Host "FAIL $issue" }

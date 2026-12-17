@@ -88,7 +88,8 @@ window.__ModuleLoader__.load({
       if (next['aria-label'] === undefined) next['aria-label'] = title
       return createElement(type, next, ...children)
     }
-    const { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } = React
+    const { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } = React
+    const { createPortal } = require('react-dom')
 
     const NS = 'bpnd-ide'
     const KIND = 'bpnd-ide.editor'
@@ -129,18 +130,22 @@ window.__ModuleLoader__.load({
      * the collapsed agent strip without guessing from state.
      */
     function bottomPaneMaxHeight(splitter, otherSelectors, minHeight) {
-      const column = splitter.parentElement
-      const measured = column !== null ? column.clientHeight : 0
+      const editorColumn = splitter.closest?.('.bpnd-editor-column') ?? null
+      const chatHost = splitter.closest?.('.bpnd-chat-dock-host') ?? null
+      const scope = editorColumn ?? chatHost ?? splitter.closest?.('.bpnd-dock-root') ?? splitter.parentElement
+      const inEditor = editorColumn !== null && editorColumn.clientHeight > 0
+      const measured = inEditor ? editorColumn.clientHeight : window.innerHeight * 0.6
       const columnHeight = measured > 0 ? measured : window.innerHeight * 0.72
       let other = 0
-      if (column !== null) {
+      if (scope !== null) {
         for (const selector of otherSelectors) {
-          const element = column.querySelector(selector)
+          const element = scope.querySelector(selector)
           if (element !== null) other += element.offsetHeight
         }
       }
       const own = splitter.offsetHeight > 0 ? splitter.offsetHeight : 5
-      return Math.max(minHeight, columnHeight - other - own - 100)
+      const reserve = inEditor ? 100 : 0
+      return Math.max(minHeight, columnHeight - other - own - reserve)
     }
 
     /** Dot-files and dot-folders keep their icon and name muted. */
@@ -438,6 +443,10 @@ window.__ModuleLoader__.load({
         splitDown: 'Split down',
         openInNewAreaRight: 'Open in a new area to the right',
         openInNewAreaDown: 'Open in a new area below',
+        terminalToChat: 'Move terminals under chat',
+        terminalToIde: 'Return terminals to IDE',
+        agentToChat: 'Move Agent commands under chat',
+        agentToIde: 'Return Agent commands to IDE',
         closeGroup: 'Close area',
         closeGroupDirty: 'Save or close the dirty tabs in this area first',
         findPlaceholder: 'Find',
@@ -814,6 +823,10 @@ window.__ModuleLoader__.load({
         splitDown: 'Разделить вниз',
         openInNewAreaRight: 'Открыть в новой области справа',
         openInNewAreaDown: 'Открыть в новой области снизу',
+        terminalToChat: 'Перенести терминалы под чат',
+        terminalToIde: 'Вернуть терминалы в IDE',
+        agentToChat: 'Перенести команды агента под чат',
+        agentToIde: 'Вернуть команды агента в IDE',
         closeGroup: 'Закрыть область',
         closeGroupDirty: 'Сначала сохраните или закройте изменённые вкладки этой области',
         findPlaceholder: 'Найти',
@@ -3439,6 +3452,26 @@ window.__ModuleLoader__.load({
         h('path', {
           d: 'M4.8 6.2 7 8.4l-2.2 2.2M8.6 10.6h2.8', fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /** Rail/header icon: move the lower dock under chat or back to the IDE. */
+    function DockPlacementIcon({ inChat }) {
+      const arrow = inChat
+        ? { d: 'M8 10.9V5.3M5.4 7.9 8 5.3l2.6 2.6' }
+        : { d: 'M8 5.1v5.6M5.4 8.1 8 10.7l2.6-2.6' }
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      },
+        h('rect', {
+          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 1.5,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+        }),
+        h('path', {
+          ...arrow, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
     }
@@ -7085,29 +7118,136 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The IDE page: a resizable tree column on the left and open documents on
-     * the right. Rows open files into this panel, never into another plugin's
-     * viewer, so the file area is always ours.
+     * Shared state of the lower dock and its placement. IdePanel lives in the
+     * right sidebar while the dock is rendered from conversation.input.dock;
+     * both read the same visibility flags and placement through this store.
      */
-    function IdePanel({ sessionId, remote, t, signal, insertChatRefs, restore }) {
+    const dockUi = {
+      terminalsOpen: false,
+      terminalPaneCollapsed: false,
+      agentLogOpen: false,
+      agentPaneCollapsed: false,
+      terminalPlacement: 'ide',
+      agentPlacement: 'ide',
+      actions: {},
+      listeners: new Set(),
+    }
+    function subscribeDockUi(listener) {
+      dockUi.listeners.add(listener)
+      return () => dockUi.listeners.delete(listener)
+    }
+    function useDockUiValue(key) {
+      return useSyncExternalStore(subscribeDockUi, () => dockUi[key])
+    }
+    function setDockUi(patch) {
+      let changed = false
+      for (const [key, value] of Object.entries(patch)) {
+        if (dockUi[key] === value) continue
+        dockUi[key] = value
+        changed = true
+      }
+      if (!changed) return
+      for (const listener of [...dockUi.listeners]) listener()
+    }
+    function normalizeDockPlacement(raw) {
+      if (raw === 'chat') return { terminal: 'chat', agent: 'chat' }
+      if (raw !== null && typeof raw === 'object') {
+        return {
+          terminal: raw.terminal === 'chat' ? 'chat' : 'ide',
+          agent: raw.agent === 'chat' ? 'chat' : 'ide',
+        }
+      }
+      return { terminal: 'ide', agent: 'ide' }
+    }
+    function setDockWidgetPlacement(widget, next) {
+      setDockUi({ [widget === 'terminal' ? 'terminalPlacement' : 'agentPlacement']: next === 'chat' ? 'chat' : 'ide' })
+    }
+    function toggleDockTerminals() {
+      setDockUi({
+        terminalPaneCollapsed: false,
+        terminalsOpen: !dockUi.terminalsOpen,
+      })
+    }
+    function toggleDockAgents() {
+      setDockUi({
+        agentPaneCollapsed: false,
+        agentLogOpen: !dockUi.agentLogOpen,
+      })
+    }
+
+    /** DOM target that IdePanel provides inside the editor column. */
+    const dockIdeTargets = new Map()
+    const dockTargetListeners = new Set()
+    function setDockIdeTarget(sessionId, kind, node) {
+      const current = dockIdeTargets.get(sessionId) ?? { terminal: null, agent: null }
+      const value = node ?? null
+      if ((current[kind] ?? null) === value) return
+      const next = { ...current, [kind]: value }
+      if (next.terminal === null && next.agent === null) dockIdeTargets.delete(sessionId)
+      else dockIdeTargets.set(sessionId, next)
+      for (const listener of [...dockTargetListeners]) listener()
+    }
+    function subscribeDockTargets(listener) {
+      dockTargetListeners.add(listener)
+      return () => dockTargetListeners.delete(listener)
+    }
+
+    /**
+     * The terminal and Agent commands docks. It owns their state while it is
+     * mounted in conversation.input.dock and portals the same React tree into
+     * the IDE editor column or into its own place above the composer. Moving
+     * the dock changes only the portal target; the pane state stays here and a
+     * terminal reattaches to the same Host PTY through its terminalId.
+     */
+    function ChatDock({ sessionId, remote, t }) {
+      const dark = useDarkTheme()
       const zoom = useSettingsValue('zoom')
-      const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
       const menuZoom = useSettingsValue('menuZoom')
-      const showHidden = useSettingsValue('showHidden')
-      const iconTheme = useSettingsValue('iconTheme')
-      const dark = useDarkTheme()
-      const [sshAttach, setSshAttach] = useState(null)
-      const [sshAttachSerial, setSshAttachSerial] = useState(0)
-      const [sshRefreshSerial, setSshRefreshSerial] = useState(0)
-      const [copyConfirm, setCopyConfirm] = useState(null)
-      const [copyProgress, setCopyProgress] = useState(null)
-      const copyStopRef = useRef(false)
+      const workspaceKey = workspaceStorageKey(sessionId)
+      const localSlots = useRef(null)
+      if (localSlots.current === null) {
+        localSlots.current = {
+          terminals: readStoreSlot(`bpnd-ide.terminals.v1:${workspaceKey}`) === null,
+          agentView: readStoreSlot(`bpnd-ide.agentView.v1:${workspaceKey}`) === null,
+          placement: readStoreSlot(`bpnd-ide.dockPlacement.v1:${workspaceKey}`) === null,
+        }
+      }
+      const terminalsOpen = useDockUiValue('terminalsOpen')
+      const terminalPaneCollapsed = useDockUiValue('terminalPaneCollapsed')
+      const agentLogOpen = useDockUiValue('agentLogOpen')
+      const agentPaneCollapsed = useDockUiValue('agentPaneCollapsed')
+      const terminalPlacement = useDockUiValue('terminalPlacement')
+      const agentPlacement = useDockUiValue('agentPlacement')
+      const setTerminalPlacement = (next) => setDockWidgetPlacement('terminal', next)
+      const setAgentPlacement = (next) => setDockWidgetPlacement('agent', next)
+      const setTerminalsOpen = (value) => setDockUi({
+        terminalsOpen: typeof value === 'function' ? value(dockUi.terminalsOpen) : value,
+      })
+      const setTerminalPaneCollapsed = (value) => setDockUi({
+        terminalPaneCollapsed: typeof value === 'function' ? value(dockUi.terminalPaneCollapsed) : value,
+      })
+      const setAgentLogOpen = (value) => setDockUi({
+        agentLogOpen: typeof value === 'function' ? value(dockUi.agentLogOpen) : value,
+      })
+      const setAgentPaneCollapsed = (value) => setDockUi({
+        agentPaneCollapsed: typeof value === 'function' ? value(dockUi.agentPaneCollapsed) : value,
+      })
+      const [workspacePath, setWorkspacePath] = useState(() => {
+        const cwd = sessionsService?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+        return typeof cwd === 'string' ? cwd : ''
+      })
+      const agentRootRef = useRef(null)
+      const [terminalChatHost, setTerminalChatHost] = useState(null)
+      const [agentChatHost, setAgentChatHost] = useState(null)
+      const terminalChatRef = useCallback((node) => setTerminalChatHost(node), [])
+      const agentChatRef = useCallback((node) => setAgentChatHost(node), [])
+      const ideTargets = useSyncExternalStore(subscribeDockTargets, () => dockIdeTargets.get(sessionId) ?? null)
+      const terminalIdeTarget = ideTargets?.terminal ?? null
+      const agentIdeTarget = ideTargets?.agent ?? null
       const restoredTerminals = useRef(null)
       if (restoredTerminals.current === null) {
-        restoredTerminals.current = restore !== undefined && restore !== null && restore.terminals !== undefined
-          ? normalizeTerminalState(restore.terminals)
-          : loadTerminalState(sessionId)
+        restoredTerminals.current = loadTerminalState(sessionId)
       }
       const [terminalState, setTerminalState] = useState(() => restoredTerminals.current)
       const terminalStateRef = useRef(terminalState)
@@ -7117,11 +7257,9 @@ window.__ModuleLoader__.load({
       // Hiding the terminal window must keep the panes mounted: unmounting a
       // TerminalPane closes its PTY on the host. The window starts open when
       // terminals are restored, as it did before the toggle existed.
-      const [terminalsOpen, setTerminalsOpen] = useState(() => restoredTerminals.current.items.length > 0)
       // Same three states as the Agent commands pane: hidden, a one-line
       // strip (collapsed) and expanded. The xterm slots stay mounted in all
       // three so a live shell is never closed by hiding the window.
-      const [terminalPaneCollapsed, setTerminalPaneCollapsed] = useState(false)
       const [terminalHeight, setTerminalHeight] = useState(230)
       const [terminalResizing, setTerminalResizing] = useState(false)
       const activeTerminalGroupId = terminalState.groups.some((group) => group.id === terminalState.activeGroupId)
@@ -7180,15 +7318,6 @@ window.__ModuleLoader__.load({
           persist()
         }
       }, [remote, terminalState, sessionId])
-      // The Session cwd names the project for the panel's own checks and
-      // titles; SSH requests carry the Session id and the host resolves it.
-      // Read it synchronously when the snapshot is ready so the first poll does
-      // not run under an empty project and restart a moment later.
-      const [workspacePath, setWorkspacePath] = useState(() => {
-        const cwd = sessionsService?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
-        return typeof cwd === 'string' ? cwd : ''
-      })
-      const [agentLogOpen, setAgentLogOpen] = useState(false)
       const [agentLog, setAgentLog] = useState([])
       const [agentLogTitles, setAgentLogTitles] = useState({})
       // Terminal tabs use the same connection titles as the Agent commands
@@ -7220,12 +7349,9 @@ window.__ModuleLoader__.load({
       const previousAgentWorkspace = useRef(workspaceStorageKey(sessionId))
       // The pane has three states: hidden (closed), a one-line strip
       // (collapsed) and expanded. Commands keep their own folded outputs.
-      const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
       const restoredAgentView = useRef(null)
       if (restoredAgentView.current === null) {
-        const rawAgentView = restore !== undefined && restore !== null && restore.agentView !== undefined
-          ? restore.agentView
-          : readStoreSlot(`bpnd-ide.agentView.v1:${workspaceStorageKey(sessionId)}`)
+        const rawAgentView = readStoreSlot(`bpnd-ide.agentView.v1:${workspaceStorageKey(sessionId)}`)
         restoredAgentView.current = normalizeAgentView(rawAgentView)
       }
       const [agentView, setAgentView] = useState(() => restoredAgentView.current)
@@ -7268,7 +7394,6 @@ window.__ModuleLoader__.load({
       const agentListRefs = useRef(new Map())
       const agentLogMenuRef = useRef(null)
       const agentStickBottom = useRef(new Map())
-      const editorColumnRef = useRef(null)
       const agentTabsId = useRef(null)
       if (agentTabsId.current === null) agentTabsId.current = `bpnd-agent-log-${Math.random().toString(36).slice(2)}`
 
@@ -7746,25 +7871,34 @@ window.__ModuleLoader__.load({
         window.addEventListener('resize', syncAgentStick)
         return () => window.removeEventListener('resize', syncAgentStick)
       }, [])
-      // Opening or growing the terminal must not push the editor out: shrink
-      // the agent pane when the two bottom panes no longer fit together.
+      // The dock lives in two possible columns: the editor column of the IDE
+      // and the chat column above the composer. Keep the agent pane from
+      // pushing the editor/chat out; the chat has its own height budget.
       useEffect(() => {
         const clamp = () => {
           if (!agentLogOpen || agentPaneCollapsed) return
-          const column = editorColumnRef.current
-          if (column === null || column.clientHeight === 0) return
+          const root = agentRootRef.current
+          if (root === null) return
+          const editor = root.closest('.bpnd-editor-column')
+          const chatHost = root.closest('.bpnd-chat-dock-host')
+          const inEditor = editor !== null && editor.clientHeight > 0
+          const total = inEditor ? editor.clientHeight : Math.max(100, Math.round(window.innerHeight * 0.6))
+          const scope = inEditor ? editor : chatHost
           let other = 0
-          for (const selector of ['.bpnd-terminal-pane', '.bpnd-terminal-splitter']) {
-            const element = column.querySelector(selector)
-            if (element !== null) other += element.offsetHeight
+          if (scope !== null) {
+            for (const selector of ['.bpnd-terminal-pane', '.bpnd-terminal-splitter']) {
+              const element = scope.querySelector(selector)
+              if (element !== null) other += element.offsetHeight
+            }
           }
-          const max = Math.max(90, column.clientHeight - other - 5 - 100)
+          const reserve = inEditor ? 100 : 0
+          const max = Math.max(90, total - other - 5 - reserve)
           setAgentHeight((prev) => (prev > max ? max : prev))
         }
         clamp()
         window.addEventListener('resize', clamp)
         return () => window.removeEventListener('resize', clamp)
-      }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length, terminalPaneCollapsed])
+      }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length, terminalPaneCollapsed, terminalPlacement, agentPlacement])
       useEffect(() => {
         if (!agentLogOpen || agentPaneCollapsed) return
         for (const [groupId, list] of agentListRefs.current) {
@@ -7852,6 +7986,1489 @@ window.__ModuleLoader__.load({
         setSudoBusy(false)
         void sshBridge('exec-sudo-cancel', { entryId }, sessionId)
       }
+      // Placement and pane visibility belong to the project and to the dock's
+      // owner component. Restore them before paint; the persistence below
+      // stores the placement separately from the terminal/agent UI state.
+      useEffect(() => {
+        const snapshot = sessionsService?.list?.getSnapshot?.()
+        const cwd = snapshot?.byId?.[sessionId]?.cwd
+        setWorkspacePath(typeof cwd === 'string' ? cwd : '')
+      }, [sessionId])
+      const restoredPlacement = useRef(null)
+      if (restoredPlacement.current === null) {
+        const rawPlacement = readStoreSlot(`bpnd-ide.dockPlacement.v1:${workspaceKey}`)
+        restoredPlacement.current = normalizeDockPlacement(rawPlacement)
+      }
+      const placementPersistReady = useRef(false)
+      useLayoutEffect(() => {
+        setDockUi({
+          terminalPlacement: restoredPlacement.current.terminal,
+          agentPlacement: restoredPlacement.current.agent,
+          terminalsOpen: restoredTerminals.current.items.length > 0,
+          terminalPaneCollapsed: false,
+          agentLogOpen: false,
+          agentPaneCollapsed: false,
+        })
+      }, [sessionId])
+      useEffect(() => {
+        const value = { terminal: terminalPlacement, agent: agentPlacement }
+        writeStoreSlot(`bpnd-ide.dockPlacement.v1:${workspaceKey}`, value)
+        if (!placementPersistReady.current) {
+          placementPersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { dockPlacement: value },
+          }, 10000).catch(() => {})
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          persist()
+        }
+      }, [remote, sessionId, terminalPlacement, agentPlacement, workspaceKey])
+
+      // Browser storage is per origin and can be empty after the Desktop
+      // server port changes. The Host keeps the same project state, so use it
+      // whenever a local slot for this workspace is missing.
+      useEffect(() => {
+        const missing = localSlots.current
+        if (!missing.terminals && !missing.agentView && !missing.placement) return undefined
+        let cancelled = false
+        void (async () => {
+          try {
+            const result = await runFileAction(remote, sessionId, {
+              action: 'ui-state',
+              op: 'get',
+            }, 10000)
+            if (cancelled || result?.ok !== true) return
+            const parsed = JSON.parse(result.text)
+            const state = parsed !== null && typeof parsed === 'object' ? parsed.state : undefined
+            if (state === null || state === undefined || typeof state !== 'object') return
+            if (missing.terminals && state.terminals !== undefined) {
+              const next = normalizeTerminalState(state.terminals)
+              commitTerminalState(next)
+              terminalSeq.current = next.items.reduce((max, item) => {
+                const number = Number(String(item.key).replace(/^term-/u, ''))
+                return Number.isFinite(number) && number > max ? number : max
+              }, 0)
+              terminalGroupSeq.current = next.groups.reduce((max, group) => {
+                const number = Number(String(group.id).replace(/^tg/u, ''))
+                return Number.isFinite(number) && number > max ? number : max
+              }, -1)
+              setTerminalsOpen(next.items.length > 0)
+            }
+            if (missing.agentView && state.agentView !== undefined) {
+              const next = normalizeAgentView(state.agentView)
+              commitAgentView(next)
+              agentGroupSeq.current = next.groups.reduce((max, group) => {
+                const number = Number(String(group.id).replace(/^ag/u, ''))
+                return Number.isFinite(number) && number > max ? number : max
+              }, -1)
+            }
+            if (missing.placement && state.dockPlacement !== undefined) {
+              const next = normalizeDockPlacement(state.dockPlacement)
+              restoredPlacement.current = next
+              setDockUi({ terminalPlacement: next.terminal, agentPlacement: next.agent })
+            }
+          } catch { /* keep the local fallback */ }
+        })()
+        return () => { cancelled = true }
+      }, [remote, sessionId])
+
+      const startTerminalResize = useCallback((event) => {
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = terminalHeight
+        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-agent-pane', '.bpnd-agent-splitter'], 100)
+        setTerminalResizing(true)
+        const move = (moveEvent) => {
+          const next = Math.min(max, Math.max(100, startHeight + (startY - moveEvent.clientY)))
+          setTerminalHeight(next)
+        }
+        const stop = () => {
+          setTerminalResizing(false)
+          document.removeEventListener('mousemove', move)
+          document.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+        document.addEventListener('mousemove', move)
+        document.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+      }, [terminalHeight])
+
+      const startAgentResize = useCallback((event) => {
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = agentHeight
+        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-terminal-pane', '.bpnd-terminal-splitter'], 90)
+        setAgentResizing(true)
+        const move = (moveEvent) => {
+          const next = Math.min(max, Math.max(90, startHeight + (startY - moveEvent.clientY)))
+          setAgentHeight(next)
+        }
+        const stop = () => {
+          setAgentResizing(false)
+          document.removeEventListener('mousemove', move)
+          document.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+        document.addEventListener('mousemove', move)
+        document.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+      }, [agentHeight])
+
+      const toggleAgentWindow = useCallback(() => {
+        setAgentPaneCollapsed(false)
+        setAgentLogOpen((value) => !value)
+      }, [])
+
+      const closeAgentWindow = useCallback(() => {
+        setAgentPaneCollapsed(false)
+        setAgentLogOpen(false)
+      }, [])
+
+      const toggleTerminalWindow = useCallback(() => {
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen((value) => !value)
+      }, [])
+
+      const closeTerminalWindow = useCallback(() => {
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen(false)
+      }, [])
+
+      const toggleAgentEntry = useCallback((id) => {
+        setAgentFolded((prev) => {
+          const next = new Set(prev)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }, [])
+
+      const selectAgentTab = (groupId, connectionId) => {
+        const cur = readAgentModel()
+        if ((cur.groupActive[groupId] ?? '') === connectionId && cur.activeGroupId === groupId) return
+        agentStickBottom.current.set(groupId, true)
+        commitAgentView({
+          ...cur,
+          groupActive: { ...cur.groupActive, [groupId]: connectionId },
+          activeGroupId: groupId,
+        })
+      }
+
+      const focusAgentGroup = (groupId) => {
+        const cur = readAgentModel()
+        if (cur.activeGroupId === groupId) return
+        commitAgentView({ ...cur, activeGroupId: groupId })
+      }
+
+      const foldAgentTab = (session, folded, groupId) => {
+        if (session === null || session === undefined || !Array.isArray(session.foldableIds)) return
+        selectAgentTab(groupId, session.id)
+        setAgentFolded((prev) => {
+          const next = new Set(prev)
+          for (const id of session.foldableIds) {
+            if (folded) next.add(id)
+            else next.delete(id)
+          }
+          return next
+        })
+      }
+
+      /**
+       * Split the active Agent commands area. The next connection tab moves to
+       * the new area: one server log is never shown in two areas at once.
+       */
+      const splitAgentGroup = (groupId, direction) => {
+        const cur = readAgentModel()
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === groupId)
+        if (assigned.length < 2) return
+        const activeId = cur.groupActive[groupId] ?? ''
+        const at = assigned.indexOf(activeId)
+        const chosen = at >= 0 ? assigned[(at + 1) % assigned.length] : assigned[0]
+        if (chosen === undefined) return
+        const sourceIndex = cur.groups.findIndex((group) => group.id === groupId)
+        if (sourceIndex < 0) return
+        agentGroupSeq.current += 1
+        const newId = `ag${agentGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, groupId, newId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(sourceIndex + 1, 0, { id: newId })
+        agentStickBottom.current.set(newId, true)
+        commitAgentView(reconcileAgentView({
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newId]: chosen },
+          activeGroupId: newId,
+          assignment: { ...cur.assignment, [chosen]: newId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
+
+      /** Move one Agent commands tab into a new area to the right or below. */
+      const openAgentTabInNewArea = (connectionId, direction) => {
+        const cur = readAgentModel()
+        const sourceId = cur.assignment[connectionId]
+        if (sourceId === undefined) return
+        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === sourceId)
+        if (assigned.length < 2) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const sourceIndex = cur.groups.findIndex((group) => group.id === sourceId)
+        if (sourceIndex < 0) return
+        agentGroupSeq.current += 1
+        const newId = `ag${agentGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, sourceId, newId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(sourceIndex + 1, 0, { id: newId })
+        agentStickBottom.current.set(newId, true)
+        commitAgentView(reconcileAgentView({
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newId]: connectionId },
+          activeGroupId: newId,
+          assignment: { ...cur.assignment, [connectionId]: newId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
+
+      /** Drag a connection tab to an existing Agent commands area. */
+      const moveAgentTab = (connectionId, targetGroupId) => {
+        const cur = readAgentModel()
+        const sourceId = cur.assignment[connectionId]
+        if (sourceId === undefined || sourceId === targetGroupId) return
+        if (!cur.groups.some((group) => group.id === targetGroupId)) return
+        agentStickBottom.current.set(targetGroupId, true)
+        commitAgentView(reconcileAgentView({
+          ...cur,
+          groupActive: { ...cur.groupActive, [targetGroupId]: connectionId },
+          activeGroupId: targetGroupId,
+          assignment: { ...cur.assignment, [connectionId]: targetGroupId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
+
+      const startTerminalLayoutResize = (event, path, index, direction) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const container = event.currentTarget.parentElement
+        if (container === null) return
+        const node = nodeAtPath(terminalStateRef.current.layout, path)
+        if (node === undefined || node.type !== 'split') return
+        const size = direction === 'row' ? container.clientWidth : container.clientHeight
+        if (size <= 1) return
+        terminalLayoutDrag.current = {
+          path: [...path],
+          index,
+          direction,
+          startSizes: [...node.sizes],
+          startPos: direction === 'row' ? event.clientX : event.clientY,
+          size,
+        }
+        setTerminalLayoutDirection(direction)
+        setTerminalLayoutResizing(true)
+      }
+
+      // One splitter gesture inside the terminal area tree.
+      useEffect(() => {
+        if (!terminalLayoutResizing) return undefined
+        const move = (event) => {
+          const state = terminalLayoutDrag.current
+          if (state === null) return
+          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
+          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
+          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
+          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
+          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
+          const next = [...state.startSizes]
+          next[state.index] = left
+          next[state.index + 1] = pair - left
+          const base = terminalStateRef.current
+          commitTerminalState({
+            ...base,
+            layout: updateNodeSizes(base.layout, state.path, next),
+          })
+        }
+        const stop = () => {
+          setTerminalLayoutResizing(false)
+          terminalLayoutDrag.current = null
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [terminalLayoutResizing])
+
+      const startAgentLayoutResize = (event, path, index, direction) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const container = event.currentTarget.parentElement
+        if (container === null) return
+        const node = nodeAtPath(readAgentModel().layout, path)
+        if (node === undefined || node.type !== 'split') return
+        const size = direction === 'row' ? container.clientWidth : container.clientHeight
+        if (size <= 1) return
+        agentLayoutDrag.current = {
+          path: [...path],
+          index,
+          direction,
+          startSizes: [...node.sizes],
+          startPos: direction === 'row' ? event.clientX : event.clientY,
+          size,
+        }
+        setAgentLayoutDirection(direction)
+        setAgentLayoutResizing(true)
+      }
+
+      // One splitter gesture inside the Agent commands area tree.
+      useEffect(() => {
+        if (!agentLayoutResizing) return undefined
+        const move = (event) => {
+          const state = agentLayoutDrag.current
+          if (state === null) return
+          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
+          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
+          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
+          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
+          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
+          const next = [...state.startSizes]
+          next[state.index] = left
+          next[state.index + 1] = pair - left
+          const cur = readAgentModel()
+          commitAgentView({
+            ...cur,
+            layout: updateNodeSizes(cur.layout, state.path, next),
+          })
+        }
+        const stop = () => {
+          setAgentLayoutResizing(false)
+          agentLayoutDrag.current = null
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [agentLayoutResizing])
+
+      const dropTerminalGroup = (state, groupId) => {
+        if (state.groups.length <= 1) return state
+        const index = state.groups.findIndex((group) => group.id === groupId)
+        if (index < 0) return state
+        const layout = removeGroupFromLayout(state.layout, groupId)
+        if (layout === null) return state
+        const groups = state.groups.filter((group) => group.id !== groupId)
+        const groupActive = { ...state.groupActive }
+        delete groupActive[groupId]
+        const activeGroupId = state.activeGroupId === groupId
+          ? (groups[Math.min(index, groups.length - 1)] ?? groups[0]).id
+          : state.activeGroupId
+        return { ...state, groups, layout, groupActive, activeGroupId }
+      }
+
+      /** Move a live terminal tab; its xterm reattaches to the same host PTY. */
+      const moveTerminalToGroup = (state, key, targetGroupId) => {
+        const item = state.items.find((entry) => entry.key === key)
+        if (item === undefined || item.group === targetGroupId) return state
+        if (!state.groups.some((group) => group.id === targetGroupId)) return state
+        const sourceId = item.group
+        const sourceItems = state.items.filter((entry) => entry.group === sourceId)
+        const index = sourceItems.findIndex((entry) => entry.key === key)
+        const remaining = sourceItems.filter((entry) => entry.key !== key)
+        const nextItems = state.items.map((entry) => (entry.key === key
+          ? { ...entry, group: targetGroupId }
+          : entry))
+        const nextGroupActive = { ...state.groupActive }
+        if (nextGroupActive[sourceId] === key) {
+          nextGroupActive[sourceId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
+        }
+        nextGroupActive[targetGroupId] = key
+        let next = { ...state, items: nextItems, groupActive: nextGroupActive, activeGroupId: targetGroupId }
+        if (remaining.length === 0) next = dropTerminalGroup(next, sourceId)
+        return next
+      }
+
+      const openTerminal = (connection, preferredGroupId) => {
+        if (connection === null || connection === undefined || typeof connection.id !== 'string') return
+        const cur = terminalStateRef.current
+        let groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
+          ? preferredGroupId
+          : cur.activeGroupId
+        if (!cur.groups.some((group) => group.id === groupId)) groupId = cur.groups[0]?.id ?? 'tg0'
+        terminalSeq.current += 1
+        const key = `term-${terminalSeq.current}`
+        commitTerminalState({
+          ...cur,
+          items: [...cur.items, {
+            key,
+            connectionId: connection.id,
+            title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
+            group: groupId,
+          }],
+          groupActive: { ...cur.groupActive, [groupId]: key },
+          activeGroupId: groupId,
+        })
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen(true)
+      }
+
+      const closeTerminal = (key) => {
+        const cur = terminalStateRef.current
+        const item = cur.items.find((entry) => entry.key === key)
+        if (item === undefined) return
+        // Terminal tabs belong to the workspace. Switching DSH sessions must
+        // keep the shell alive, so only an explicit tab close sends
+        // terminal-close; a pending open closes itself in TerminalPane.
+        if (typeof item.terminalId === 'string' && item.terminalId !== '') {
+          void sshBridge('terminal-close', { terminalId: item.terminalId }, sessionId)
+        }
+        const groupId = item.group
+        const groupItems = cur.items.filter((entry) => entry.group === groupId)
+        const index = groupItems.findIndex((entry) => entry.key === key)
+        const remaining = groupItems.filter((entry) => entry.key !== key)
+        const nextGroupActive = { ...cur.groupActive }
+        if (nextGroupActive[groupId] === key) {
+          nextGroupActive[groupId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
+        }
+        let next = {
+          ...cur,
+          items: cur.items.filter((entry) => entry.key !== key),
+          groupActive: nextGroupActive,
+        }
+        if (remaining.length === 0) next = dropTerminalGroup(next, groupId)
+        commitTerminalState(next)
+      }
+
+      const newTerminal = (preferredGroupId) => {
+        const cur = terminalStateRef.current
+        const groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
+          ? preferredGroupId
+          : cur.activeGroupId
+        const groupItems = cur.items.filter((item) => item.group === groupId)
+        const source = groupItems.find((item) => item.key === cur.groupActive[groupId])
+          ?? groupItems[0] ?? cur.items[cur.items.length - 1]
+        if (source !== undefined) openTerminal({ id: source.connectionId, title: source.title }, groupId)
+      }
+
+      /** Split a terminal area and immediately start a new shell on its connection. */
+      const splitTerminalGroup = (groupId, direction) => {
+        const cur = terminalStateRef.current
+        const index = cur.groups.findIndex((group) => group.id === groupId)
+        if (index < 0) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const groupItems = cur.items.filter((item) => item.group === groupId)
+        const source = groupItems.find((item) => item.key === cur.groupActive[groupId]) ?? groupItems[0]
+        if (source === undefined) return
+        terminalGroupSeq.current += 1
+        const newGroupId = `tg${terminalGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, groupId, newGroupId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(index + 1, 0, { id: newGroupId })
+        terminalSeq.current += 1
+        const key = `term-${terminalSeq.current}`
+        commitTerminalState({
+          ...cur,
+          items: [...cur.items, {
+            key,
+            connectionId: source.connectionId,
+            title: source.title,
+            group: newGroupId,
+          }],
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newGroupId]: key },
+          activeGroupId: newGroupId,
+        })
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen(true)
+      }
+
+      /** Move a live terminal tab to a new area without touching its PTY. */
+      const openTerminalInNewArea = (key, direction) => {
+        const cur = terminalStateRef.current
+        const item = cur.items.find((entry) => entry.key === key)
+        if (item === undefined) return
+        const groupItems = cur.items.filter((entry) => entry.group === item.group)
+        if (groupItems.length < 2) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const index = cur.groups.findIndex((group) => group.id === item.group)
+        if (index < 0) return
+        terminalGroupSeq.current += 1
+        const newGroupId = `tg${terminalGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, item.group, newGroupId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(index + 1, 0, { id: newGroupId })
+        const next = moveTerminalToGroup({
+          ...cur,
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newGroupId]: key },
+        }, key, newGroupId)
+        commitTerminalState(next)
+      }
+
+      /** Drag a live terminal tab to an existing area. */
+      const moveTerminalTab = (key, targetGroupId) => {
+        const cur = terminalStateRef.current
+        const next = moveTerminalToGroup(cur, key, targetGroupId)
+        if (next !== cur) commitTerminalState(next)
+      }
+
+      const selectTerminalTab = (groupId, key) => {
+        const cur = terminalStateRef.current
+        if (!cur.items.some((item) => item.key === key && item.group === groupId)) return
+        if (cur.groupActive[groupId] === key && cur.activeGroupId === groupId) return
+        commitTerminalState({
+          ...cur,
+          groupActive: { ...cur.groupActive, [groupId]: key },
+          activeGroupId: groupId,
+        })
+      }
+
+      const focusTerminalGroup = (groupId) => {
+        const cur = terminalStateRef.current
+        if (cur.activeGroupId === groupId || !cur.groups.some((group) => group.id === groupId)) return
+        commitTerminalState({ ...cur, activeGroupId: groupId })
+      }
+
+
+      const terminalSplitCounts = countSplits(terminalState.layout)
+      const agentSplitCounts = countSplits(agentModel.layout)
+      dockUi.actions.openTerminal = openTerminal
+
+      const renderTerminalArea = (groupId) => {
+        const groupItems = terminals.filter((term) => term.group === groupId)
+        const groupActiveKey = groupItems.some((term) => term.key === terminalState.groupActive[groupId])
+          ? terminalState.groupActive[groupId]
+          : (groupItems.at(-1)?.key ?? '')
+        const canSplit = groupItems.length > 0
+        return h('section', {
+          key: groupId,
+          className: 'bpnd-terminal-area' + (terminalDropGroup === groupId ? ' is-drop-target' : ''),
+          onMouseDownCapture: () => focusTerminalGroup(groupId),
+          onDragOver: (event) => {
+            const dragKey = terminalDragRef.current
+            if (dragKey === '') return
+            const dragged = terminalStateRef.current.items.find((item) => item.key === dragKey)
+            if (dragged === undefined || dragged.group === groupId) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
+            if (terminalDropGroup !== groupId) setTerminalDropGroup(groupId)
+          },
+          onDragLeave: (event) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return
+            if (terminalDropGroup === groupId) setTerminalDropGroup('')
+          },
+          onDrop: (event) => {
+            const dragKey = terminalDragRef.current !== ''
+              ? terminalDragRef.current
+              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-terminal-tab'))
+            if (dragKey === '') return
+            event.preventDefault()
+            event.stopPropagation()
+            terminalDragRef.current = ''
+            setTerminalDragKey('')
+            setTerminalDropGroup('')
+            moveTerminalTab(dragKey, groupId)
+          },
+        },
+          groupItems.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
+            h('div', { className: 'bpnd-terminal-tabs' },
+              groupItems.map((term) => {
+                const label = terminalLabels.get(term.key) ?? term.title
+                const isActive = term.key === groupActiveKey
+                return h('div', {
+                  key: term.key,
+                  className: 'bpnd-terminal-tab' + (isActive ? ' is-active' : '')
+                    + (term.key === terminalDragKey ? ' is-dragging' : ''),
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setTerminalTabMenu({ key: term.key, x: event.clientX, y: event.clientY })
+                  },
+                },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-label',
+                    title: label,
+                    draggable: true,
+                    onClick: () => selectTerminalTab(groupId, term.key),
+                    onDragStart: (event) => {
+                      terminalDragRef.current = term.key
+                      setTerminalDragKey(term.key)
+                      if (event.dataTransfer !== null) {
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-bpnd-terminal-tab', term.key)
+                      }
+                    },
+                    onDragEnd: () => {
+                      terminalDragRef.current = ''
+                      setTerminalDragKey('')
+                      setTerminalDropGroup('')
+                    },
+                  }, label),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-close',
+                    title: t('terminalClose'),
+                    'aria-label': t('terminalClose'),
+                    onClick: () => closeTerminal(term.key),
+                  }, '\u00d7'),
+                )
+              }),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-terminal-new',
+                title: t('terminalNew'),
+                'aria-label': t('terminalNew'),
+                onClick: () => newTerminal(groupId),
+              }, '+'),
+            ),
+            h('div', { className: 'bpnd-area-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitRight'),
+                'aria-label': t('splitRight'),
+                disabled: !canSplit || terminalSplitCounts.vertical >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitTerminalGroup(groupId, 'row')
+                },
+              }, h(SplitIcon, null)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitDown'),
+                'aria-label': t('splitDown'),
+                disabled: !canSplit || terminalSplitCounts.horizontal >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitTerminalGroup(groupId, 'column')
+                },
+              }, h(SplitDownIcon, null)),
+            ),
+          ),
+          h('div', { className: 'bpnd-terminal-body' },
+            groupItems.length === 0
+              ? h('div', { className: 'bpnd-terminal-empty' }, t('terminalEmpty'))
+              : groupItems.map((term) => h('div', {
+                key: term.key,
+                className: 'bpnd-term-slot' + (term.key === groupActiveKey ? ' is-active' : ''),
+              },
+                h(TerminalPane, {
+                  connectionId: term.connectionId,
+                  initialTerminalId: term.terminalId,
+                  sessionId,
+                  onGone: () => closeTerminal(term.key),
+                  onTerminalId: (terminalId) => {
+                    const base = terminalStateRef.current
+                    if (!base.items.some((item) => item.key === term.key)) return
+                    commitTerminalState({
+                      ...base,
+                      items: base.items.map((item) => (item.key === term.key ? { ...item, terminalId } : item)),
+                    })
+                  },
+                  t,
+                  dark,
+                  active: terminalsOpen && !terminalPaneCollapsed && term.key === groupActiveKey,
+                }),
+              )),
+          ),
+        )
+      }
+
+      const renderTerminalLayout = (node, path) => {
+        if (node.type === 'leaf') return renderTerminalArea(node.groupId)
+        const parts = []
+        node.children.forEach((child, index) => {
+          if (index > 0) {
+            parts.push(h('div', {
+              key: `s${index}`,
+              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+              role: 'separator',
+              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
+              onMouseDown: (event) => startTerminalLayoutResize(event, path, index - 1, node.direction),
+            }))
+          }
+          parts.push(h('div', {
+            key: `c${index}`,
+            className: 'bpnd-layout-cell',
+            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
+          }, renderTerminalLayout(child, [...path, index])))
+        })
+        return h('div', {
+          key: path.length === 0 ? 'root' : path.join('-'),
+          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+        }, parts)
+      }
+
+      const renderAgentArea = (groupId) => {
+        const areaSessions = agentSessions.filter((session) => agentModel.assignment[session.id] === groupId)
+        const activeId = areaSessions.some((session) => session.id === agentModel.groupActive[groupId])
+          ? agentModel.groupActive[groupId]
+          : (areaSessions[0]?.id ?? '')
+        const activeIndex = areaSessions.findIndex((session) => session.id === activeId)
+        const visibleEntries = activeId === ''
+          ? []
+          : agentLog.filter((entry) => entry !== null && typeof entry === 'object' && entry.connectionId === activeId)
+        const canSplit = areaSessions.length >= 2
+        const listId = `${agentTabsId.current}-${groupId}-list`
+        return h('section', {
+          key: groupId,
+          className: 'bpnd-agent-area' + (agentDropGroup === groupId ? ' is-drop-target' : ''),
+          onMouseDownCapture: () => focusAgentGroup(groupId),
+          onDragOver: (event) => {
+            const dragId = agentDragRef.current
+            if (dragId === '') return
+            const sourceId = agentModel.assignment[dragId]
+            if (sourceId === undefined || sourceId === groupId) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
+            if (agentDropGroup !== groupId) setAgentDropGroup(groupId)
+          },
+          onDragLeave: (event) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return
+            if (agentDropGroup === groupId) setAgentDropGroup('')
+          },
+          onDrop: (event) => {
+            const dragId = agentDragRef.current !== ''
+              ? agentDragRef.current
+              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-agent-tab'))
+            if (dragId === '') return
+            event.preventDefault()
+            event.stopPropagation()
+            agentDragRef.current = ''
+            setAgentDragKey('')
+            setAgentDropGroup('')
+            moveAgentTab(dragId, groupId)
+          },
+        },
+          areaSessions.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
+            areaSessions.length > 0 ? h('div', {
+              className: 'bpnd-agent-tabs',
+              role: 'tablist',
+              'aria-label': t('agentLogSessions'),
+            },
+              areaSessions.map((session, index) => {
+                const isActive = session.id === activeId
+                const foldable = session.foldableIds.length > 0
+                const allFolded = foldable && session.foldableIds.every((id) => agentFolded.has(id))
+                const foldTitle = !foldable
+                  ? t('agentLogNoOutput')
+                  : t(allFolded ? 'agentLogUnfoldAll' : 'agentLogFoldAll')
+                return h('div', {
+                  key: session.id,
+                  className: 'bpnd-agent-tab-wrap' + (isActive ? ' is-active' : '')
+                    + (session.id === agentDragKey ? ' is-dragging' : ''),
+                  role: 'presentation',
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setAgentTabMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      sessionId: session.id,
+                    })
+                  },
+                },
+                  h('button', {
+                    id: `${agentTabsId.current}-${groupId}-tab-${index}`,
+                    type: 'button',
+                    role: 'tab',
+                    className: 'bpnd-agent-tab' + (isActive ? ' is-active' : ''),
+                    'aria-selected': isActive,
+                    'aria-controls': listId,
+                    tabIndex: isActive ? 0 : -1,
+                    title: session.title,
+                    draggable: true,
+                    onClick: () => selectAgentTab(groupId, session.id),
+                    onDragStart: (event) => {
+                      agentDragRef.current = session.id
+                      setAgentDragKey(session.id)
+                      if (event.dataTransfer !== null) {
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-bpnd-agent-tab', session.id)
+                      }
+                    },
+                    onDragEnd: () => {
+                      agentDragRef.current = ''
+                      setAgentDragKey('')
+                      setAgentDropGroup('')
+                    },
+                    onKeyDown: (event) => {
+                      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
+                        && event.key !== 'Home' && event.key !== 'End') return
+                      event.preventDefault()
+                      const tablist = event.currentTarget.closest('.bpnd-agent-tabs')
+                      const buttons = tablist !== null
+                        ? Array.from(tablist.querySelectorAll('[role="tab"]'))
+                        : []
+                      const at = buttons.indexOf(event.currentTarget)
+                      if (at < 0 || buttons.length === 0) return
+                      let next = at
+                      if (event.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length
+                      else if (event.key === 'ArrowRight') next = (at + 1) % buttons.length
+                      else if (event.key === 'Home') next = 0
+                      else next = buttons.length - 1
+                      const target = buttons[next]
+                      if (target instanceof HTMLElement) target.focus()
+                      const targetSession = areaSessions[next]
+                      if (targetSession !== undefined) selectAgentTab(groupId, targetSession.id)
+                    },
+                  },
+                    h('span', { className: 'bpnd-agent-tab-name' }, session.title),
+                    h('span', { className: 'bpnd-agent-tab-count' }, String(session.count)),
+                    session.running ? h('span', {
+                      className: 'bpnd-agent-tab-run',
+                      role: 'img',
+                      title: t('agentLogRunning'),
+                      'aria-label': t('agentLogRunning'),
+                    }) : null,
+                  ),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-tab-fold',
+                    title: foldTitle,
+                    'aria-label': foldTitle,
+                    disabled: !foldable,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      if (!foldable) return
+                      foldAgentTab(session, !allFolded, groupId)
+                    },
+                  }, h(AgentLogTabFoldIcon, { expand: allFolded })),
+                )
+              }),
+            ) : null,
+            h('div', { className: 'bpnd-area-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitRight'),
+                'aria-label': t('splitRight'),
+                disabled: !canSplit || agentSplitCounts.vertical >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitAgentGroup(groupId, 'row')
+                },
+              }, h(SplitIcon, null)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitDown'),
+                'aria-label': t('splitDown'),
+                disabled: !canSplit || agentSplitCounts.horizontal >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitAgentGroup(groupId, 'column')
+                },
+              }, h(SplitDownIcon, null)),
+            ),
+          ),
+          h('div', {
+            id: areaSessions.length > 0 ? listId : undefined,
+            role: areaSessions.length > 0 ? 'tabpanel' : undefined,
+            'aria-labelledby': areaSessions.length > 0 && activeIndex >= 0
+              ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
+              : undefined,
+            className: 'bpnd-agent-list',
+            ref: (node) => {
+              if (node === null) agentListRefs.current.delete(groupId)
+              else agentListRefs.current.set(groupId, node)
+            },
+            onScroll: (event) => {
+              agentStickBottom.current.set(groupId, agentListIsAtBottom(event.currentTarget))
+            },
+          },
+            visibleEntries.length === 0
+              ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
+              : visibleEntries.map((entry) => {
+                const folded = agentFolded.has(entry.id)
+                const hasOutput = entry.stdout !== '' || entry.stderr !== ''
+                const foldIcon = h('svg', {
+                  viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+                  style: { width: '1em', height: '1em' },
+                }, h('path', {
+                  d: 'M5 3l5 5-5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+                  strokeLinecap: 'round', strokeLinejoin: 'round',
+                }))
+                return h('div', {
+                  key: entry.id,
+                  className: 'bpnd-agent-entry'
+                    + (entry.running ? ' is-running' : '')
+                    + (!entry.running && entry.error !== undefined ? ' is-error' : '')
+                    + (folded ? ' is-folded' : ''),
+                },
+                  h('div', { className: 'bpnd-agent-cmd-row' },
+                    hasOutput ? h('button', {
+                      type: 'button',
+                      className: 'bpnd-agent-fold',
+                      title: t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                      'aria-label': t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                      'aria-expanded': !folded,
+                      onClick: () => toggleAgentEntry(entry.id),
+                    }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
+                    h('div', { className: 'bpnd-agent-cmd' }, `$ ${agentCommandText(entry)}`),
+                    h('div', { className: 'bpnd-agent-copy-btns' },
+                      h('button', {
+                        type: 'button',
+                        className: 'bpnd-agent-copy',
+                        title: t('agentLogCopyCommand'),
+                        'aria-label': t('agentLogCopyCommand'),
+                        onClick: (event) => {
+                          event.stopPropagation()
+                          void copyText(agentCommandText(entry))
+                        },
+                      }, h(CopyCommandIcon)),
+                      h('button', {
+                        type: 'button',
+                        className: 'bpnd-agent-copy',
+                        title: t('agentLogCopyOutput'),
+                        'aria-label': t('agentLogCopyOutput'),
+                        onClick: (event) => {
+                          event.stopPropagation()
+                          void copyText(agentEntryText(entry))
+                        },
+                      }, h(CopyOutputIcon)),
+                    ),
+                  ),
+                  h('div', { className: 'bpnd-agent-meta' }, agentEntryMeta(entry)),
+                  hasOutput && !folded
+                    ? h('pre', { className: 'bpnd-agent-out' }, agentOutputText(entry))
+                    : null,
+                )
+              }),
+          ),
+        )
+      }
+
+      const renderAgentLayout = (node, path) => {
+        if (node.type === 'leaf') return renderAgentArea(node.groupId)
+        const parts = []
+        node.children.forEach((child, index) => {
+          if (index > 0) {
+            parts.push(h('div', {
+              key: `s${index}`,
+              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+              role: 'separator',
+              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
+              onMouseDown: (event) => startAgentLayoutResize(event, path, index - 1, node.direction),
+            }))
+          }
+          parts.push(h('div', {
+            key: `c${index}`,
+            className: 'bpnd-layout-cell',
+            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
+          }, renderAgentLayout(child, [...path, index])))
+        })
+        return h('div', {
+          key: path.length === 0 ? 'root' : path.join('-'),
+          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+        }, parts)
+      }
+
+      const terminalTabMenuItem = terminalTabMenu === null
+        ? undefined
+        : terminalState.items.find((item) => item.key === terminalTabMenu.key)
+      const terminalTabMenuGroupItems = terminalTabMenuItem === undefined
+        ? []
+        : terminalState.items.filter((item) => item.group === terminalTabMenuItem.group)
+      const agentTabMenuGroup = agentTabMenu === null ? undefined : agentModel.assignment[agentTabMenu.sessionId]
+      const agentTabMenuGroupSize = agentTabMenuGroup === undefined
+        ? 0
+        : agentSessions.filter((session) => agentModel.assignment[session.id] === agentTabMenuGroup).length
+
+      const dockRootStyle = {
+        fontSize: `${BASE_PX * zoom * BASE_SCALE}px`,
+        '--bpnd-content-zoom': `${contentZoom}em`,
+        '--bpnd-menu-zoom': `${menuZoom}em`,
+      }
+      const terminalRootClass = 'bpnd-panel bpnd-dock-root'
+        + (terminalPlacement === 'chat' ? ' is-chat-docked' : ' is-ide-docked')
+        + (terminalLayoutResizing && terminalLayoutDirection === 'row' ? ' is-resizing is-cols'
+          : terminalLayoutResizing && terminalLayoutDirection === 'column' ? ' is-resizing is-rows' : '')
+        + (terminalResizing ? ' is-terminal-resizing' : '')
+      const terminalDock = h('div', {
+        className: terminalRootClass,
+        style: dockRootStyle,
+      },
+        terminalPlacement === 'chat' && !terminalsOpen ? h('div', {
+          className: 'bpnd-dock-return-bar',
+        }, h('button', {
+          type: 'button',
+          className: 'bpnd-dock-return',
+          title: t('terminalToIde'),
+          onClick: () => setTerminalPlacement('ide'),
+        }, t('terminalToIde'))) : null,
+            terminalsOpen && !terminalPaneCollapsed && terminals.length > 0 ? h('div', {
+              className: 'bpnd-terminal-splitter',
+              role: 'separator',
+              'aria-orientation': 'horizontal',
+              onMouseDown: startTerminalResize,
+            }) : null,
+            terminalsOpen || terminals.length > 0 ? h('section', {
+              // Kept mounted while hidden or collapsed: unmounting closes the
+              // host PTY, so only the CSS visibility changes.
+              className: 'bpnd-terminal-pane' + (terminalsOpen ? '' : ' is-hidden')
+                + (terminalPaneCollapsed ? ' is-collapsed' : ''),
+              style: terminalPaneCollapsed ? undefined : { height: `${terminalHeight}px` },
+            },
+              h('div', {
+                className: 'bpnd-terminal-head' + (terminalPaneCollapsed ? ' is-strip' : ''),
+                title: terminalPaneCollapsed ? t('paneExpand') : undefined,
+                onClick: terminalPaneCollapsed ? () => setTerminalPaneCollapsed(false) : undefined,
+              },
+                h('span', { className: 'bpnd-terminal-title' }, t('terminalWindowTitle')),
+                h('span', { className: 'bpnd-terminal-count' }, String(terminals.length)),
+                terminalPaneCollapsed && activeTerminalIndex >= 0
+                  ? h('span', {
+                    className: 'bpnd-terminal-strip-session',
+                    title: activeTerminalLabel,
+                  }, activeTerminalLabel)
+                  : null,
+                h('div', { className: 'bpnd-terminal-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-toggle bpnd-dock-toggle',
+                    title: t(terminalPlacement === 'chat' ? 'terminalToIde' : 'terminalToChat'),
+                    'aria-label': t(terminalPlacement === 'chat' ? 'terminalToIde' : 'terminalToChat'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setTerminalPlacement(terminalPlacement === 'chat' ? 'ide' : 'chat')
+                    },
+                  }, h(DockPlacementIcon, { inChat: terminalPlacement === 'chat' })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-toggle',
+                    title: t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-label': t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-expanded': !terminalPaneCollapsed,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setTerminalPaneCollapsed((value) => !value)
+                    },
+                  }, h(PaneChevron, { collapsed: terminalPaneCollapsed })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-close',
+                    title: t('paneHide'),
+                    'aria-label': t('paneHide'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      closeTerminalWindow()
+                    },
+                  }, '\u00d7'),
+                ),
+              ),
+              h('div', { className: 'bpnd-terminal-layout' },
+                renderTerminalLayout(terminalState.layout, []),
+              ),
+              terminalTabMenu === null ? null : h('div', {
+                className: 'bpnd-menu bpnd-ctx-menu bpnd-terminal-tab-menu',
+                role: 'menu',
+                style: {
+                  position: 'fixed',
+                  left: `${terminalTabMenu.x}px`,
+                  top: `${terminalTabMenu.y}px`,
+                  zIndex: 10000,
+                },
+                onClick: (event) => event.stopPropagation(),
+                onContextMenu: (event) => event.preventDefault(),
+              },
+                h('button', {
+                  type: 'button',
+                  role: 'menuitem',
+                  className: 'bpnd-menu-item',
+                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.vertical >= 3,
+                  onClick: () => {
+                    const key = terminalTabMenu.key
+                    setTerminalTabMenu(null)
+                    openTerminalInNewArea(key, 'row')
+                  },
+                }, t('openInNewAreaRight')),
+                h('button', {
+                  type: 'button',
+                  role: 'menuitem',
+                  className: 'bpnd-menu-item',
+                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.horizontal >= 3,
+                  onClick: () => {
+                    const key = terminalTabMenu.key
+                    setTerminalTabMenu(null)
+                    openTerminalInNewArea(key, 'column')
+                  },
+                }, t('openInNewAreaDown')),
+              ),
+            ) : null,
+      )
+      const agentRootClass = 'bpnd-panel bpnd-dock-root'
+        + (agentPlacement === 'chat' ? ' is-chat-docked' : ' is-ide-docked')
+        + (agentLayoutResizing && agentLayoutDirection === 'row' ? ' is-resizing is-cols'
+          : agentLayoutResizing && agentLayoutDirection === 'column' ? ' is-resizing is-rows' : '')
+        + (agentResizing ? ' is-agent-resizing' : '')
+      const agentDock = h('div', {
+        ref: agentRootRef,
+        className: agentRootClass,
+        style: dockRootStyle,
+      },
+        agentPlacement === 'chat' && !agentLogOpen ? h('div', {
+          className: 'bpnd-dock-return-bar',
+        }, h('button', {
+          type: 'button',
+          className: 'bpnd-dock-return',
+          title: t('agentToIde'),
+          onClick: () => setAgentPlacement('ide'),
+        }, t('agentToIde'))) : null,
+            agentLogOpen && !agentPaneCollapsed ? h('div', {
+              className: 'bpnd-agent-splitter',
+              role: 'separator',
+              'aria-orientation': 'horizontal',
+              onMouseDown: startAgentResize,
+            }) : null,
+            agentLogOpen ? h('section', {
+              className: 'bpnd-agent-pane' + (agentPaneCollapsed ? ' is-collapsed' : ''),
+              style: agentPaneCollapsed ? undefined : { height: `${agentHeight}px` },
+            },
+              h('div', {
+                className: 'bpnd-agent-head' + (agentPaneCollapsed ? ' is-strip' : ''),
+                title: agentPaneCollapsed ? t('paneExpand') : undefined,
+                onClick: agentPaneCollapsed ? () => setAgentPaneCollapsed(false) : undefined,
+              },
+                h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
+                h('span', { className: 'bpnd-agent-count' }, String(agentLog.length)),
+                agentPaneCollapsed && agentSessions.length > 1 && activeAgentSession !== undefined
+                  ? h('span', {
+                    className: 'bpnd-agent-strip-session',
+                    title: activeAgentSession.title,
+                  }, activeAgentSession.title)
+                  : null,
+                h('div', { className: 'bpnd-agent-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-toggle bpnd-dock-toggle',
+                    title: t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
+                    'aria-label': t(agentPlacement === 'chat' ? 'agentToIde' : 'agentToChat'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setAgentPlacement(agentPlacement === 'chat' ? 'ide' : 'chat')
+                    },
+                  }, h(DockPlacementIcon, { inChat: agentPlacement === 'chat' })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-log-toggle' + (agentLogEnabled === true ? ' is-on' : ''),
+                    title: agentLogToggleTitle,
+                    'aria-label': agentLogToggleTitle,
+                    'aria-pressed': agentLogEnabled === true,
+                    disabled: agentLogToggleDisabled,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      toggleAgentLogging()
+                    },
+                    onContextMenu: openAgentLogToggleMenu,
+                  }, h(AgentLogFileIcon, { active: agentLogEnabled === true }),
+                  h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge')),
+                  h(AgentLogSafeIcon, { active: agentLogSafe === true })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-toggle',
+                    title: t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-label': t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
+                    'aria-expanded': !agentPaneCollapsed,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      setAgentPaneCollapsed((value) => !value)
+                    },
+                  }, h(PaneChevron, { collapsed: agentPaneCollapsed })),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-close',
+                    title: t('paneHide'),
+                    'aria-label': t('paneHide'),
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      closeAgentWindow()
+                    },
+                  }, '\u00d7'),
+                ),
+              ),
+              agentPaneCollapsed ? null : h(React.Fragment, null,
+                agentLogEnabled === true && agentLogNotice && agentLog.length > 0
+                  ? h('div', {
+                    className: 'bpnd-agent-log-notice',
+                    role: 'status',
+                  },
+                    h('span', { className: 'bpnd-agent-log-notice-text' },
+                      t(agentLogSafe === true ? 'agentLogNoticeSafe' : 'agentLogNotice')),
+                    h('button', {
+                      type: 'button',
+                      className: 'bpnd-agent-log-notice-close',
+                      title: t('close'),
+                      'aria-label': t('close'),
+                      onClick: dismissAgentLogNotice,
+                    }, '\u00d7'),
+                  )
+                  : null,
+                h('div', { className: 'bpnd-agent-layout' },
+                  renderAgentLayout(agentModel.layout, []),
+                ),
+              ),
+            ) : null,
+        agentTabMenu === null ? null : h('div', {
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
+          role: 'menu',
+          style: {
+            position: 'fixed',
+            left: `${agentTabMenu.x}px`,
+            top: `${agentTabMenu.y}px`,
+            zIndex: 10000,
+          },
+          onClick: (event) => event.stopPropagation(),
+          onContextMenu: (event) => event.preventDefault(),
+        },
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              copyAgentTab(connectionId)
+            },
+          }, t('agentLogCopyAll')),
+          h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.vertical >= 3,
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              openAgentTabInNewArea(connectionId, 'row')
+            },
+          }, t('openInNewAreaRight')),
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.horizontal >= 3,
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              openAgentTabInNewArea(connectionId, 'column')
+            },
+          }, t('openInNewAreaDown')),
+        ),
+        agentLogToggleMenu === null ? null : h('div', {
+          ref: agentLogMenuRef,
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-log-menu',
+          role: 'menu',
+          style: {
+            position: 'fixed',
+            left: `${agentLogToggleMenu.x}px`,
+            top: `${agentLogToggleMenu.y}px`,
+            zIndex: 10000,
+          },
+          onClick: (event) => event.stopPropagation(),
+          onContextMenu: (event) => event.preventDefault(),
+        },
+          h('button', {
+            type: 'button',
+            role: 'menuitemcheckbox',
+            'aria-checked': agentLogSafe === true,
+            className: 'bpnd-menu-item',
+            disabled: agentLogSafeSaving || agentLogRunning,
+            onClick: toggleAgentLogSafe,
+          },
+            h('span', { className: 'bpnd-menu-check' }, agentLogSafe === true ? '✓' : ''),
+            h('span', null, t('agentLogSafeMode')),
+          ),
+        ),
+        sudoPrompt === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('sudoTitle')),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${agentLogTitles[sudoPrompt.connectionId] ?? sudoPrompt.connectionId}: ${sudoPrompt.command}`),
+            h('div', { className: 'bpnd-dialog-sub' }, t('sudoHint')),
+            h('div', { className: 'bpnd-pwd-wrap' },
+              h('input', {
+                type: sudoShow ? 'text' : 'password',
+                className: 'bpnd-dialog-input',
+                autoFocus: true,
+                autoComplete: 'off',
+                spellCheck: false,
+                value: sudoPassword,
+                disabled: sudoBusy,
+                onChange: (event) => setSudoPassword(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  void submitSudo()
+                },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-pwd-eye',
+                title: t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
+                'aria-label': t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
+                'aria-pressed': sudoShow,
+                onClick: () => setSudoShow((value) => !value),
+              }, h('svg', {
+                viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+                strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+              },
+                h('path', { d: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z' }),
+                h('circle', { cx: 12, cy: 12, r: 2.8 }))),
+            ),
+      sudoError === '' ? null : h('div', { className: 'bpnd-dialog-error' },
+        typeof sudoError === 'object' ? execFailureText(t, sudoError.code, sudoError.message) : uiText(t, sudoError)),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                disabled: sudoBusy,
+                onClick: cancelSudo,
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                disabled: sudoBusy,
+                onClick: () => { void submitSudo() },
+              }, sudoBusy ? t('sudoSubmitting') : t('sudoSubmit')),
+            ),
+          ),
+        ),
+        agentLogPrompt === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportTitle')),
+            h('div', { className: 'bpnd-dialog-sub' },
+              t('agentLogImportText').replace('{count}', String(agentLogPrompt.ids.length))),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setAgentLogPrompt(null),
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => { void confirmAgentLogImport(false) },
+              }, t('agentLogImportNew')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn is-primary',
+                onClick: () => { void confirmAgentLogImport(true) },
+              }, t('agentLogImportAll')),
+            ),
+          ),
+        ),
+        agentLogImport === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-busy': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportProgress')),
+            h('div', {
+              className: 'bpnd-log-progress',
+              role: 'progressbar',
+              'aria-valuemin': 0,
+              'aria-valuemax': agentLogImport.total,
+              'aria-valuenow': agentLogImport.done,
+            }, h('span', {
+              style: {
+                width: `${agentLogImport.total === 0
+                  ? 0
+                  : Math.round((agentLogImport.done / agentLogImport.total) * 100)}%`,
+              },
+            })),
+            h('div', { className: 'bpnd-dialog-sub' },
+              `${agentLogImport.done} / ${agentLogImport.total}`),
+          ),
+        ),
+      )
+      const terminalTarget = terminalPlacement === 'chat' ? terminalChatHost : terminalIdeTarget
+      const agentTarget = agentPlacement === 'chat' ? agentChatHost : agentIdeTarget
+      const anyChat = terminalPlacement === 'chat' || agentPlacement === 'chat'
+      return h(React.Fragment, null,
+        h('div', {
+          className: 'bpnd-chat-dock-host',
+          style: anyChat ? undefined : { display: 'none' },
+        },
+          h('div', {
+            className: 'bpnd-dock-slot',
+            ref: terminalChatRef,
+            style: terminalPlacement === 'chat' ? undefined : { display: 'none' },
+          }),
+          h('div', {
+            className: 'bpnd-dock-slot',
+            ref: agentChatRef,
+            style: agentPlacement === 'chat' ? undefined : { display: 'none' },
+          }),
+        ),
+        terminalTarget === null ? null : createPortal(terminalDock, terminalTarget),
+        agentTarget === null ? null : createPortal(agentDock, agentTarget),
+      )
+    }
+
+    /**
+     * The IDE page: a resizable tree column on the left and open documents on
+     * the right. Rows open files into this panel, never into another plugin's
+     * viewer, so the file area is always ours.
+     */
+    function IdePanel({ sessionId, remote, t, signal, insertChatRefs, restore }) {
+      const zoom = useSettingsValue('zoom')
+      const treeZoom = useSettingsValue('treeZoom')
+      const contentZoom = useSettingsValue('contentZoom')
+      const menuZoom = useSettingsValue('menuZoom')
+      const showHidden = useSettingsValue('showHidden')
+      const iconTheme = useSettingsValue('iconTheme')
+      const dark = useDarkTheme()
+      const editorColumnRef = useRef(null)
+      const dockTerminalsOpen = useDockUiValue('terminalsOpen')
+      const dockAgentLogOpen = useDockUiValue('agentLogOpen')
+      const ideTerminalDockRef = useCallback((node) => setDockIdeTarget(sessionId, 'terminal', node), [sessionId])
+      const ideAgentDockRef = useCallback((node) => setDockIdeTarget(sessionId, 'agent', node), [sessionId])
+      const [sshAttach, setSshAttach] = useState(null)
+      const [sshAttachSerial, setSshAttachSerial] = useState(0)
+      const [sshRefreshSerial, setSshRefreshSerial] = useState(0)
+      const [copyConfirm, setCopyConfirm] = useState(null)
+      const [copyProgress, setCopyProgress] = useState(null)
+      const copyStopRef = useRef(false)
+
+      // The Session cwd names the project for the panel's own checks and
+      // titles; SSH requests carry the Session id and the host resolves it.
+      // Read it synchronously when the snapshot is ready so the first poll does
+      // not run under an empty project and restart a moment later.
+      const [workspacePath, setWorkspacePath] = useState(() => {
+        const cwd = sessionsService?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+        return typeof cwd === 'string' ? cwd : ''
+      })
+
       const restoredEditor = useRef(null)
       if (restoredEditor.current === null) {
         const rawEditor = restore !== undefined && restore !== null && restore.editor !== undefined
@@ -7934,6 +9551,7 @@ window.__ModuleLoader__.load({
       const [layoutResizing, setLayoutResizing] = useState(false)
       const [layoutDirection, setLayoutDirection] = useState('row')
       const layoutDrag = useRef(null)
+      const splitCounts = countSplits(layout)
       const activeGroup = groups.find((group) => group.id === activeGroupId) ?? groups[0]
       const active = groupActive[activeGroup?.id] ?? ''
       const [treeWidth, setTreeWidth] = useState(readTreeWidth)
@@ -8541,180 +10159,7 @@ window.__ModuleLoader__.load({
         setResizing(true)
       }, [treeWidth])
 
-      const startTerminalResize = useCallback((event) => {
-        event.preventDefault()
-        const startY = event.clientY
-        const startHeight = terminalHeight
-        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-agent-pane', '.bpnd-agent-splitter'], 100)
-        setTerminalResizing(true)
-        const move = (moveEvent) => {
-          const next = Math.min(max, Math.max(100, startHeight + (startY - moveEvent.clientY)))
-          setTerminalHeight(next)
-        }
-        const stop = () => {
-          setTerminalResizing(false)
-          document.removeEventListener('mousemove', move)
-          document.removeEventListener('mouseup', stop)
-          window.removeEventListener('blur', stop)
-        }
-        document.addEventListener('mousemove', move)
-        document.addEventListener('mouseup', stop)
-        window.addEventListener('blur', stop)
-      }, [terminalHeight])
 
-      const startAgentResize = useCallback((event) => {
-        event.preventDefault()
-        const startY = event.clientY
-        const startHeight = agentHeight
-        const max = bottomPaneMaxHeight(event.currentTarget, ['.bpnd-terminal-pane', '.bpnd-terminal-splitter'], 90)
-        setAgentResizing(true)
-        const move = (moveEvent) => {
-          const next = Math.min(max, Math.max(90, startHeight + (startY - moveEvent.clientY)))
-          setAgentHeight(next)
-        }
-        const stop = () => {
-          setAgentResizing(false)
-          document.removeEventListener('mousemove', move)
-          document.removeEventListener('mouseup', stop)
-          window.removeEventListener('blur', stop)
-        }
-        document.addEventListener('mousemove', move)
-        document.addEventListener('mouseup', stop)
-        window.addEventListener('blur', stop)
-      }, [agentHeight])
-
-      const toggleAgentWindow = useCallback(() => {
-        setAgentPaneCollapsed(false)
-        setAgentLogOpen((value) => !value)
-      }, [])
-
-      const closeAgentWindow = useCallback(() => {
-        setAgentPaneCollapsed(false)
-        setAgentLogOpen(false)
-      }, [])
-
-      const toggleTerminalWindow = useCallback(() => {
-        setTerminalPaneCollapsed(false)
-        setTerminalsOpen((value) => !value)
-      }, [])
-
-      const closeTerminalWindow = useCallback(() => {
-        setTerminalPaneCollapsed(false)
-        setTerminalsOpen(false)
-      }, [])
-
-      const toggleAgentEntry = useCallback((id) => {
-        setAgentFolded((prev) => {
-          const next = new Set(prev)
-          if (next.has(id)) next.delete(id)
-          else next.add(id)
-          return next
-        })
-      }, [])
-
-      const selectAgentTab = (groupId, connectionId) => {
-        const cur = readAgentModel()
-        if ((cur.groupActive[groupId] ?? '') === connectionId && cur.activeGroupId === groupId) return
-        agentStickBottom.current.set(groupId, true)
-        commitAgentView({
-          ...cur,
-          groupActive: { ...cur.groupActive, [groupId]: connectionId },
-          activeGroupId: groupId,
-        })
-      }
-
-      const focusAgentGroup = (groupId) => {
-        const cur = readAgentModel()
-        if (cur.activeGroupId === groupId) return
-        commitAgentView({ ...cur, activeGroupId: groupId })
-      }
-
-      const foldAgentTab = (session, folded, groupId) => {
-        if (session === null || session === undefined || !Array.isArray(session.foldableIds)) return
-        selectAgentTab(groupId, session.id)
-        setAgentFolded((prev) => {
-          const next = new Set(prev)
-          for (const id of session.foldableIds) {
-            if (folded) next.add(id)
-            else next.delete(id)
-          }
-          return next
-        })
-      }
-
-      /**
-       * Split the active Agent commands area. The next connection tab moves to
-       * the new area: one server log is never shown in two areas at once.
-       */
-      const splitAgentGroup = (groupId, direction) => {
-        const cur = readAgentModel()
-        const counts = countSplits(cur.layout)
-        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
-        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === groupId)
-        if (assigned.length < 2) return
-        const activeId = cur.groupActive[groupId] ?? ''
-        const at = assigned.indexOf(activeId)
-        const chosen = at >= 0 ? assigned[(at + 1) % assigned.length] : assigned[0]
-        if (chosen === undefined) return
-        const sourceIndex = cur.groups.findIndex((group) => group.id === groupId)
-        if (sourceIndex < 0) return
-        agentGroupSeq.current += 1
-        const newId = `ag${agentGroupSeq.current}`
-        const nextLayout = splitLayout(cur.layout, groupId, newId, direction)
-        if (nextLayout === null) return
-        const groups = [...cur.groups]
-        groups.splice(sourceIndex + 1, 0, { id: newId })
-        agentStickBottom.current.set(newId, true)
-        commitAgentView(reconcileAgentView({
-          groups,
-          layout: nextLayout,
-          groupActive: { ...cur.groupActive, [newId]: chosen },
-          activeGroupId: newId,
-          assignment: { ...cur.assignment, [chosen]: newId },
-        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
-      }
-
-      /** Move one Agent commands tab into a new area to the right or below. */
-      const openAgentTabInNewArea = (connectionId, direction) => {
-        const cur = readAgentModel()
-        const sourceId = cur.assignment[connectionId]
-        if (sourceId === undefined) return
-        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === sourceId)
-        if (assigned.length < 2) return
-        const counts = countSplits(cur.layout)
-        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
-        const sourceIndex = cur.groups.findIndex((group) => group.id === sourceId)
-        if (sourceIndex < 0) return
-        agentGroupSeq.current += 1
-        const newId = `ag${agentGroupSeq.current}`
-        const nextLayout = splitLayout(cur.layout, sourceId, newId, direction)
-        if (nextLayout === null) return
-        const groups = [...cur.groups]
-        groups.splice(sourceIndex + 1, 0, { id: newId })
-        agentStickBottom.current.set(newId, true)
-        commitAgentView(reconcileAgentView({
-          groups,
-          layout: nextLayout,
-          groupActive: { ...cur.groupActive, [newId]: connectionId },
-          activeGroupId: newId,
-          assignment: { ...cur.assignment, [connectionId]: newId },
-        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
-      }
-
-      /** Drag a connection tab to an existing Agent commands area. */
-      const moveAgentTab = (connectionId, targetGroupId) => {
-        const cur = readAgentModel()
-        const sourceId = cur.assignment[connectionId]
-        if (sourceId === undefined || sourceId === targetGroupId) return
-        if (!cur.groups.some((group) => group.id === targetGroupId)) return
-        agentStickBottom.current.set(targetGroupId, true)
-        commitAgentView(reconcileAgentView({
-          ...cur,
-          groupActive: { ...cur.groupActive, [targetGroupId]: connectionId },
-          activeGroupId: targetGroupId,
-          assignment: { ...cur.assignment, [connectionId]: targetGroupId },
-        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
-      }
 
       /** Duplicate the active document of `groupId` into a new leaf: right or down. */
       const splitGroup = useCallback((groupId, direction) => {
@@ -8835,115 +10280,7 @@ window.__ModuleLoader__.load({
         }
       }, [layoutResizing])
 
-      const startTerminalLayoutResize = (event, path, index, direction) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const container = event.currentTarget.parentElement
-        if (container === null) return
-        const node = nodeAtPath(terminalStateRef.current.layout, path)
-        if (node === undefined || node.type !== 'split') return
-        const size = direction === 'row' ? container.clientWidth : container.clientHeight
-        if (size <= 1) return
-        terminalLayoutDrag.current = {
-          path: [...path],
-          index,
-          direction,
-          startSizes: [...node.sizes],
-          startPos: direction === 'row' ? event.clientX : event.clientY,
-          size,
-        }
-        setTerminalLayoutDirection(direction)
-        setTerminalLayoutResizing(true)
-      }
 
-      // One splitter gesture inside the terminal area tree.
-      useEffect(() => {
-        if (!terminalLayoutResizing) return undefined
-        const move = (event) => {
-          const state = terminalLayoutDrag.current
-          if (state === null) return
-          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
-          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
-          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
-          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
-          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
-          const next = [...state.startSizes]
-          next[state.index] = left
-          next[state.index + 1] = pair - left
-          const base = terminalStateRef.current
-          commitTerminalState({
-            ...base,
-            layout: updateNodeSizes(base.layout, state.path, next),
-          })
-        }
-        const stop = () => {
-          setTerminalLayoutResizing(false)
-          terminalLayoutDrag.current = null
-        }
-        window.addEventListener('mousemove', move)
-        window.addEventListener('mouseup', stop)
-        window.addEventListener('blur', stop)
-        return () => {
-          window.removeEventListener('mousemove', move)
-          window.removeEventListener('mouseup', stop)
-          window.removeEventListener('blur', stop)
-        }
-      }, [terminalLayoutResizing])
-
-      const startAgentLayoutResize = (event, path, index, direction) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const container = event.currentTarget.parentElement
-        if (container === null) return
-        const node = nodeAtPath(readAgentModel().layout, path)
-        if (node === undefined || node.type !== 'split') return
-        const size = direction === 'row' ? container.clientWidth : container.clientHeight
-        if (size <= 1) return
-        agentLayoutDrag.current = {
-          path: [...path],
-          index,
-          direction,
-          startSizes: [...node.sizes],
-          startPos: direction === 'row' ? event.clientX : event.clientY,
-          size,
-        }
-        setAgentLayoutDirection(direction)
-        setAgentLayoutResizing(true)
-      }
-
-      // One splitter gesture inside the Agent commands area tree.
-      useEffect(() => {
-        if (!agentLayoutResizing) return undefined
-        const move = (event) => {
-          const state = agentLayoutDrag.current
-          if (state === null) return
-          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
-          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
-          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
-          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
-          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
-          const next = [...state.startSizes]
-          next[state.index] = left
-          next[state.index + 1] = pair - left
-          const cur = readAgentModel()
-          commitAgentView({
-            ...cur,
-            layout: updateNodeSizes(cur.layout, state.path, next),
-          })
-        }
-        const stop = () => {
-          setAgentLayoutResizing(false)
-          agentLayoutDrag.current = null
-        }
-        window.addEventListener('mousemove', move)
-        window.addEventListener('mouseup', stop)
-        window.addEventListener('blur', stop)
-        return () => {
-          window.removeEventListener('mousemove', move)
-          window.removeEventListener('mouseup', stop)
-          window.removeEventListener('blur', stop)
-        }
-      }, [agentLayoutResizing])
 
       // Right-click target: a folder row creates inside it; empty space creates
       // in the workspace root.
@@ -9242,189 +10579,6 @@ window.__ModuleLoader__.load({
       }
 
       /** Remove an empty terminal area; the last remaining area is kept. */
-      const dropTerminalGroup = (state, groupId) => {
-        if (state.groups.length <= 1) return state
-        const index = state.groups.findIndex((group) => group.id === groupId)
-        if (index < 0) return state
-        const layout = removeGroupFromLayout(state.layout, groupId)
-        if (layout === null) return state
-        const groups = state.groups.filter((group) => group.id !== groupId)
-        const groupActive = { ...state.groupActive }
-        delete groupActive[groupId]
-        const activeGroupId = state.activeGroupId === groupId
-          ? (groups[Math.min(index, groups.length - 1)] ?? groups[0]).id
-          : state.activeGroupId
-        return { ...state, groups, layout, groupActive, activeGroupId }
-      }
-
-      /** Move a live terminal tab; its xterm reattaches to the same host PTY. */
-      const moveTerminalToGroup = (state, key, targetGroupId) => {
-        const item = state.items.find((entry) => entry.key === key)
-        if (item === undefined || item.group === targetGroupId) return state
-        if (!state.groups.some((group) => group.id === targetGroupId)) return state
-        const sourceId = item.group
-        const sourceItems = state.items.filter((entry) => entry.group === sourceId)
-        const index = sourceItems.findIndex((entry) => entry.key === key)
-        const remaining = sourceItems.filter((entry) => entry.key !== key)
-        const nextItems = state.items.map((entry) => (entry.key === key
-          ? { ...entry, group: targetGroupId }
-          : entry))
-        const nextGroupActive = { ...state.groupActive }
-        if (nextGroupActive[sourceId] === key) {
-          nextGroupActive[sourceId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
-        }
-        nextGroupActive[targetGroupId] = key
-        let next = { ...state, items: nextItems, groupActive: nextGroupActive, activeGroupId: targetGroupId }
-        if (remaining.length === 0) next = dropTerminalGroup(next, sourceId)
-        return next
-      }
-
-      const openTerminal = (connection, preferredGroupId) => {
-        if (connection === null || connection === undefined || typeof connection.id !== 'string') return
-        const cur = terminalStateRef.current
-        let groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
-          ? preferredGroupId
-          : cur.activeGroupId
-        if (!cur.groups.some((group) => group.id === groupId)) groupId = cur.groups[0]?.id ?? 'tg0'
-        terminalSeq.current += 1
-        const key = `term-${terminalSeq.current}`
-        commitTerminalState({
-          ...cur,
-          items: [...cur.items, {
-            key,
-            connectionId: connection.id,
-            title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
-            group: groupId,
-          }],
-          groupActive: { ...cur.groupActive, [groupId]: key },
-          activeGroupId: groupId,
-        })
-        setTerminalPaneCollapsed(false)
-        setTerminalsOpen(true)
-      }
-
-      const closeTerminal = (key) => {
-        const cur = terminalStateRef.current
-        const item = cur.items.find((entry) => entry.key === key)
-        if (item === undefined) return
-        // Terminal tabs belong to the workspace. Switching DSH sessions must
-        // keep the shell alive, so only an explicit tab close sends
-        // terminal-close; a pending open closes itself in TerminalPane.
-        if (typeof item.terminalId === 'string' && item.terminalId !== '') {
-          void sshBridge('terminal-close', { terminalId: item.terminalId }, sessionId)
-        }
-        const groupId = item.group
-        const groupItems = cur.items.filter((entry) => entry.group === groupId)
-        const index = groupItems.findIndex((entry) => entry.key === key)
-        const remaining = groupItems.filter((entry) => entry.key !== key)
-        const nextGroupActive = { ...cur.groupActive }
-        if (nextGroupActive[groupId] === key) {
-          nextGroupActive[groupId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
-        }
-        let next = {
-          ...cur,
-          items: cur.items.filter((entry) => entry.key !== key),
-          groupActive: nextGroupActive,
-        }
-        if (remaining.length === 0) next = dropTerminalGroup(next, groupId)
-        commitTerminalState(next)
-      }
-
-      const newTerminal = (preferredGroupId) => {
-        const cur = terminalStateRef.current
-        const groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
-          ? preferredGroupId
-          : cur.activeGroupId
-        const groupItems = cur.items.filter((item) => item.group === groupId)
-        const source = groupItems.find((item) => item.key === cur.groupActive[groupId])
-          ?? groupItems[0] ?? cur.items[cur.items.length - 1]
-        if (source !== undefined) openTerminal({ id: source.connectionId, title: source.title }, groupId)
-      }
-
-      /** Split a terminal area and immediately start a new shell on its connection. */
-      const splitTerminalGroup = (groupId, direction) => {
-        const cur = terminalStateRef.current
-        const index = cur.groups.findIndex((group) => group.id === groupId)
-        if (index < 0) return
-        const counts = countSplits(cur.layout)
-        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
-        const groupItems = cur.items.filter((item) => item.group === groupId)
-        const source = groupItems.find((item) => item.key === cur.groupActive[groupId]) ?? groupItems[0]
-        if (source === undefined) return
-        terminalGroupSeq.current += 1
-        const newGroupId = `tg${terminalGroupSeq.current}`
-        const nextLayout = splitLayout(cur.layout, groupId, newGroupId, direction)
-        if (nextLayout === null) return
-        const groups = [...cur.groups]
-        groups.splice(index + 1, 0, { id: newGroupId })
-        terminalSeq.current += 1
-        const key = `term-${terminalSeq.current}`
-        commitTerminalState({
-          ...cur,
-          items: [...cur.items, {
-            key,
-            connectionId: source.connectionId,
-            title: source.title,
-            group: newGroupId,
-          }],
-          groups,
-          layout: nextLayout,
-          groupActive: { ...cur.groupActive, [newGroupId]: key },
-          activeGroupId: newGroupId,
-        })
-        setTerminalPaneCollapsed(false)
-        setTerminalsOpen(true)
-      }
-
-      /** Move a live terminal tab to a new area without touching its PTY. */
-      const openTerminalInNewArea = (key, direction) => {
-        const cur = terminalStateRef.current
-        const item = cur.items.find((entry) => entry.key === key)
-        if (item === undefined) return
-        const groupItems = cur.items.filter((entry) => entry.group === item.group)
-        if (groupItems.length < 2) return
-        const counts = countSplits(cur.layout)
-        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
-        const index = cur.groups.findIndex((group) => group.id === item.group)
-        if (index < 0) return
-        terminalGroupSeq.current += 1
-        const newGroupId = `tg${terminalGroupSeq.current}`
-        const nextLayout = splitLayout(cur.layout, item.group, newGroupId, direction)
-        if (nextLayout === null) return
-        const groups = [...cur.groups]
-        groups.splice(index + 1, 0, { id: newGroupId })
-        const next = moveTerminalToGroup({
-          ...cur,
-          groups,
-          layout: nextLayout,
-          groupActive: { ...cur.groupActive, [newGroupId]: key },
-        }, key, newGroupId)
-        commitTerminalState(next)
-      }
-
-      /** Drag a live terminal tab to an existing area. */
-      const moveTerminalTab = (key, targetGroupId) => {
-        const cur = terminalStateRef.current
-        const next = moveTerminalToGroup(cur, key, targetGroupId)
-        if (next !== cur) commitTerminalState(next)
-      }
-
-      const selectTerminalTab = (groupId, key) => {
-        const cur = terminalStateRef.current
-        if (!cur.items.some((item) => item.key === key && item.group === groupId)) return
-        if (cur.groupActive[groupId] === key && cur.activeGroupId === groupId) return
-        commitTerminalState({
-          ...cur,
-          groupActive: { ...cur.groupActive, [groupId]: key },
-          activeGroupId: groupId,
-        })
-      }
-
-      const focusTerminalGroup = (groupId) => {
-        const cur = terminalStateRef.current
-        if (cur.activeGroupId === groupId || !cur.groups.some((group) => group.id === groupId)) return
-        commitTerminalState({ ...cur, activeGroupId: groupId })
-      }
 
       const startCrossCopy = async (payload, target) => {
         if (payload === null || typeof payload !== 'object') return
@@ -9606,9 +10760,7 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('keydown', onKey) }
       }, [closeDialog])
 
-      const splitCounts = countSplits(layout)
-      const terminalSplitCounts = countSplits(terminalState.layout)
-      const agentSplitCounts = countSplits(agentModel.layout)
+
 
       // Keep the active tab in view. A strip that overflows scrolls horizontally,
       // and a tab opened at the end used to land past the right edge, so the user
@@ -9808,450 +10960,9 @@ window.__ModuleLoader__.load({
 
       const editor = h('div', { className: 'bpnd-layout-root' }, renderLayout(layout, []))
 
-      const renderTerminalArea = (groupId) => {
-        const groupItems = terminals.filter((term) => term.group === groupId)
-        const groupActiveKey = groupItems.some((term) => term.key === terminalState.groupActive[groupId])
-          ? terminalState.groupActive[groupId]
-          : (groupItems.at(-1)?.key ?? '')
-        const canSplit = groupItems.length > 0
-        return h('section', {
-          key: groupId,
-          className: 'bpnd-terminal-area' + (terminalDropGroup === groupId ? ' is-drop-target' : ''),
-          onMouseDownCapture: () => focusTerminalGroup(groupId),
-          onDragOver: (event) => {
-            const dragKey = terminalDragRef.current
-            if (dragKey === '') return
-            const dragged = terminalStateRef.current.items.find((item) => item.key === dragKey)
-            if (dragged === undefined || dragged.group === groupId) return
-            event.preventDefault()
-            event.stopPropagation()
-            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
-            if (terminalDropGroup !== groupId) setTerminalDropGroup(groupId)
-          },
-          onDragLeave: (event) => {
-            if (event.currentTarget.contains(event.relatedTarget)) return
-            if (terminalDropGroup === groupId) setTerminalDropGroup('')
-          },
-          onDrop: (event) => {
-            const dragKey = terminalDragRef.current !== ''
-              ? terminalDragRef.current
-              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-terminal-tab'))
-            if (dragKey === '') return
-            event.preventDefault()
-            event.stopPropagation()
-            terminalDragRef.current = ''
-            setTerminalDragKey('')
-            setTerminalDropGroup('')
-            moveTerminalTab(dragKey, groupId)
-          },
-        },
-          groupItems.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
-            h('div', { className: 'bpnd-terminal-tabs' },
-              groupItems.map((term) => {
-                const label = terminalLabels.get(term.key) ?? term.title
-                const isActive = term.key === groupActiveKey
-                return h('div', {
-                  key: term.key,
-                  className: 'bpnd-terminal-tab' + (isActive ? ' is-active' : '')
-                    + (term.key === terminalDragKey ? ' is-dragging' : ''),
-                  onContextMenu: (event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    setTerminalTabMenu({ key: term.key, x: event.clientX, y: event.clientY })
-                  },
-                },
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-tab-label',
-                    title: label,
-                    draggable: true,
-                    onClick: () => selectTerminalTab(groupId, term.key),
-                    onDragStart: (event) => {
-                      terminalDragRef.current = term.key
-                      setTerminalDragKey(term.key)
-                      if (event.dataTransfer !== null) {
-                        event.dataTransfer.effectAllowed = 'move'
-                        event.dataTransfer.setData('application/x-bpnd-terminal-tab', term.key)
-                      }
-                    },
-                    onDragEnd: () => {
-                      terminalDragRef.current = ''
-                      setTerminalDragKey('')
-                      setTerminalDropGroup('')
-                    },
-                  }, label),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-tab-close',
-                    title: t('terminalClose'),
-                    'aria-label': t('terminalClose'),
-                    onClick: () => closeTerminal(term.key),
-                  }, '\u00d7'),
-                )
-              }),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-terminal-new',
-                title: t('terminalNew'),
-                'aria-label': t('terminalNew'),
-                onClick: () => newTerminal(groupId),
-              }, '+'),
-            ),
-            h('div', { className: 'bpnd-area-actions' },
-              h('button', {
-                type: 'button',
-                className: 'bpnd-group-action',
-                title: t('splitRight'),
-                'aria-label': t('splitRight'),
-                disabled: !canSplit || terminalSplitCounts.vertical >= 3,
-                onClick: (event) => {
-                  event.stopPropagation()
-                  splitTerminalGroup(groupId, 'row')
-                },
-              }, h(SplitIcon, null)),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-group-action',
-                title: t('splitDown'),
-                'aria-label': t('splitDown'),
-                disabled: !canSplit || terminalSplitCounts.horizontal >= 3,
-                onClick: (event) => {
-                  event.stopPropagation()
-                  splitTerminalGroup(groupId, 'column')
-                },
-              }, h(SplitDownIcon, null)),
-            ),
-          ),
-          h('div', { className: 'bpnd-terminal-body' },
-            groupItems.length === 0
-              ? h('div', { className: 'bpnd-terminal-empty' }, t('terminalEmpty'))
-              : groupItems.map((term) => h('div', {
-                key: term.key,
-                className: 'bpnd-term-slot' + (term.key === groupActiveKey ? ' is-active' : ''),
-              },
-                h(TerminalPane, {
-                  connectionId: term.connectionId,
-                  initialTerminalId: term.terminalId,
-                  sessionId,
-                  onGone: () => closeTerminal(term.key),
-                  onTerminalId: (terminalId) => {
-                    const base = terminalStateRef.current
-                    if (!base.items.some((item) => item.key === term.key)) return
-                    commitTerminalState({
-                      ...base,
-                      items: base.items.map((item) => (item.key === term.key ? { ...item, terminalId } : item)),
-                    })
-                  },
-                  t,
-                  dark,
-                  active: terminalsOpen && !terminalPaneCollapsed && term.key === groupActiveKey,
-                }),
-              )),
-          ),
-        )
-      }
 
-      const renderTerminalLayout = (node, path) => {
-        if (node.type === 'leaf') return renderTerminalArea(node.groupId)
-        const parts = []
-        node.children.forEach((child, index) => {
-          if (index > 0) {
-            parts.push(h('div', {
-              key: `s${index}`,
-              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
-              role: 'separator',
-              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
-              onMouseDown: (event) => startTerminalLayoutResize(event, path, index - 1, node.direction),
-            }))
-          }
-          parts.push(h('div', {
-            key: `c${index}`,
-            className: 'bpnd-layout-cell',
-            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
-          }, renderTerminalLayout(child, [...path, index])))
-        })
-        return h('div', {
-          key: path.length === 0 ? 'root' : path.join('-'),
-          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
-        }, parts)
-      }
 
-      const renderAgentArea = (groupId) => {
-        const areaSessions = agentSessions.filter((session) => agentModel.assignment[session.id] === groupId)
-        const activeId = areaSessions.some((session) => session.id === agentModel.groupActive[groupId])
-          ? agentModel.groupActive[groupId]
-          : (areaSessions[0]?.id ?? '')
-        const activeIndex = areaSessions.findIndex((session) => session.id === activeId)
-        const visibleEntries = activeId === ''
-          ? []
-          : agentLog.filter((entry) => entry !== null && typeof entry === 'object' && entry.connectionId === activeId)
-        const canSplit = areaSessions.length >= 2
-        const listId = `${agentTabsId.current}-${groupId}-list`
-        return h('section', {
-          key: groupId,
-          className: 'bpnd-agent-area' + (agentDropGroup === groupId ? ' is-drop-target' : ''),
-          onMouseDownCapture: () => focusAgentGroup(groupId),
-          onDragOver: (event) => {
-            const dragId = agentDragRef.current
-            if (dragId === '') return
-            const sourceId = agentModel.assignment[dragId]
-            if (sourceId === undefined || sourceId === groupId) return
-            event.preventDefault()
-            event.stopPropagation()
-            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
-            if (agentDropGroup !== groupId) setAgentDropGroup(groupId)
-          },
-          onDragLeave: (event) => {
-            if (event.currentTarget.contains(event.relatedTarget)) return
-            if (agentDropGroup === groupId) setAgentDropGroup('')
-          },
-          onDrop: (event) => {
-            const dragId = agentDragRef.current !== ''
-              ? agentDragRef.current
-              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-agent-tab'))
-            if (dragId === '') return
-            event.preventDefault()
-            event.stopPropagation()
-            agentDragRef.current = ''
-            setAgentDragKey('')
-            setAgentDropGroup('')
-            moveAgentTab(dragId, groupId)
-          },
-        },
-          areaSessions.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
-            areaSessions.length > 0 ? h('div', {
-              className: 'bpnd-agent-tabs',
-              role: 'tablist',
-              'aria-label': t('agentLogSessions'),
-            },
-              areaSessions.map((session, index) => {
-                const isActive = session.id === activeId
-                const foldable = session.foldableIds.length > 0
-                const allFolded = foldable && session.foldableIds.every((id) => agentFolded.has(id))
-                const foldTitle = !foldable
-                  ? t('agentLogNoOutput')
-                  : t(allFolded ? 'agentLogUnfoldAll' : 'agentLogFoldAll')
-                return h('div', {
-                  key: session.id,
-                  className: 'bpnd-agent-tab-wrap' + (isActive ? ' is-active' : '')
-                    + (session.id === agentDragKey ? ' is-dragging' : ''),
-                  role: 'presentation',
-                  onContextMenu: (event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    setAgentTabMenu({
-                      x: event.clientX,
-                      y: event.clientY,
-                      sessionId: session.id,
-                    })
-                  },
-                },
-                  h('button', {
-                    id: `${agentTabsId.current}-${groupId}-tab-${index}`,
-                    type: 'button',
-                    role: 'tab',
-                    className: 'bpnd-agent-tab' + (isActive ? ' is-active' : ''),
-                    'aria-selected': isActive,
-                    'aria-controls': listId,
-                    tabIndex: isActive ? 0 : -1,
-                    title: session.title,
-                    draggable: true,
-                    onClick: () => selectAgentTab(groupId, session.id),
-                    onDragStart: (event) => {
-                      agentDragRef.current = session.id
-                      setAgentDragKey(session.id)
-                      if (event.dataTransfer !== null) {
-                        event.dataTransfer.effectAllowed = 'move'
-                        event.dataTransfer.setData('application/x-bpnd-agent-tab', session.id)
-                      }
-                    },
-                    onDragEnd: () => {
-                      agentDragRef.current = ''
-                      setAgentDragKey('')
-                      setAgentDropGroup('')
-                    },
-                    onKeyDown: (event) => {
-                      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
-                        && event.key !== 'Home' && event.key !== 'End') return
-                      event.preventDefault()
-                      const tablist = event.currentTarget.closest('.bpnd-agent-tabs')
-                      const buttons = tablist !== null
-                        ? Array.from(tablist.querySelectorAll('[role="tab"]'))
-                        : []
-                      const at = buttons.indexOf(event.currentTarget)
-                      if (at < 0 || buttons.length === 0) return
-                      let next = at
-                      if (event.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length
-                      else if (event.key === 'ArrowRight') next = (at + 1) % buttons.length
-                      else if (event.key === 'Home') next = 0
-                      else next = buttons.length - 1
-                      const target = buttons[next]
-                      if (target instanceof HTMLElement) target.focus()
-                      const targetSession = areaSessions[next]
-                      if (targetSession !== undefined) selectAgentTab(groupId, targetSession.id)
-                    },
-                  },
-                    h('span', { className: 'bpnd-agent-tab-name' }, session.title),
-                    h('span', { className: 'bpnd-agent-tab-count' }, String(session.count)),
-                    session.running ? h('span', {
-                      className: 'bpnd-agent-tab-run',
-                      role: 'img',
-                      title: t('agentLogRunning'),
-                      'aria-label': t('agentLogRunning'),
-                    }) : null,
-                  ),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-agent-tab-fold',
-                    title: foldTitle,
-                    'aria-label': foldTitle,
-                    disabled: !foldable,
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      if (!foldable) return
-                      foldAgentTab(session, !allFolded, groupId)
-                    },
-                  }, h(AgentLogTabFoldIcon, { expand: allFolded })),
-                )
-              }),
-            ) : null,
-            h('div', { className: 'bpnd-area-actions' },
-              h('button', {
-                type: 'button',
-                className: 'bpnd-group-action',
-                title: t('splitRight'),
-                'aria-label': t('splitRight'),
-                disabled: !canSplit || agentSplitCounts.vertical >= 3,
-                onClick: (event) => {
-                  event.stopPropagation()
-                  splitAgentGroup(groupId, 'row')
-                },
-              }, h(SplitIcon, null)),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-group-action',
-                title: t('splitDown'),
-                'aria-label': t('splitDown'),
-                disabled: !canSplit || agentSplitCounts.horizontal >= 3,
-                onClick: (event) => {
-                  event.stopPropagation()
-                  splitAgentGroup(groupId, 'column')
-                },
-              }, h(SplitDownIcon, null)),
-            ),
-          ),
-          h('div', {
-            id: areaSessions.length > 0 ? listId : undefined,
-            role: areaSessions.length > 0 ? 'tabpanel' : undefined,
-            'aria-labelledby': areaSessions.length > 0 && activeIndex >= 0
-              ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
-              : undefined,
-            className: 'bpnd-agent-list',
-            ref: (node) => {
-              if (node === null) agentListRefs.current.delete(groupId)
-              else agentListRefs.current.set(groupId, node)
-            },
-            onScroll: (event) => {
-              agentStickBottom.current.set(groupId, agentListIsAtBottom(event.currentTarget))
-            },
-          },
-            visibleEntries.length === 0
-              ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
-              : visibleEntries.map((entry) => {
-                const folded = agentFolded.has(entry.id)
-                const hasOutput = entry.stdout !== '' || entry.stderr !== ''
-                const foldIcon = h('svg', {
-                  viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-                  style: { width: '1em', height: '1em' },
-                }, h('path', {
-                  d: 'M5 3l5 5-5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
-                  strokeLinecap: 'round', strokeLinejoin: 'round',
-                }))
-                return h('div', {
-                  key: entry.id,
-                  className: 'bpnd-agent-entry'
-                    + (entry.running ? ' is-running' : '')
-                    + (!entry.running && entry.error !== undefined ? ' is-error' : '')
-                    + (folded ? ' is-folded' : ''),
-                },
-                  h('div', { className: 'bpnd-agent-cmd-row' },
-                    hasOutput ? h('button', {
-                      type: 'button',
-                      className: 'bpnd-agent-fold',
-                      title: t(folded ? 'agentLogUnfold' : 'agentLogFold'),
-                      'aria-label': t(folded ? 'agentLogUnfold' : 'agentLogFold'),
-                      'aria-expanded': !folded,
-                      onClick: () => toggleAgentEntry(entry.id),
-                    }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
-                    h('div', { className: 'bpnd-agent-cmd' }, `$ ${agentCommandText(entry)}`),
-                    h('div', { className: 'bpnd-agent-copy-btns' },
-                      h('button', {
-                        type: 'button',
-                        className: 'bpnd-agent-copy',
-                        title: t('agentLogCopyCommand'),
-                        'aria-label': t('agentLogCopyCommand'),
-                        onClick: (event) => {
-                          event.stopPropagation()
-                          void copyText(agentCommandText(entry))
-                        },
-                      }, h(CopyCommandIcon)),
-                      h('button', {
-                        type: 'button',
-                        className: 'bpnd-agent-copy',
-                        title: t('agentLogCopyOutput'),
-                        'aria-label': t('agentLogCopyOutput'),
-                        onClick: (event) => {
-                          event.stopPropagation()
-                          void copyText(agentEntryText(entry))
-                        },
-                      }, h(CopyOutputIcon)),
-                    ),
-                  ),
-                  h('div', { className: 'bpnd-agent-meta' }, agentEntryMeta(entry)),
-                  hasOutput && !folded
-                    ? h('pre', { className: 'bpnd-agent-out' }, agentOutputText(entry))
-                    : null,
-                )
-              }),
-          ),
-        )
-      }
 
-      const renderAgentLayout = (node, path) => {
-        if (node.type === 'leaf') return renderAgentArea(node.groupId)
-        const parts = []
-        node.children.forEach((child, index) => {
-          if (index > 0) {
-            parts.push(h('div', {
-              key: `s${index}`,
-              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
-              role: 'separator',
-              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
-              onMouseDown: (event) => startAgentLayoutResize(event, path, index - 1, node.direction),
-            }))
-          }
-          parts.push(h('div', {
-            key: `c${index}`,
-            className: 'bpnd-layout-cell',
-            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
-          }, renderAgentLayout(child, [...path, index])))
-        })
-        return h('div', {
-          key: path.length === 0 ? 'root' : path.join('-'),
-          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
-        }, parts)
-      }
-
-      const terminalTabMenuItem = terminalTabMenu === null
-        ? undefined
-        : terminalState.items.find((item) => item.key === terminalTabMenu.key)
-      const terminalTabMenuGroupItems = terminalTabMenuItem === undefined
-        ? []
-        : terminalState.items.filter((item) => item.group === terminalTabMenuItem.group)
-      const agentTabMenuGroup = agentTabMenu === null ? undefined : agentModel.assignment[agentTabMenu.sessionId]
-      const agentTabMenuGroupSize = agentTabMenuGroup === undefined
-        ? 0
-        : agentSessions.filter((session) => agentModel.assignment[session.id] === agentTabMenuGroup).length
 
       const menuTarget = treeMenu === null ? undefined : treeMenu.target
       const menuPasteKindOk = treeMenu !== null && (menuTarget === null || menuTarget.kind === 'folder')
@@ -10285,13 +10996,8 @@ window.__ModuleLoader__.load({
               ? 'is-warn'
               : ''
 
-      const resizingColumns = resizing
-        || (layoutResizing && layoutDirection === 'row')
-        || (terminalLayoutResizing && terminalLayoutDirection === 'row')
-        || (agentLayoutResizing && agentLayoutDirection === 'row')
-      const resizingRows = (layoutResizing && layoutDirection === 'column')
-        || (terminalLayoutResizing && terminalLayoutDirection === 'column')
-        || (agentLayoutResizing && agentLayoutDirection === 'column')
+      const resizingColumns = resizing || (layoutResizing && layoutDirection === 'row')
+      const resizingRows = layoutResizing && layoutDirection === 'column'
       const resizeClass = resizingColumns
         ? ' is-resizing is-cols'
         : resizingRows
@@ -10299,8 +11005,7 @@ window.__ModuleLoader__.load({
           : ''
 
       return h('div', {
-        className: 'bpnd-panel' + resizeClass + (terminalResizing ? ' is-terminal-resizing' : '')
-          + (agentResizing ? ' is-agent-resizing' : ''),
+        className: 'bpnd-panel' + resizeClass,
         'data-bpnd-ide': 'panel',
         // Ink and controls follow the Harness theme tokens through the
         // --bpnd-* scale in CSS. The base is the app zoom; the tree list
@@ -10385,19 +11090,19 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-rail-actions' },
               h('button', {
                 type: 'button',
-                className: 'bpnd-menu-btn bpnd-rail-btn' + (terminalsOpen ? ' is-open' : ''),
+                className: 'bpnd-menu-btn bpnd-rail-btn' + (dockTerminalsOpen ? ' is-open' : ''),
                 title: t('terminalWindowTitle'),
                 'aria-label': t('terminalWindowTitle'),
-                'aria-pressed': terminalsOpen,
-                onClick: toggleTerminalWindow,
+                'aria-pressed': dockTerminalsOpen,
+                onClick: toggleDockTerminals,
               }, h(TerminalWindowIcon)),
               h('button', {
                 type: 'button',
-                className: 'bpnd-menu-btn bpnd-rail-btn' + (agentLogOpen ? ' is-open' : ''),
+                className: 'bpnd-menu-btn bpnd-rail-btn' + (dockAgentLogOpen ? ' is-open' : ''),
                 title: t('agentLogTitle'),
                 'aria-label': t('agentLogTitle'),
-                'aria-pressed': agentLogOpen,
-                onClick: toggleAgentWindow,
+                'aria-pressed': dockAgentLogOpen,
+                onClick: toggleDockAgents,
               }, '>_'),
             ),
           ),
@@ -10449,7 +11154,7 @@ window.__ModuleLoader__.load({
             refreshSerial: sshRefreshSerial,
             onOpen: open,
             onCrossDrop: startCrossCopy,
-            onOpenTerminal: openTerminal,
+            onOpenTerminal: (connection) => dockUi.actions.openTerminal?.(connection),
             onReferenceDrag: startReferenceDrag,
             openDocsUnder,
             forgetDocs,
@@ -10471,252 +11176,11 @@ window.__ModuleLoader__.load({
           }),
           h('section', { className: 'bpnd-editor-column', ref: editorColumnRef },
             h('section', { className: 'bpnd-editor-pane' }, editor),
-            terminalsOpen && !terminalPaneCollapsed && terminals.length > 0 ? h('div', {
-              className: 'bpnd-terminal-splitter',
-              role: 'separator',
-              'aria-orientation': 'horizontal',
-              onMouseDown: startTerminalResize,
-            }) : null,
-            terminalsOpen || terminals.length > 0 ? h('section', {
-              // Kept mounted while hidden or collapsed: unmounting closes the
-              // host PTY, so only the CSS visibility changes.
-              className: 'bpnd-terminal-pane' + (terminalsOpen ? '' : ' is-hidden')
-                + (terminalPaneCollapsed ? ' is-collapsed' : ''),
-              style: terminalPaneCollapsed ? undefined : { height: `${terminalHeight}px` },
-            },
-              h('div', {
-                className: 'bpnd-terminal-head' + (terminalPaneCollapsed ? ' is-strip' : ''),
-                title: terminalPaneCollapsed ? t('paneExpand') : undefined,
-                onClick: terminalPaneCollapsed ? () => setTerminalPaneCollapsed(false) : undefined,
-              },
-                h('span', { className: 'bpnd-terminal-title' }, t('terminalWindowTitle')),
-                h('span', { className: 'bpnd-terminal-count' }, String(terminals.length)),
-                terminalPaneCollapsed && activeTerminalIndex >= 0
-                  ? h('span', {
-                    className: 'bpnd-terminal-strip-session',
-                    title: activeTerminalLabel,
-                  }, activeTerminalLabel)
-                  : null,
-                h('div', { className: 'bpnd-terminal-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-toggle',
-                    title: t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
-                    'aria-label': t(terminalPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
-                    'aria-expanded': !terminalPaneCollapsed,
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      setTerminalPaneCollapsed((value) => !value)
-                    },
-                  }, h(PaneChevron, { collapsed: terminalPaneCollapsed })),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-terminal-close',
-                    title: t('paneHide'),
-                    'aria-label': t('paneHide'),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      closeTerminalWindow()
-                    },
-                  }, '\u00d7'),
-                ),
-              ),
-              h('div', { className: 'bpnd-terminal-layout' },
-                renderTerminalLayout(terminalState.layout, []),
-              ),
-              terminalTabMenu === null ? null : h('div', {
-                className: 'bpnd-menu bpnd-ctx-menu bpnd-terminal-tab-menu',
-                role: 'menu',
-                style: {
-                  position: 'fixed',
-                  left: `${terminalTabMenu.x}px`,
-                  top: `${terminalTabMenu.y}px`,
-                  zIndex: 10000,
-                },
-                onClick: (event) => event.stopPropagation(),
-                onContextMenu: (event) => event.preventDefault(),
-              },
-                h('button', {
-                  type: 'button',
-                  role: 'menuitem',
-                  className: 'bpnd-menu-item',
-                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.vertical >= 3,
-                  onClick: () => {
-                    const key = terminalTabMenu.key
-                    setTerminalTabMenu(null)
-                    openTerminalInNewArea(key, 'row')
-                  },
-                }, t('openInNewAreaRight')),
-                h('button', {
-                  type: 'button',
-                  role: 'menuitem',
-                  className: 'bpnd-menu-item',
-                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.horizontal >= 3,
-                  onClick: () => {
-                    const key = terminalTabMenu.key
-                    setTerminalTabMenu(null)
-                    openTerminalInNewArea(key, 'column')
-                  },
-                }, t('openInNewAreaDown')),
-              ),
-            ) : null,
-            agentLogOpen && !agentPaneCollapsed ? h('div', {
-              className: 'bpnd-agent-splitter',
-              role: 'separator',
-              'aria-orientation': 'horizontal',
-              onMouseDown: startAgentResize,
-            }) : null,
-            agentLogOpen ? h('section', {
-              className: 'bpnd-agent-pane' + (agentPaneCollapsed ? ' is-collapsed' : ''),
-              style: agentPaneCollapsed ? undefined : { height: `${agentHeight}px` },
-            },
-              h('div', {
-                className: 'bpnd-agent-head' + (agentPaneCollapsed ? ' is-strip' : ''),
-                title: agentPaneCollapsed ? t('paneExpand') : undefined,
-                onClick: agentPaneCollapsed ? () => setAgentPaneCollapsed(false) : undefined,
-              },
-                h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
-                h('span', { className: 'bpnd-agent-count' }, String(agentLog.length)),
-                agentPaneCollapsed && agentSessions.length > 1 && activeAgentSession !== undefined
-                  ? h('span', {
-                    className: 'bpnd-agent-strip-session',
-                    title: activeAgentSession.title,
-                  }, activeAgentSession.title)
-                  : null,
-                h('div', { className: 'bpnd-agent-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-agent-log-toggle' + (agentLogEnabled === true ? ' is-on' : ''),
-                    title: agentLogToggleTitle,
-                    'aria-label': agentLogToggleTitle,
-                    'aria-pressed': agentLogEnabled === true,
-                    disabled: agentLogToggleDisabled,
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      toggleAgentLogging()
-                    },
-                    onContextMenu: openAgentLogToggleMenu,
-                  }, h(AgentLogFileIcon, { active: agentLogEnabled === true }),
-                  h('span', { className: 'bpnd-agent-log-label' }, t('agentLogBadge')),
-                  h(AgentLogSafeIcon, { active: agentLogSafe === true })),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-agent-toggle',
-                    title: t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
-                    'aria-label': t(agentPaneCollapsed ? 'paneExpand' : 'paneCollapse'),
-                    'aria-expanded': !agentPaneCollapsed,
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      setAgentPaneCollapsed((value) => !value)
-                    },
-                  }, h(PaneChevron, { collapsed: agentPaneCollapsed })),
-                  h('button', {
-                    type: 'button',
-                    className: 'bpnd-agent-close',
-                    title: t('paneHide'),
-                    'aria-label': t('paneHide'),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      closeAgentWindow()
-                    },
-                  }, '\u00d7'),
-                ),
-              ),
-              agentPaneCollapsed ? null : h(React.Fragment, null,
-                agentLogEnabled === true && agentLogNotice && agentLog.length > 0
-                  ? h('div', {
-                    className: 'bpnd-agent-log-notice',
-                    role: 'status',
-                  },
-                    h('span', { className: 'bpnd-agent-log-notice-text' },
-                      t(agentLogSafe === true ? 'agentLogNoticeSafe' : 'agentLogNotice')),
-                    h('button', {
-                      type: 'button',
-                      className: 'bpnd-agent-log-notice-close',
-                      title: t('close'),
-                      'aria-label': t('close'),
-                      onClick: dismissAgentLogNotice,
-                    }, '\u00d7'),
-                  )
-                  : null,
-                h('div', { className: 'bpnd-agent-layout' },
-                  renderAgentLayout(agentModel.layout, []),
-                ),
-              ),
-            ) : null,
+            h('div', { className: 'bpnd-dock-slot', ref: ideTerminalDockRef }),
+            h('div', { className: 'bpnd-dock-slot', ref: ideAgentDockRef }),
           ),
         ),
-        agentTabMenu === null ? null : h('div', {
-          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
-          role: 'menu',
-          style: {
-            position: 'fixed',
-            left: `${agentTabMenu.x}px`,
-            top: `${agentTabMenu.y}px`,
-            zIndex: 10000,
-          },
-          onClick: (event) => event.stopPropagation(),
-          onContextMenu: (event) => event.preventDefault(),
-        },
-          h('button', {
-            type: 'button',
-            role: 'menuitem',
-            className: 'bpnd-menu-item',
-            onClick: () => {
-              const connectionId = agentTabMenu.sessionId
-              setAgentTabMenu(null)
-              copyAgentTab(connectionId)
-            },
-          }, t('agentLogCopyAll')),
-          h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-          h('button', {
-            type: 'button',
-            role: 'menuitem',
-            className: 'bpnd-menu-item',
-            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.vertical >= 3,
-            onClick: () => {
-              const connectionId = agentTabMenu.sessionId
-              setAgentTabMenu(null)
-              openAgentTabInNewArea(connectionId, 'row')
-            },
-          }, t('openInNewAreaRight')),
-          h('button', {
-            type: 'button',
-            role: 'menuitem',
-            className: 'bpnd-menu-item',
-            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.horizontal >= 3,
-            onClick: () => {
-              const connectionId = agentTabMenu.sessionId
-              setAgentTabMenu(null)
-              openAgentTabInNewArea(connectionId, 'column')
-            },
-          }, t('openInNewAreaDown')),
-        ),
-        agentLogToggleMenu === null ? null : h('div', {
-          ref: agentLogMenuRef,
-          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-log-menu',
-          role: 'menu',
-          style: {
-            position: 'fixed',
-            left: `${agentLogToggleMenu.x}px`,
-            top: `${agentLogToggleMenu.y}px`,
-            zIndex: 10000,
-          },
-          onClick: (event) => event.stopPropagation(),
-          onContextMenu: (event) => event.preventDefault(),
-        },
-          h('button', {
-            type: 'button',
-            role: 'menuitemcheckbox',
-            'aria-checked': agentLogSafe === true,
-            className: 'bpnd-menu-item',
-            disabled: agentLogSafeSaving || agentLogRunning,
-            onClick: toggleAgentLogSafe,
-          },
-            h('span', { className: 'bpnd-menu-check' }, agentLogSafe === true ? '✓' : ''),
-            h('span', null, t('agentLogSafeMode')),
-          ),
-        ),
+
         h('div', {
           className: 'bpnd-statusbar',
           role: 'status',
@@ -10736,110 +11200,7 @@ window.__ModuleLoader__.load({
         dropHint ? h('div', {
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
-        sudoPrompt === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
-        },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
-            h('div', { className: 'bpnd-dialog-title' }, t('sudoTitle')),
-            h('div', { className: 'bpnd-dialog-sub' },
-              `${agentLogTitles[sudoPrompt.connectionId] ?? sudoPrompt.connectionId}: ${sudoPrompt.command}`),
-            h('div', { className: 'bpnd-dialog-sub' }, t('sudoHint')),
-            h('div', { className: 'bpnd-pwd-wrap' },
-              h('input', {
-                type: sudoShow ? 'text' : 'password',
-                className: 'bpnd-dialog-input',
-                autoFocus: true,
-                autoComplete: 'off',
-                spellCheck: false,
-                value: sudoPassword,
-                disabled: sudoBusy,
-                onChange: (event) => setSudoPassword(event.target.value),
-                onKeyDown: (event) => {
-                  if (event.key !== 'Enter') return
-                  event.preventDefault()
-                  void submitSudo()
-                },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-pwd-eye',
-                title: t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
-                'aria-label': t(sudoShow ? 'sshHidePassword' : 'sshShowPassword'),
-                'aria-pressed': sudoShow,
-                onClick: () => setSudoShow((value) => !value),
-              }, h('svg', {
-                viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
-                strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-              },
-                h('path', { d: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z' }),
-                h('circle', { cx: 12, cy: 12, r: 2.8 }))),
-            ),
-      sudoError === '' ? null : h('div', { className: 'bpnd-dialog-error' },
-        typeof sudoError === 'object' ? execFailureText(t, sudoError.code, sudoError.message) : uiText(t, sudoError)),
-            h('div', { className: 'bpnd-dialog-actions' },
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn',
-                disabled: sudoBusy,
-                onClick: cancelSudo,
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn is-primary',
-                disabled: sudoBusy,
-                onClick: () => { void submitSudo() },
-              }, sudoBusy ? t('sudoSubmitting') : t('sudoSubmit')),
-            ),
-          ),
-        ),
-        agentLogPrompt === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
-        },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
-            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportTitle')),
-            h('div', { className: 'bpnd-dialog-sub' },
-              t('agentLogImportText').replace('{count}', String(agentLogPrompt.ids.length))),
-            h('div', { className: 'bpnd-dialog-actions' },
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn',
-                onClick: () => setAgentLogPrompt(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn',
-                onClick: () => { void confirmAgentLogImport(false) },
-              }, t('agentLogImportNew')),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn is-primary',
-                onClick: () => { void confirmAgentLogImport(true) },
-              }, t('agentLogImportAll')),
-            ),
-          ),
-        ),
-        agentLogImport === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
-        },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-busy': 'true' },
-            h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportProgress')),
-            h('div', {
-              className: 'bpnd-log-progress',
-              role: 'progressbar',
-              'aria-valuemin': 0,
-              'aria-valuemax': agentLogImport.total,
-              'aria-valuenow': agentLogImport.done,
-            }, h('span', {
-              style: {
-                width: `${agentLogImport.total === 0
-                  ? 0
-                  : Math.round((agentLogImport.done / agentLogImport.total) * 100)}%`,
-              },
-            })),
-            h('div', { className: 'bpnd-dialog-sub' },
-              `${agentLogImport.done} / ${agentLogImport.total}`),
-          ),
-        ),
+
         copyConfirm === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -15410,6 +15771,12 @@ window.__ModuleLoader__.load({
       .bpnd-panel.is-resizing.is-rows { cursor: row-resize; }
       .bpnd-editor-column { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-dock-slot { display: flex; flex-direction: column; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 0; }
+      .bpnd-panel.bpnd-dock-root { flex: 0 0 auto; width: 100%; height: auto; min-width: 0; min-height: 0; }
+      .bpnd-chat-dock-host { display: block; width: 100%; min-width: 0; }
+      .bpnd-dock-return-bar { display: flex; justify-content: center; padding: .3em .6em; border-top: 1px solid rgba(127,127,127,.2); }
+      .bpnd-dock-return { border: 1px solid rgba(127,127,127,.28); border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; padding: .15em .75em; cursor: pointer; }
+      .bpnd-dock-return:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-terminal-splitter, .bpnd-agent-splitter { flex: 0 0 5px; cursor: row-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
       .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter,
       .bpnd-agent-splitter:hover, .bpnd-panel.is-agent-resizing .bpnd-agent-splitter { background: rgba(127,127,127,.35); }
@@ -15839,6 +16206,21 @@ window.__ModuleLoader__.load({
           id: ID,
           order: 50,
         }, ComposerBridge)), 'bpnd-ide: composer bridge')
+
+        // The terminal and Agent commands docks are owned here, once per
+        // session, and teleported either into the IDE column or into the
+        // conversation column above the composer. The slot entry itself is
+        // only the anchor/portal target host.
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: `${ID}.chat-dock`,
+          order: 60,
+          locale: NS,
+        }, (props) => h(ChatDock, {
+          ...props,
+          key: props.sessionId,
+          remote: ctx.remote,
+        }))), 'bpnd-ide: chat dock')
 
         // One user-text rule turns our SSH references in the transcript into a
         // compact blue link; the keyed inline slot supplies its renderer.
