@@ -3456,21 +3456,15 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Rail/header icon: move the lower dock under chat or back to the IDE. */
+    /** Header icon: left moves the widget to chat, right returns it to the IDE. */
     function DockPlacementIcon({ inChat }) {
-      const arrow = inChat
-        ? { d: 'M8 10.9V5.3M5.4 7.9 8 5.3l2.6 2.6' }
-        : { d: 'M8 5.1v5.6M5.4 8.1 8 10.7l2.6-2.6' }
       return h('svg', {
         viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1em', height: '1em' },
+        style: { width: '1.15em', height: '1.15em' },
       },
-        h('rect', {
-          x: 1.8, y: 1.8, width: 12.4, height: 12.4, rx: 1.5,
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
-        }),
         h('path', {
-          ...arrow, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          d: inChat ? 'M3 8h9.2M8.8 4.2 12.6 8l-3.8 3.8' : 'M13 8H3.8M7.2 4.2 3.4 8l3.8 3.8',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
           strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
@@ -7119,7 +7113,7 @@ window.__ModuleLoader__.load({
 
     /**
      * Shared state of the lower dock and its placement. IdePanel lives in the
-     * right sidebar while the dock is rendered from conversation.input.dock;
+     * right sidebar while the dock is rendered from conversation.composer.dock;
      * both read the same visibility flags and placement through this store.
      */
     const dockUi = {
@@ -7194,8 +7188,9 @@ window.__ModuleLoader__.load({
 
     /**
      * The terminal and Agent commands docks. It owns their state while it is
-     * mounted in conversation.input.dock and portals the same React tree into
-     * the IDE editor column or into its own place above the composer. Moving
+     * mounted in conversation.composer.dock and portals each widget into
+     * the IDE editor column or into its own place below the prompt and its
+     * status bar. Moving
      * the dock changes only the portal target; the pane state stays here and a
      * terminal reattaches to the same Host PTY through its terminalId.
      */
@@ -7872,7 +7867,7 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('resize', syncAgentStick)
       }, [])
       // The dock lives in two possible columns: the editor column of the IDE
-      // and the chat column above the composer. Keep the agent pane from
+      // and the chat column below the prompt and its status bar. Keep the agent pane from
       // pushing the editor/chat out; the chat has its own height budget.
       useEffect(() => {
         const clamp = () => {
@@ -9022,7 +9017,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-dock-return',
           title: t('terminalToIde'),
           onClick: () => setTerminalPlacement('ide'),
-        }, t('terminalToIde'))) : null,
+        }, h(DockPlacementIcon, { inChat: true }), t('terminalToIde'))) : null,
             terminalsOpen && !terminalPaneCollapsed && terminals.length > 0 ? h('div', {
               className: 'bpnd-terminal-splitter',
               role: 'separator',
@@ -9140,7 +9135,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-dock-return',
           title: t('agentToIde'),
           onClick: () => setAgentPlacement('ide'),
-        }, t('agentToIde'))) : null,
+        }, h(DockPlacementIcon, { inChat: true }), t('agentToIde'))) : null,
             agentLogOpen && !agentPaneCollapsed ? h('div', {
               className: 'bpnd-agent-splitter',
               role: 'separator',
@@ -9415,10 +9410,7 @@ window.__ModuleLoader__.load({
       const agentTarget = agentPlacement === 'chat' ? agentChatHost : agentIdeTarget
       const anyChat = terminalPlacement === 'chat' || agentPlacement === 'chat'
       return h(React.Fragment, null,
-        h('div', {
-          className: 'bpnd-chat-dock-host',
-          style: anyChat ? undefined : { display: 'none' },
-        },
+        anyChat ? h('div', { className: 'bpnd-chat-dock-host' },
           h('div', {
             className: 'bpnd-dock-slot',
             ref: terminalChatRef,
@@ -9429,7 +9421,7 @@ window.__ModuleLoader__.load({
             ref: agentChatRef,
             style: agentPlacement === 'chat' ? undefined : { display: 'none' },
           }),
-        ),
+        ) : null,
         terminalTarget === null ? null : createPortal(terminalDock, terminalTarget),
         agentTarget === null ? null : createPortal(agentDock, agentTarget),
       )
@@ -15773,9 +15765,10 @@ window.__ModuleLoader__.load({
       .bpnd-editor-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-dock-slot { display: flex; flex-direction: column; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 0; }
       .bpnd-panel.bpnd-dock-root { flex: 0 0 auto; width: 100%; height: auto; min-width: 0; min-height: 0; }
-      .bpnd-chat-dock-host { display: block; width: 100%; min-width: 0; }
+      [data-composer-dock]:has(.bpnd-chat-dock-host) { flex-wrap: wrap; row-gap: 4px; }
+      .bpnd-chat-dock-host { display: block; flex: 0 0 100%; order: 1000; width: 100%; max-width: 100%; min-width: 0; }
       .bpnd-dock-return-bar { display: flex; justify-content: center; padding: .3em .6em; border-top: 1px solid rgba(127,127,127,.2); }
-      .bpnd-dock-return { border: 1px solid rgba(127,127,127,.28); border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; padding: .15em .75em; cursor: pointer; }
+      .bpnd-dock-return { display: inline-flex; align-items: center; justify-content: center; gap: .35em; border: 1px solid rgba(127,127,127,.28); border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; padding: .15em .75em; cursor: pointer; }
       .bpnd-dock-return:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-terminal-splitter, .bpnd-agent-splitter { flex: 0 0 5px; cursor: row-resize; background: rgba(127,127,127,.12); transition: background .12s ease; }
       .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter,
@@ -16208,13 +16201,14 @@ window.__ModuleLoader__.load({
         }, ComposerBridge)), 'bpnd-ide: composer bridge')
 
         // The terminal and Agent commands docks are owned here, once per
-        // session, and teleported either into the IDE column or into the
-        // conversation column above the composer. The slot entry itself is
-        // only the anchor/portal target host.
-        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock',
+        // session, and teleported either into the IDE column or below the
+        // prompt and its status bar in the conversation column. The slot entry
+        // itself is only the anchor/portal target host; its flex order and
+        // full-width basis put it on a new line under the status row.
+        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
           id: `${ID}.chat-dock`,
-          order: 60,
+          order: 100,
           locale: NS,
         }, (props) => h(ChatDock, {
           ...props,
