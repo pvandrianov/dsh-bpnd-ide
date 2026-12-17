@@ -103,6 +103,8 @@ function recordFor(id) {
       auth: '',
       manual: false,
       attempts: 0,
+      attemptId: 0,
+      attemptClient: undefined,
       reconnectTimer: undefined,
     }
     records.set(id, record)
@@ -517,24 +519,38 @@ async function publicConnection(connection) {
  * One connection attempt: builds a client and resolves on ready or the first
  * failure. Used by a first connect and by every reconnect attempt.
  */
-async function attemptSession(record, connection, credentials = {}) {
+async function attemptSession(record, connection, credentials = {}, makeClient = () => new Client()) {
   const id = record.id
   record.auth = connection.auth
+  record.attemptId = (Number.isInteger(record.attemptId) ? record.attemptId : 0) + 1
+  const attemptId = record.attemptId
+  const current = () => record.attemptId === attemptId && record.manual !== true
+  const cancelled = () => ({
+    ok: false,
+    error: 'cancelled',
+    reason: 'cancelled',
+    message: 'Соединение отменено',
+    attemptId,
+  })
   let privateKey
   if (connection.auth === 'key') {
     try {
       privateKey = await readFile(keyPath(id), 'utf8')
     } catch {
-      record.state = 'error'
-      record.message = 'Ключ не выбран'
-      record.reason = 'key-missing'
-      return { ok: false, error: 'key-missing', reason: 'key-missing', message: 'Сначала добавьте ключ к подключению' }
+      if (current()) {
+        record.state = 'error'
+        record.message = 'Ключ не выбран'
+        record.reason = 'key-missing'
+      }
+      return { ok: false, error: 'key-missing', reason: 'key-missing', message: 'Сначала добавьте ключ к подключению', attemptId }
     }
   }
 
   const stored = await readHostKey(id)
-  const client = new Client()
+  if (!current()) return cancelled()
+  const client = makeClient()
   liveClients.add(client)
+  record.attemptClient = client
   const password = typeof credentials.password === 'string' ? credentials.password : ''
   const passphrase = typeof credentials.passphrase === 'string' ? credentials.passphrase : ''
   const config = {
@@ -565,14 +581,20 @@ async function attemptSession(record, connection, credentials = {}) {
   return await new Promise((resolve) => {
     let settled = false
     const finish = (value) => {
+      if (record.attemptClient === client) record.attemptClient = undefined
       if (settled) return
       settled = true
-      resolve(value)
+      resolve({ ...value, attemptId })
     }
     client.on('keyboard-interactive', (name, instructions, lang, prompts, finishPrompt) => {
       finishPrompt(prompts.map(() => password))
     })
     client.on('ready', () => {
+      if (!current()) {
+        try { client.end() } catch { /* already closed */ }
+        finish(cancelled())
+        return
+      }
       record.client = client
       record.state = 'connected'
       record.message = ''
@@ -580,6 +602,15 @@ async function attemptSession(record, connection, credentials = {}) {
       finish({ ok: true, state: 'connected' })
     })
     client.on('error', (error) => {
+      // A failed attempt can emit another error while its socket is winding
+      // down; only the established client's errors remain relevant after the
+      // attempt promise has settled.
+      if (settled && record.client !== client) return
+      if (!current()) {
+        try { client.end() } catch { /* already closed */ }
+        finish(cancelled())
+        return
+      }
       if (record.state === 'hostkey') {
         record.message = 'hostkey'
         record.reason = 'hostkey'
@@ -602,30 +633,51 @@ async function attemptSession(record, connection, credentials = {}) {
     })
     client.on('close', () => {
       liveClients.delete(client)
-      if (record.client !== client) return
-      cancelPendingSudo(record.id, 'not-connected', 'SSH-сессия закрыта')
-      closeTerminalsOf(record.id)
-      record.client = undefined
-      if (record.manual) {
-        record.state = 'idle'
-        record.message = ''
-        record.reason = ''
+      if (record.attemptClient === client) record.attemptClient = undefined
+      if (record.client === client) {
+        cancelPendingSudo(record.id, 'not-connected', 'SSH-сессия закрыта')
+        closeTerminalsOf(record.id)
+        record.client = undefined
+        if (record.manual) {
+          record.state = 'idle'
+          record.message = ''
+          record.reason = ''
+          return
+        }
+        if (record.auth === 'key') {
+          scheduleReconnect(record)
+          return
+        }
+        // A password session cannot reconnect without asking the user again.
+        record.state = 'auth-required'
+        record.reason = 'auth-required'
+        record.message = 'Требуется повторный вход'
         return
       }
-      if (record.auth === 'key') {
-        scheduleReconnect(record)
-        return
+      // An attempt that closed before becoming a session (including a manual
+      // disconnect) must still resolve its promise, but a cancelled attempt
+      // must never surface as an error or schedule another reconnect.
+      if (!settled) {
+        if (current()) {
+          record.state = 'error'
+          record.reason = 'closed'
+          record.message = 'Соединение закрыто'
+          finish({ ok: false, error: 'connect-failed', reason: 'closed', message: 'Соединение закрыто' })
+        } else {
+          finish(cancelled())
+        }
       }
-      // A password session cannot reconnect without asking the user again.
-      record.state = 'auth-required'
-      record.reason = 'auth-required'
-      record.message = 'Требуется повторный вход'
     })
     try {
       client.connect(config)
     } catch (error) {
       liveClients.delete(client)
+      if (record.attemptClient === client) record.attemptClient = undefined
       try { client.end() } catch { /* never opened */ }
+      if (!current()) {
+        finish(cancelled())
+        return
+      }
       const friendly = friendlyError(error)
       record.state = 'error'
       record.reason = friendly.code
@@ -672,24 +724,30 @@ function scheduleReconnect(record) {
     } catch {
       connection = undefined
     }
+    if (record.manual || record.state !== 'reconnecting') return
     if (connection === undefined) {
       record.state = 'idle'
       return
     }
+    let result
     try {
-      const result = await attemptSession(record, connection, {})
-      if (result.ok) {
-        record.attempts = 0
-        return
-      }
-      if (result.reason === 'hostkey') {
-        record.state = 'error'
-        record.reason = 'hostkey'
-        record.message = 'hostkey'
-        return
-      }
+      result = await attemptSession(record, connection, {})
     } catch {
       // the next attempt reports the failure
+      result = undefined
+    }
+    if (record.manual) return
+    if (result !== undefined && result.attemptId !== record.attemptId) return
+    if (record.state !== 'reconnecting' && record.state !== 'error') return
+    if (result !== undefined && result.ok) {
+      record.attempts = 0
+      return
+    }
+    if (result !== undefined && result.reason === 'hostkey') {
+      record.state = 'error'
+      record.reason = 'hostkey'
+      record.message = 'hostkey'
+      return
     }
     scheduleReconnect(record)
   }, delay)
@@ -813,12 +871,51 @@ function connectWithPassword(connection, password) {
   })
 }
 
+const WINDOWS_BOOTSTRAP_INFO_COMMAND = 'powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [pscustomobject]@{admin=[bool]((whoami /groups | Out-String) -match \'S-1-5-32-544\'); programData=$env:ProgramData} | ConvertTo-Json -Compress"'
+
+/** Read whether the Windows login is an administrator and where ProgramData lives. */
+function parseWindowsBootstrapInfo(text) {
+  let parsed
+  try {
+    parsed = JSON.parse(String(text).replace(/^\uFEFF/u, '').trim())
+  } catch {
+    return undefined
+  }
+  if (parsed === null || typeof parsed !== 'object') return undefined
+  const programData = typeof parsed.programData === 'string'
+    ? normalizeRemotePath(parsed.programData).replace(/\/+$/u, '')
+    : ''
+  return { admin: parsed.admin === true, programData }
+}
+
+async function windowsBootstrapInfo(client) {
+  const result = await runRemoteCommand({ client }, WINDOWS_BOOTSTRAP_INFO_COMMAND, { timeoutMs: 10000 })
+  if (!result.ok || (typeof result.code === 'number' && result.code !== 0)) return undefined
+  return parseWindowsBootstrapInfo(result.stdout)
+}
+
+function windowsAdministratorsKeysFile(programData) {
+  const base = normalizeRemotePath(programData).replace(/\/+$/u, '')
+  return (base === '' ? 'C:/ProgramData' : base) + '/ssh/administrators_authorized_keys'
+}
+
+/** Windows OpenSSH accepts administrators' keys only with this restrictive ACL. */
+async function setWindowsAdminKeyAcl(client, file) {
+  const windowsPath = normalizeRemotePath(file).replace(/\//gu, '\\').replace(/'/gu, "''")
+  const command = `powershell -NoProfile -NonInteractive -Command "icacls '${windowsPath}' /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'"`
+  const result = await runRemoteCommand({ client }, command, { timeoutMs: 15000 })
+  return result.ok === true && result.code === 0
+}
+
 /**
  * Add our public key to the remote `~/.ssh/authorized_keys` over SFTP.
  * Existing keys, comments and other lines stay byte-for-byte; an existing copy
  * of our key is detected and never duplicated. Permissions are tightened to
  * 700/600 when the server allows it (best effort on Windows and restricted
  * servers); the following key login verifies whether the server accepts it.
+ * On Windows, members of Administrators are matched by sshd to
+ * `%ProgramData%\ssh\administrators_authorized_keys` instead, so that file is
+ * updated too (append-only) and given the required Administrators/SYSTEM ACL.
  */
 async function ensureAuthorizedKey(client, connection, pub) {
   const sftp = await new Promise((resolve, reject) => {
@@ -862,7 +959,53 @@ async function ensureAuthorizedKey(client, connection, pub) {
     }
     try { await sftpCall(sftp, 'chmod', dir, 0o700) } catch { /* Windows or restricted server */ }
     try { await sftpCall(sftp, 'chmod', file, 0o600) } catch { /* Windows or restricted server */ }
-    return { ok: true, added: !present, present, file }
+    const platform = homePlatform(home)
+    let administrator
+    if (platform === 'windows') {
+      try {
+        const info = await windowsBootstrapInfo(client)
+        if (info !== undefined && info.admin === true) {
+          const adminFile = windowsAdministratorsKeysFile(info.programData)
+          const adminDir = adminFile.slice(0, adminFile.lastIndexOf('/'))
+          let adminDirInfo
+          try {
+            adminDirInfo = await sftpCall(sftp, 'stat', adminDir)
+          } catch {
+            adminDirInfo = undefined
+          }
+          if (adminDirInfo !== undefined && entryKind(adminDirInfo) === 'folder') {
+            let adminContent = ''
+            let adminExists = true
+            try {
+              const data = await sftpCall(sftp, 'readFile', adminFile)
+              adminContent = Buffer.isBuffer(data) ? data.toString('utf8') : String(data)
+            } catch (error) {
+              if (mapFsError(error) !== 'not-found') throw error
+              adminExists = false
+            }
+            const adminPresent = authorizedKeysContains(adminContent, pub)
+            if (!adminPresent) {
+              const addition = authorizedKeyAddition(adminContent, publicKeyEntry(pub, connection))
+              if (addition !== '') await sftpCall(sftp, 'appendFile', adminFile, Buffer.from(addition, 'utf8'))
+            }
+            const acl = await setWindowsAdminKeyAcl(client, adminFile)
+            administrator = { added: !adminPresent, present: adminPresent, file: adminFile, existed: adminExists, acl }
+          } else {
+            administrator = { skipped: true, reason: 'administrators-authorized-keys-folder-missing' }
+          }
+        }
+      } catch (error) {
+        administrator = { error: error && error.message ? error.message : String(error) }
+      }
+    }
+    return {
+      ok: true,
+      added: !present || administrator?.added === true,
+      present: present || administrator?.present === true,
+      file,
+      platform,
+      administrator,
+    }
   } finally {
     try { sftp.end() } catch { /* already closed */ }
   }
@@ -950,6 +1093,7 @@ async function bootstrapKey(id, body) {
       state: 'connected',
       keyAdded: install.added === true,
       alreadyPresent: install.present === true,
+      platform: install.platform,
     }
   }
   if (result && result.needsHostKey) {
@@ -963,6 +1107,7 @@ async function bootstrapKey(id, body) {
       storedFingerprint: result.storedFingerprint,
       keyAdded: install.added === true,
       alreadyPresent: install.present === true,
+      platform: install.platform,
     }
   }
   const passphraseProblem = result && (result.reason === 'passphrase' || result.error === 'passphrase')
@@ -973,6 +1118,7 @@ async function bootstrapKey(id, body) {
     message: result?.message || '',
     keyAdded: install.added === true,
     alreadyPresent: install.present === true,
+    platform: install.platform,
   }
 }
 
@@ -988,12 +1134,20 @@ async function disconnect(id) {
   closeTerminalsOf(id)
   const record = recordFor(id)
   record.manual = true
+  // Invalidate any in-flight attempt before ending its client: its error or
+  // ready event must not revive the session after the user disconnected.
+  record.attemptId = (Number.isInteger(record.attemptId) ? record.attemptId : 0) + 1
   clearReconnect(record)
   record.attempts = 0
-  if (record.client) {
-    try { record.client.end() } catch { /* already closed */ }
-    record.client = undefined
+  const clients = new Set()
+  if (record.client) clients.add(record.client)
+  if (record.attemptClient) clients.add(record.attemptClient)
+  record.client = undefined
+  record.attemptClient = undefined
+  for (const client of clients) {
+    try { client.end() } catch { /* already closed */ }
   }
+  cancelPendingSudo(id, 'not-connected', 'SSH-сессия закрыта')
   record.state = 'idle'
   record.message = ''
   record.reason = ''
@@ -2725,6 +2879,9 @@ export const __internals = {
   publicKeyEntry,
   friendlyError,
   bootstrapKey,
+  ensureAuthorizedKey,
+  attemptSession,
+  disconnect,
   generateKey,
   importKey,
   create,
@@ -2744,6 +2901,8 @@ export const __internals = {
   resolveRemotePath,
   homePlatform,
   parseWindowsDriveList,
+  parseWindowsBootstrapInfo,
+  windowsAdministratorsKeysFile,
   decodeRemoteFile,
   encodeRemoteFile,
   textFingerprint,

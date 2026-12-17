@@ -135,7 +135,7 @@ foreach ($name in $checks) {
 }
 
 if (-not $SkipTests) {
-  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ui-state.mjs', 'test-ssh-unload.mjs', 'test-ssh-terminal.mjs', 'test-ssh-paths.mjs', 'test-ssh-binding.mjs', 'test-ssh-agent.mjs', 'test-ssh-text.mjs', 'test-secret-redaction.mjs', 'test-agent-log.mjs', 'test-copy.mjs', 'test-ssh-update.mjs', 'test-ssh-bootstrap.mjs', 'test-i18n.mjs', 'test-consent.mjs')) {
+  foreach ($test in @('test-migrations.mjs', 'test-roots.mjs', 'test-roots-host.mjs', 'test-ui-state.mjs', 'test-ssh-unload.mjs', 'test-ssh-terminal.mjs', 'test-ssh-paths.mjs', 'test-ssh-binding.mjs', 'test-ssh-agent.mjs', 'test-ssh-text.mjs', 'test-secret-redaction.mjs', 'test-agent-log.mjs', 'test-copy.mjs', 'test-ssh-update.mjs', 'test-ssh-bootstrap.mjs', 'test-ssh-disconnect.mjs', 'test-ssh-session-enter.mjs', 'test-i18n.mjs', 'test-consent.mjs')) {
     & $node (Join-Path $repoRoot ('scripts\' + $test))
     if ($LASTEXITCODE -ne 0) {
       Restore-Build

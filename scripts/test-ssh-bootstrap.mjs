@@ -11,7 +11,7 @@ const BLOB_OTHER = 'AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
 try {
   const { __internals } = await import('../src/ssh-host.js')
-  const { splitPublicKey, authorizedKeysContains, appendAuthorizedKey, publicKeyEntry, friendlyError, handle } = __internals
+  const { splitPublicKey, authorizedKeysContains, appendAuthorizedKey, publicKeyEntry, friendlyError, handle, ensureAuthorizedKey, parseWindowsBootstrapInfo, windowsAdministratorsKeysFile } = __internals
 
   const ours = splitPublicKey(`ssh-ed25519 ${BLOB_OURS} panda@host`)
   assert.equal(ours.type, 'ssh-ed25519')
@@ -45,6 +45,110 @@ try {
 
   assert.equal(publicKeyEntry({ type: 'ssh-ed25519', blob: BLOB_OURS, comment: '' }, { user: 'panda', host: 'h' }), `ssh-ed25519 ${BLOB_OURS} panda@h`)
   assert.equal(publicKeyEntry({ type: 'ssh-ed25519', blob: BLOB_OURS, comment: 'a\nb' }, { user: 'panda', host: 'h' }), `ssh-ed25519 ${BLOB_OURS} a b`)
+
+  // Windows OpenSSH keeps administrators' keys outside the profile. The
+  // bootstrap reads the account's ProgramData path and the Administrators SID
+  // from the password session, then appends and fixes ACLs for that file too.
+  assert.deepEqual(
+    parseWindowsBootstrapInfo('\uFEFF {"admin":true,"programData":"C:\\\\ProgramData"}\r\n'),
+    { admin: true, programData: 'C:/ProgramData' },
+  )
+  assert.deepEqual(
+    parseWindowsBootstrapInfo('{"admin":false,"programData":"D:\\\\ProgramData\\\\"}'),
+    { admin: false, programData: 'D:/ProgramData' },
+  )
+  assert.deepEqual(parseWindowsBootstrapInfo('{"admin":true,"programData":""}'), { admin: true, programData: '' })
+  assert.equal(parseWindowsBootstrapInfo('not json'), undefined)
+  assert.equal(windowsAdministratorsKeysFile('C:/ProgramData'), 'C:/ProgramData/ssh/administrators_authorized_keys')
+  assert.equal(windowsAdministratorsKeysFile(''), 'C:/ProgramData/ssh/administrators_authorized_keys')
+
+  // Windows administrators get one append-only copy in ProgramData as well as
+  // the regular profile file; the ACL command must target that file explicitly.
+  function fakeWindowsClient({ admin, adminFile }) {
+    const userFile = 'C:/Users/pasha/.ssh/authorized_keys'
+    const adminKeys = 'C:/ProgramData/ssh/administrators_authorized_keys'
+    const files = new Map([[userFile, '']])
+    if (adminFile !== undefined) files.set(adminKeys, adminFile)
+    const directories = new Set(['C:/Users/pasha/.ssh', 'C:/ProgramData/ssh'])
+    const commands = []
+    const notFound = () => Object.assign(new Error('No such file'), { code: 2 })
+    const sftp = {
+      end() {},
+      realpath(_path, callback) { callback(null, 'C:/Users/pasha') },
+      stat(path, callback) {
+        if (directories.has(path)) callback(null, { isDirectory: () => true, isSymbolicLink: () => false })
+        else if (files.has(path)) callback(null, { isDirectory: () => false, isSymbolicLink: () => false })
+        else callback(notFound())
+      },
+      readFile(path, callback) {
+        if (files.has(path)) callback(null, Buffer.from(files.get(path), 'utf8'))
+        else callback(notFound())
+      },
+      appendFile(path, data, callback) {
+        files.set(path, (files.get(path) || '') + Buffer.from(data).toString('utf8'))
+        callback(null)
+      },
+      chmod(_path, _mode, callback) { callback(null) },
+    }
+    const client = {
+      sftp(callback) { callback(null, sftp) },
+      exec(command, callback) {
+        commands.push(command)
+        let stdout = ''
+        if (command.includes('whoami /groups')) {
+          stdout = JSON.stringify({ admin, programData: 'C:\\ProgramData' })
+        } else if (command.includes('icacls')) {
+          stdout = 'Successfully processed 1 files; Failed processing 0 files\r\n'
+        } else {
+          callback(new Error('unexpected remote command'))
+          return
+        }
+        const channel = {
+          stderr: { on() {} },
+          on(event, handler) {
+            if (event === 'data') setImmediate(() => handler(Buffer.from(stdout, 'utf8')))
+            if (event === 'close') setImmediate(() => handler(0))
+          },
+          write() {},
+          end() {},
+          close() {},
+        }
+        setImmediate(() => callback(null, channel))
+      },
+    }
+    return { client, files, commands, userFile, adminKeys }
+  }
+
+  const oursPub = splitPublicKey(`ssh-ed25519 ${BLOB_OURS} panda@host`)
+  const adminRun = fakeWindowsClient({ admin: true, adminFile: 'ssh-rsa OLD other\r\n' })
+  const firstAdmin = await ensureAuthorizedKey(adminRun.client, { user: 'pasha', host: 'h' }, oursPub)
+  assert.equal(firstAdmin.ok, true)
+  assert.equal(firstAdmin.platform, 'windows')
+  assert.equal(firstAdmin.added, true)
+  assert.equal(firstAdmin.administrator.added, true)
+  assert.equal(firstAdmin.administrator.acl, true)
+  assert.equal(adminRun.commands.length, 2)
+  assert.match(adminRun.commands[1], /administrators_authorized_keys/u)
+  assert.match(adminRun.commands[1], /S-1-5-32-544/u)
+  assert.match(adminRun.commands[1], /S-1-5-18/u)
+  const adminContent = adminRun.files.get(adminRun.adminKeys)
+  assert.equal(adminContent.startsWith('ssh-rsa OLD other\r\n'), true)
+  assert.equal(authorizedKeysContains(adminContent, oursPub), true)
+  assert.equal(authorizedKeysContains(adminRun.files.get(adminRun.userFile), oursPub), true)
+  const secondAdmin = await ensureAuthorizedKey(adminRun.client, { user: 'pasha', host: 'h' }, oursPub)
+  assert.equal(secondAdmin.added, false)
+  assert.equal(secondAdmin.present, true)
+  assert.equal(secondAdmin.administrator.present, true)
+  assert.equal(adminRun.files.get(adminRun.adminKeys).split(BLOB_OURS).length - 1, 1)
+  assert.equal(adminRun.files.get(adminRun.userFile).split(BLOB_OURS).length - 1, 1)
+
+  const standardRun = fakeWindowsClient({ admin: false })
+  const standard = await ensureAuthorizedKey(standardRun.client, { user: 'pasha', host: 'h' }, oursPub)
+  assert.equal(standard.ok, true)
+  assert.equal(standard.platform, 'windows')
+  assert.equal(standard.administrator, undefined)
+  assert.equal(standardRun.files.has(standardRun.adminKeys), false)
+  assert.equal(standardRun.commands.length, 1)
 
   // Key and passphrase failures are not confused with a rejected key.
   assert.equal(friendlyError(new Error('Encrypted private OpenSSH key detected, but no passphrase given')).code, 'passphrase')

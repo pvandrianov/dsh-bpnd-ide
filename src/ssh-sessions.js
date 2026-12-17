@@ -60,6 +60,23 @@ export function requestSshConnect(connectionId) {
   return requestConnectHandler(connectionId)
 }
 
+/**
+ * Enter in a text field of the add/edit SSH connection dialog submits the
+ * same way as its primary button. Buttons, file pickers, links and textareas
+ * keep their own Enter behaviour; held keys and IME composition do not submit.
+ */
+export function isAddDialogSubmitKey(event) {
+  if (event === null || typeof event !== 'object') return false
+  if (event.key !== 'Enter' || event.isComposing === true || event.repeat === true) return false
+  if (event.keyCode === 229) return false
+  const target = event.target
+  if (target !== null && typeof target === 'object' && typeof target.closest === 'function'
+    && target.closest('button, input[type="file"], textarea, a') !== null) {
+    return false
+  }
+  return true
+}
+
 export function startSshSessions(ctx, translate) {
   if (typeof document === 'undefined' || !document.body) return undefined
   const t = typeof translate === 'function' ? translate : (key) => key
@@ -190,6 +207,12 @@ export function startSshSessions(ctx, translate) {
       passphrase: 'sshErrPassphrase',
     }
     if (result.reason && reasonMap[result.reason]) return t(reasonMap[result.reason])
+    if (result.platform === 'windows'
+      && (result.error === 'key-not-accepted' || result.error === 'key-present-not-accepted')) {
+      return t(result.error === 'key-not-accepted'
+        ? 'sshErrKeyNotAcceptedWindows'
+        : 'sshErrKeyPresentNotAcceptedWindows')
+    }
     const codeMap = {
       'bridge-unavailable': 'sshErrBridge',
       forbidden: 'sshErrForbidden',
@@ -1258,6 +1281,11 @@ export function startSshSessions(ctx, translate) {
       addDialogEl.addEventListener('click', (event) => { if (event.target === addDialogEl) closeAddDialog() })
       addDialogEl.addEventListener('change', (event) => {
         if (event.target && (event.target.name === 'auth' || event.target.name === 'key-mode')) syncAddKeyRows()
+      })
+      addDialogEl.addEventListener('keydown', (event) => {
+        if (!isAddDialogSubmitKey(event)) return
+        event.preventDefault()
+        void saveAddDialog()
       })
     }
 

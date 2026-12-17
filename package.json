@@ -1,11 +1,11 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.92.6",
+  "version": "0.92.7",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ui-state.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-terminal.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-agent.mjs && node scripts/test-ssh-text.mjs && node scripts/test-secret-redaction.mjs && node scripts/test-agent-log.mjs && node scripts/test-copy.mjs && node scripts/test-ssh-update.mjs && node scripts/test-ssh-bootstrap.mjs && node scripts/test-i18n.mjs && node scripts/test-consent.mjs"
+    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ui-state.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-terminal.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-agent.mjs && node scripts/test-ssh-text.mjs && node scripts/test-secret-redaction.mjs && node scripts/test-agent-log.mjs && node scripts/test-copy.mjs && node scripts/test-ssh-update.mjs && node scripts/test-ssh-bootstrap.mjs && node scripts/test-ssh-disconnect.mjs && node scripts/test-ssh-session-enter.mjs && node scripts/test-i18n.mjs && node scripts/test-consent.mjs"
   },
   "exports": {
     ".": "./index.js",
