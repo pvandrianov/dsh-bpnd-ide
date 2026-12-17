@@ -7318,14 +7318,23 @@ window.__ModuleLoader__.load({
       const [agentLog, setAgentLog] = useState([])
       const [agentLogTitles, setAgentLogTitles] = useState({})
       // Terminal tabs use the same connection titles as the Agent commands
-      // tabs. Every tab keeps the bare connection title, even when several
-      // tabs share one SSH connection.
+      // tabs. One tab keeps the bare title; more than one on the same SSH
+      // connection adds (2), (3), ... in the order of the open tabs.
       const terminalLabels = useMemo(() => {
+        const totals = new Map()
+        for (const term of terminals) {
+          totals.set(term.connectionId, (totals.get(term.connectionId) ?? 0) + 1)
+        }
+        const ranks = new Map()
         const labels = new Map()
         for (const term of terminals) {
+          const rank = (ranks.get(term.connectionId) ?? 0) + 1
+          ranks.set(term.connectionId, rank)
           const title = agentLogTitles[term.connectionId] ?? term.title ?? t('terminalTitle')
           const base = String(title).trim() || t('terminalTitle')
-          labels.set(term.key, base)
+          labels.set(term.key, (totals.get(term.connectionId) ?? 0) > 1 && rank > 1
+            ? `${base} (${rank})`
+            : base)
         }
         return labels
       }, [terminals, agentLogTitles, t])
