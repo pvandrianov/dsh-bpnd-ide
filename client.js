@@ -915,6 +915,19 @@ ${L}`},au=S=>{let C=Bl.filter(L=>L!==null&&typeof L=="object"&&L.connectionId===
          with one empty row, like the local tree's tail. */
       .bpnd-attached-ssh { flex: 0 0 auto; }
       .bpnd-attached-ssh.is-open { flex: 1 0 auto; }
+      /* The empty tail and the gap up to the next separator still belong to
+         the block visually, so hovering there must keep its actions shown. */
+      .bpnd-attached-root, .bpnd-attached-ssh { position: relative; }
+      .bpnd-attached-ssh::after,
+      .bpnd-attached-root:has(+ .bpnd-attached-root)::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1em;
+        height: 1em;
+        z-index: 1;
+      }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
       /* Match the top offset of the local workspace header: the SSH title row
          starts half an em below its separator, as the local one does from the
