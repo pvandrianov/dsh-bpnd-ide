@@ -778,6 +778,7 @@ ${L}`},nu=S=>{let C=Dl.filter(L=>L!==null&&typeof L=="object"&&L.connectionId===
       .bpnd-term-slot.is-active { display: block; }
       .bpnd-term-host { width: 100%; height: 100%; }
       .bpnd-term-host .xterm { height: 100%; }
+      .bpnd-term-host .xterm .xterm-viewport { background-color: transparent; }
       .bpnd-statusbar { flex: 0 0 auto; display: flex; align-items: center; box-sizing: border-box; height: 2em; padding: 0 .9em; border-top: 1px solid rgba(127,127,127,.2); background: rgba(127,127,127,.04); overflow: hidden; white-space: nowrap; font-size: .7em; }
       .bpnd-status-msg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .bpnd-status-action { flex: 0 0 auto; margin-left: .6em; border: 0; border-radius: .3em; background: transparent; color: var(--bpnd-accent, #70a8ff); font: inherit; padding: .08em .45em; cursor: pointer; }
