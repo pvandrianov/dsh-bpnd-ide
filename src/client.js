@@ -3933,7 +3933,7 @@ window.__ModuleLoader__.load({
     }
 
     /** A transient inline row for creating one file or folder. */
-    function CreateRow({ kind, depth, defaultName, busy, onCommit, onCancel, theme = ICON_THEME_COLOR, dark = false }) {
+    function CreateRow({ kind, depth, defaultName, busy, onCommit, onCancel, theme = ICON_THEME_COLOR, dark = false, rowClass = 'bpnd-row is-editing' }) {
       const inputRef = useRef(null)
       const committing = useRef(false)
 
@@ -3961,7 +3961,7 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', {
-        className: 'bpnd-row is-editing',
+        className: rowClass,
         style: { paddingLeft: `${(10 + depth * (theme === ICON_THEME_VSCODE ? 11 : 14)) / BASE_PX}em` },
         role: 'treeitem',
       },
@@ -4129,6 +4129,10 @@ window.__ModuleLoader__.load({
       const [rootMenu, setRootMenu] = useState(null)
       const rootMenuRef = useRef(null)
       const [detachDialog, setDetachDialog] = useState(null)
+      const [creating, setCreating] = useState(null)
+      const [renaming, setRenaming] = useState(null)
+      const [deleteDialog, setDeleteDialog] = useState(null)
+      const [clipboard, setClipboard] = useState(null)
       const alive = useRef(true)
 
       useEffect(() => {
@@ -4367,6 +4371,131 @@ window.__ModuleLoader__.load({
         await persist(next)
       }
 
+      const openAttachedMenu = (event, root, path, isDir, name, isRoot = false) => {
+        event.preventDefault()
+        event.stopPropagation()
+        setRootMenu({
+          rootId: root.id,
+          id: root.id,
+          alias: root.alias,
+          name,
+          path,
+          isDir,
+          isRoot,
+          writable: root.writable === true,
+          x: event.clientX,
+          y: event.clientY,
+        })
+      }
+
+      const startAttachedCreate = (root, kind, dir) => {
+        setRootMenu(null)
+        setExpanded((prev) => new Set(prev).add(dir))
+        if (children.get(dir) === undefined) void loadDir(dir)
+        setCreating({ rootId: root.id, dir, kind, busy: false, error: '' })
+      }
+
+      const submitAttachedCreate = async (name) => {
+        if (creating === null || creating.busy) return
+        const nextName = String(name ?? '').trim()
+        if (nextName === '') {
+          setCreating((prev) => prev === null ? prev : { ...prev, error: 'invalidName' })
+          return
+        }
+        const current = creating
+        setCreating((prev) => prev === null ? prev : { ...prev, busy: true, error: '' })
+        const result = await runFileAction(remote, sessionId, {
+          kind: current.kind,
+          name: nextName,
+          dir: current.dir,
+        }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          setCreating((prev) => prev === null ? prev : {
+            ...prev,
+            busy: false,
+            error: createErrorKey(result?.code),
+          })
+          return
+        }
+        setCreating(null)
+        await loadDir(current.dir)
+      }
+
+      const submitAttachedRename = async (name) => {
+        if (renaming === null || renaming.busy) return
+        const nextName = String(name ?? '').trim()
+        if (nextName === '') {
+          setRenaming((prev) => prev === null ? prev : { ...prev, error: 'invalidName' })
+          return
+        }
+        const current = renaming
+        setRenaming((prev) => prev === null ? prev : { ...prev, busy: true, error: '' })
+        const result = await runFileAction(remote, sessionId, {
+          action: 'rename',
+          path: current.path,
+          name: nextName,
+        }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          setRenaming((prev) => prev === null ? prev : {
+            ...prev,
+            busy: false,
+            error: renameErrorKey(result?.code),
+          })
+          return
+        }
+        setRenaming(null)
+        const root = roots.find((entry) => entry.id === current.rootId)
+        if (root !== undefined) refreshRoot(root)
+      }
+
+      const beginAttachedDelete = (root, menu) => {
+        setRootMenu(null)
+        setDeleteDialog({
+          rootId: root.id,
+          path: menu.path,
+          name: menu.name,
+          busy: false,
+          error: '',
+        })
+      }
+
+      const confirmAttachedDelete = async () => {
+        if (deleteDialog === null || deleteDialog.busy) return
+        const current = deleteDialog
+        setDeleteDialog((prev) => prev === null ? prev : { ...prev, busy: true, error: '' })
+        const result = await runFileAction(remote, sessionId, { action: 'delete', path: current.path }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          setDeleteDialog((prev) => prev === null ? prev : {
+            ...prev,
+            busy: false,
+            error: deleteErrorKey(result?.code),
+          })
+          return
+        }
+        setDeleteDialog(null)
+        const root = roots.find((entry) => entry.id === current.rootId)
+        if (root !== undefined) refreshRoot(root)
+      }
+
+      const pasteAttached = async (root, dir) => {
+        setRootMenu(null)
+        if (clipboard === null || clipboard.rootId !== root.id || !root.writable) return
+        const result = await runFileAction(remote, sessionId, {
+          action: 'paste',
+          mode: clipboard.mode,
+          path: clipboard.path,
+          dir,
+          onExists: 'rename',
+        }, ATTACH_TIMEOUT)
+        if (!result?.ok) {
+          setError(pasteErrorKey(result?.code))
+          return
+        }
+        if (clipboard.mode === 'cut') setClipboard(null)
+        refreshRoot(root)
+        if (expanded.has(dir)) void loadDir(dir)
+      }
+
       // The tree menu asks for a chooser by bumping this serial; the picker
       // itself lives here because the chosen folder is attached by this block.
       useEffect(() => {
@@ -4421,23 +4550,67 @@ window.__ModuleLoader__.load({
         return node === null ? null : h('span', { className: 'bpnd-att-icon' }, node)
       }
 
-      const renderEntries = (dir, depth) => {
+      const renderEntries = (root, dir, depth) => {
         const entries = children.get(dir)
-        if (entries === undefined) return null
         const indent = (level) => pxEm(10 + level * (iconTheme === ICON_THEME_VSCODE ? 11 : 14))
-        if (entries.length === 0) {
-          return h('div', {
+        const pendingCreate = creating !== null && creating.rootId === root.id && creating.dir === dir
+        const createRow = pendingCreate ? h(CreateRow, {
+          key: `attach-create:${root.id}:${dir}:${creating.kind}`,
+          kind: creating.kind,
+          depth,
+          defaultName: uniqueEntryName(creating.kind === 'folder' ? t('newFolder') : t('newFile'), entries ?? []),
+          busy: creating.busy,
+          onCommit: (name) => { void submitAttachedCreate(name) },
+          onCancel: () => { if (!creating.busy) setCreating(null) },
+          theme: iconTheme,
+          dark,
+          rowClass: 'bpnd-att-row is-editing',
+        }) : null
+        if (entries === undefined) return createRow === null ? null : [createRow]
+        const rows = []
+        if (createRow !== null) rows.push(createRow)
+        if (pendingCreate && creating.error !== '') {
+          rows.push(h('div', {
+            key: `attach-create-error:${root.id}:${dir}`,
+            className: 'bpnd-att-note is-error',
+            style: { paddingLeft: indent(depth) },
+          }, uiText(t, creating.error)))
+        }
+        if (entries.length === 0 && createRow === null) {
+          rows.push(h('div', {
             key: `${dir}::empty`,
             className: 'bpnd-att-note',
             style: { paddingLeft: indent(depth) },
-          }, t('emptyFolder'))
+          }, t('emptyFolder')))
         }
-        return entries.map((entry) => {
+        for (const entry of entries) {
           const path = joinFsPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(path)
           const hidden = entry.name.startsWith('.')
-          return h(React.Fragment, { key: path },
+          if (renaming !== null && renaming.rootId === root.id && renaming.path === path) {
+            rows.push(h(CreateRow, {
+              key: `attach-rename:${root.id}:${path}`,
+              kind: isDir ? 'folder' : 'file',
+              depth,
+              defaultName: renaming.name,
+              busy: renaming.busy,
+              onCommit: (name) => { void submitAttachedRename(name) },
+              onCancel: () => { if (!renaming.busy) setRenaming(null) },
+              theme: iconTheme,
+              dark,
+              rowClass: 'bpnd-att-row is-editing',
+            }))
+            if (renaming.error !== '') {
+              rows.push(h('div', {
+                key: `attach-rename-error:${root.id}:${path}`,
+                className: 'bpnd-att-note is-error',
+                style: { paddingLeft: indent(depth) },
+              }, uiText(t, renaming.error)))
+            }
+            continue
+          }
+          rows.push(h(React.Fragment, { key: path },
             h('div', {
               className: 'bpnd-att-row',
               style: { paddingLeft: indent(depth) },
@@ -4445,6 +4618,7 @@ window.__ModuleLoader__.load({
               role: isDir ? 'treeitem' : undefined,
               'aria-expanded': isDir ? isOpen : undefined,
               onClick: isDir ? () => toggle(path) : undefined,
+              onContextMenu: (event) => openAttachedMenu(event, root, path, isDir, entry.name, false),
             },
               chevronFor(isDir, isOpen),
               iconFor(entry.name, isDir, hidden),
@@ -4453,10 +4627,12 @@ window.__ModuleLoader__.load({
                 style: hidden ? { opacity: hiddenEntryOpacity(iconTheme) } : undefined,
               }, entry.name),
             ),
-            isDir && isOpen ? renderEntries(path, depth + 1) : null,
-          )
-        })
+            isDir && isOpen ? renderEntries(root, path, depth + 1) : null,
+          ))
+        }
+        return rows
       }
+
 
       const hasContent = roots.length > 0 || attaching || error !== '' || hint !== ''
       if (!hasContent) return null
@@ -4480,11 +4656,7 @@ window.__ModuleLoader__.load({
               role: 'treeitem',
               'aria-expanded': isOpen,
               onClick: () => toggle(root.path),
-              onContextMenu: (event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                setRootMenu({ id: root.id, alias: root.alias, name: displayNameOf(root.path), writable: root.writable, x: event.clientX, y: event.clientY })
-              },
+              onContextMenu: (event) => openAttachedMenu(event, root, root.path, true, displayNameOf(root.path), true),
             },
               chevronFor(true, isOpen),
               iconFor(root.alias, true),
@@ -4493,8 +4665,35 @@ window.__ModuleLoader__.load({
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
                 title: root.writable ? t('attachWritableHint') : t('attachReadOnlyHint'),
               }, root.writable ? t('attachWritable') : t('readOnly')),
+              h('div', {
+                className: 'bpnd-att-actions',
+                onClick: (event) => event.stopPropagation(),
+              },
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-menu-btn',
+                  title: root.writable ? t('newFile') : t('readOnly'),
+                  'aria-label': t('newFile'),
+                  disabled: !root.writable,
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    startAttachedCreate(root, 'file', root.path)
+                  },
+                }, h(NewFileIcon)),
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-menu-btn',
+                  title: root.writable ? t('newFolder') : t('readOnly'),
+                  'aria-label': t('newFolder'),
+                  disabled: !root.writable,
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    startAttachedCreate(root, 'folder', root.path)
+                  },
+                }, h(NewFolderIcon)),
+              ),
             ),
-            isOpen ? renderEntries(root.path, 1) : null,
+            isOpen ? renderEntries(root, root.path, 1) : null,
           )
         }),
         attaching || error !== '' || hint !== '' ? h(React.Fragment, null,
@@ -4523,42 +4722,129 @@ window.__ModuleLoader__.load({
           error === '' ? null : h('div', { className: 'bpnd-att-error' }, uiText(t, error)),
           hint === '' ? null : h('div', { className: 'bpnd-att-hint' }, uiText(t, hint)),
         ) : null,
-        rootMenu === null ? null : h('div', {
-          ref: rootMenuRef,
-          className: 'bpnd-menu bpnd-ctx-menu',
-          role: 'menu',
-          style: { left: `${rootMenu.x}px`, top: `${rootMenu.y}px` },
-        },
-          h('button', {
-            type: 'button', role: 'menuitemcheckbox',
-            'aria-checked': rootMenu.writable === true,
-            className: 'bpnd-menu-item',
-            onClick: () => { void toggleWritable(rootMenu.id) },
+        rootMenu === null ? null : (() => {
+          const root = roots.find((entry) => entry.id === rootMenu.rootId)
+          if (root === undefined) return null
+          const writable = root.writable === true
+          const isDir = rootMenu.isDir === true
+          const canPaste = isDir && writable && clipboard !== null && clipboard.rootId === root.id
+          const disabledTitle = writable ? undefined : t('readOnly')
+          const copyItem = () => {
+            setRootMenu(null)
+            setClipboard({
+              mode: 'copy',
+              rootId: root.id,
+              path: rootMenu.path,
+              name: rootMenu.name,
+            })
+          }
+          const cutItem = () => {
+            setRootMenu(null)
+            setClipboard({
+              mode: 'cut',
+              rootId: root.id,
+              path: rootMenu.path,
+              name: rootMenu.name,
+            })
+          }
+          return h('div', {
+            ref: rootMenuRef,
+            className: 'bpnd-menu bpnd-ctx-menu',
+            role: 'menu',
+            style: { left: `${rootMenu.x}px`, top: `${rootMenu.y}px` },
           },
-            h('span', { className: 'bpnd-menu-check' }, rootMenu.writable ? '✓' : ''),
-            h('span', null, t('attachAllowWrite')),
-          ),
-          h('button', {
-            type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-            onClick: () => {
-              const root = roots.find((entry) => entry.id === rootMenu.id)
-              if (root === undefined) setRootMenu(null)
-              else refreshRoot(root)
-            },
-          },
-            h('span', { className: 'bpnd-menu-check' }),
-            h('span', null, t('refresh')),
-          ),
-          h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-          h('button', {
-            type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-            onClick: () => {
-              const menu = rootMenu
-              setRootMenu(null)
-              setDetachDialog({ id: menu.id, name: menu.name })
-            },
-          }, t('attachDetach')),
-        ),
+            isDir ? h(React.Fragment, null,
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: disabledTitle,
+                disabled: !writable,
+                onClick: () => {
+                  if (writable) startAttachedCreate(root, 'file', rootMenu.path)
+                },
+              }, t('newFile')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: disabledTitle,
+                disabled: !writable,
+                onClick: () => {
+                  if (writable) startAttachedCreate(root, 'folder', rootMenu.path)
+                },
+              }, t('newFolder')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: canPaste ? undefined : disabledTitle,
+                disabled: !canPaste,
+                onClick: () => { void pasteAttached(root, rootMenu.path) },
+              }, t('paste')),
+            ) : null,
+            isDir && !rootMenu.isRoot ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
+            !rootMenu.isRoot ? h(React.Fragment, null,
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: copyItem,
+              }, t('copy')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: disabledTitle,
+                disabled: !writable,
+                onClick: cutItem,
+              }, t('cut')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: disabledTitle,
+                disabled: !writable,
+                onClick: () => {
+                  setRootMenu(null)
+                  setRenaming({
+                    rootId: root.id,
+                    path: rootMenu.path,
+                    name: rootMenu.name,
+                    busy: false,
+                    error: '',
+                  })
+                },
+              }, t('rename')),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                title: disabledTitle,
+                disabled: !writable,
+                onClick: () => beginAttachedDelete(root, rootMenu),
+              }, t('delete')),
+            ) : null,
+            isDir && rootMenu.isRoot ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
+            rootMenu.isRoot ? h(React.Fragment, null,
+              h('button', {
+                type: 'button', role: 'menuitemcheckbox',
+                'aria-checked': writable,
+                className: 'bpnd-menu-item',
+                onClick: () => { void toggleWritable(rootMenu.id) },
+              },
+                h('span', { className: 'bpnd-menu-check' }, writable ? '✓' : ''),
+                h('span', null, t('attachAllowWrite')),
+              ),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const menuRoot = roots.find((entry) => entry.id === rootMenu.rootId)
+                  if (menuRoot === undefined) setRootMenu(null)
+                  else refreshRoot(menuRoot)
+                },
+              },
+                h('span', { className: 'bpnd-menu-check' }),
+                h('span', null, t('refresh')),
+              ),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  const menu = rootMenu
+                  setRootMenu(null)
+                  setDetachDialog({ id: menu.id, name: menu.name })
+                },
+              }, t('attachDetach')),
+            ) : null,
+          )
+        })(),
         detachDialog === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
           onMouseDown: (event) => {
@@ -4581,6 +4867,31 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn',
                 onClick: () => setDetachDialog(null),
+              }, t('cancel')),
+            ),
+          ),
+        ),
+        deleteDialog === null ? null : h('div', {
+          className: 'bpnd-dialog-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !deleteDialog.busy) setDeleteDialog(null)
+          },
+        },
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('deleteTitle')),
+            h('div', { className: 'bpnd-dialog-sub' }, deleteDialog.path),
+            h('div', { className: 'bpnd-dialog-warning' }, t('sshEntryDeleteText')),
+            deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, uiText(t, deleteDialog.error)),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-danger',
+                disabled: deleteDialog.busy,
+                onClick: () => { void confirmAttachedDelete() },
+              }, t('delete')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                disabled: deleteDialog.busy,
+                onClick: () => setDeleteDialog(null),
               }, t('cancel')),
             ),
           ),
@@ -5031,14 +5342,15 @@ window.__ModuleLoader__.load({
         else void load(id, rootPath || binding.root || '')
       }
 
-      const submitEdit = async () => {
+      const submitEdit = async (value) => {
         if (edit === null || edit.busy) return
-        const name = edit.name.trim()
+        const name = String(value ?? edit.name ?? '').trim()
         if (name === '' || name === '.' || name === '..' || /[\\/\u0000]/u.test(name)) {
           setEdit((prev) => prev === null ? prev : { ...prev, error: 'invalidName' })
           return
         }
         const source = edit.path
+        const previousMode = edit.mode
         const dir = edit.mode === 'rename' ? parentDirOf(source) : edit.dir
         const target = joinFsPath(dir, name)
         const request = edit.mode === 'rename'
@@ -5053,6 +5365,12 @@ window.__ModuleLoader__.load({
           return
         }
         setEdit(null)
+        if (previousMode === 'rename' && typeof renameDocs === 'function') {
+          renameDocs(sshPathOf(id, source), sshPathOf(id, target))
+        }
+        if (previousMode === 'file' && typeof onOpen === 'function') {
+          onOpen(sshPathOf(id, target))
+        }
         setActivePath('')
         setExpanded((prev) => {
           const next = new Set(prev)
@@ -5099,6 +5417,17 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const startCreating = (mode, dir) => {
+        setMenu(null)
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          next.add(keyOf(id, dir))
+          return next
+        })
+        if (children.get(keyOf(id, dir)) === undefined) void load(id, dir)
+        setEdit({ mode, dir, path: '', name: '', busy: false, error: '' })
+      }
+
       const detach = async () => {
         if (typeof onDetach !== 'function') return
         const detached = await onDetach(binding.connectionId)
@@ -5134,22 +5463,72 @@ window.__ModuleLoader__.load({
 
       const renderEntries = (id, dir, depth) => {
         const entries = children.get(keyOf(id, dir))
-        if (entries === undefined) return null
-        const visibleEntries = entries.filter((entry) => visibleTreeEntry(entry, showHidden))
         const indent = (level) => pxEm(10 + level * (iconTheme === ICON_THEME_VSCODE ? 11 : 14))
-        if (visibleEntries.length === 0) {
+        const pendingCreate = edit !== null && edit.mode !== 'rename' && edit.dir === dir
+        const createRow = pendingCreate ? h(CreateRow, {
+          key: `create:${id}:${dir}:${edit.mode}`,
+          kind: edit.mode,
+          depth,
+          defaultName: uniqueEntryName(edit.mode === 'folder' ? t('newFolder') : t('newFile'), entries ?? []),
+          busy: edit.busy,
+          onCommit: (name) => {
+            setEdit((prev) => prev === null ? prev : { ...prev, name })
+            void submitEdit(name)
+          },
+          onCancel: () => { if (!edit.busy) setEdit(null) },
+          theme: iconTheme,
+          dark,
+          rowClass: 'bpnd-att-row is-editing',
+        }) : null
+        if (entries === undefined) return createRow === null ? null : [createRow]
+        const visibleEntries = entries.filter((entry) => visibleTreeEntry(entry, showHidden))
+        if (visibleEntries.length === 0 && createRow === null) {
           return h('div', {
             key: `${id}::${dir}::empty`,
             className: 'bpnd-att-note',
             style: { paddingLeft: indent(depth) },
           }, t('emptyFolder'))
         }
-        return visibleEntries.map((entry) => {
+        const rows = []
+        if (createRow !== null) rows.push(createRow)
+        if (pendingCreate && edit.error !== '') {
+          rows.push(h('div', {
+            key: `create-error:${id}:${dir}`,
+            className: 'bpnd-att-note is-error',
+            style: { paddingLeft: indent(depth) },
+          }, uiText(t, edit.error)))
+        }
+        for (const entry of visibleEntries) {
           const path = joinFsPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(keyOf(id, path))
           const hidden = entry.name.startsWith('.')
-          return h(React.Fragment, { key: `${id}:${path}` },
+          if (edit !== null && edit.mode === 'rename' && edit.path === path) {
+            rows.push(h(CreateRow, {
+              key: `rename:${id}:${path}`,
+              kind: isDir ? 'folder' : 'file',
+              depth,
+              defaultName: edit.name !== '' ? edit.name : entry.name,
+              busy: edit.busy,
+              onCommit: (name) => {
+                setEdit((prev) => prev === null ? prev : { ...prev, name })
+                void submitEdit(name)
+              },
+              onCancel: () => { if (!edit.busy) setEdit(null) },
+              theme: iconTheme,
+              dark,
+              rowClass: 'bpnd-att-row is-editing',
+            }))
+            if (edit.error !== '') {
+              rows.push(h('div', {
+                key: `rename-error:${id}:${path}`,
+                className: 'bpnd-att-note is-error',
+                style: { paddingLeft: indent(depth) },
+              }, uiText(t, edit.error)))
+            }
+            continue
+          }
+          rows.push(h(React.Fragment, { key: `${id}:${path}` },
             h('div', {
               className: 'bpnd-att-row'
                 + (dropTarget === path ? ' is-copy-target' : '')
@@ -5299,8 +5678,9 @@ window.__ModuleLoader__.load({
               }, entry.name),
             ),
             isDir && isOpen ? renderEntries(id, path, depth + 1) : null,
-          )
-        })
+          ))
+        }
+        return rows
       }
 
       const rootTarget = rootPath || binding.root || ''
@@ -5478,6 +5858,26 @@ window.__ModuleLoader__.load({
                 ? '~'
                 : (/^([A-Za-z]:)/u.exec(rootPath)?.[1] ?? '~'))
               : (sameRoot(rootPath, homePath) ? '~' : '/')) : null,
+            connected ? h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-new-file',
+              title: t('newFile'),
+              'aria-label': t('newFile'),
+              onClick: (event) => {
+                event.stopPropagation()
+                startCreating('file', rootTarget)
+              },
+            }, h(NewFileIcon)) : null,
+            connected ? h('button', {
+              type: 'button',
+              className: 'bpnd-menu-btn bpnd-att-new-folder',
+              title: t('newFolder'),
+              'aria-label': t('newFolder'),
+              onClick: (event) => {
+                event.stopPropagation()
+                startCreating('folder', rootTarget)
+              },
+            }, h(NewFolderIcon)) : null,
             connected ? h('button', {
               type: 'button',
               className: 'bpnd-menu-btn bpnd-att-refresh',
@@ -5667,15 +6067,13 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
-                  setMenu(null)
-                  setEdit({ mode: 'file', dir: menu.path, path: '', name: '', busy: false, error: '' })
+                  startCreating('file', menu.path)
                 },
               }, t('newFile')),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
-                  setMenu(null)
-                  setEdit({ mode: 'folder', dir: menu.path, path: '', name: '', busy: false, error: '' })
+                  startCreating('folder', menu.path)
                 },
               }, t('newFolder')),
             ) : null,
@@ -5757,48 +6155,6 @@ window.__ModuleLoader__.load({
                 requestDelete(paths, menu.isDir)
               },
             }, t('delete')) : null,
-          ),
-        ),
-        edit === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget && !edit.busy) setEdit(null)
-          },
-        },
-          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
-            h('div', { className: 'bpnd-dialog-title' },
-              edit.mode === 'rename' ? t('rename') : edit.mode === 'file' ? t('newFile') : t('newFolder')),
-            h('input', {
-              className: 'bpnd-rename',
-              style: { width: '100%', boxSizing: 'border-box', margin: '10px 0' },
-              value: edit.name,
-              disabled: edit.busy,
-              autoFocus: true,
-              spellCheck: false,
-              onChange: (event) => {
-                const name = event.target.value
-                setEdit((prev) => prev === null ? prev : { ...prev, name, error: '' })
-              },
-              onKeyDown: (event) => {
-                if (event.key === 'Enter') { event.preventDefault(); void submitEdit() }
-                if (event.key === 'Escape' && !edit.busy) setEdit(null)
-              },
-            }),
-            edit.error === '' ? null : h('div', { className: 'bpnd-dialog-warning' }, uiText(t, edit.error)),
-            h('div', { className: 'bpnd-dialog-actions' },
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn',
-                disabled: edit.busy,
-                onClick: () => setEdit(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn is-primary',
-                disabled: edit.busy,
-                onClick: () => { void submitEdit() },
-              }, edit.mode === 'rename' ? t('save') : t('createAction')),
-            ),
           ),
         ),
         removeTargets === null ? null : h('div', {
@@ -16359,9 +16715,12 @@ window.__ModuleLoader__.load({
       .bpnd-att-row.is-selected:hover { background: rgba(112,168,255,.24); }
       .bpnd-att-row.is-root { cursor: pointer; }
       .bpnd-att-chev { width: ${pxEm(11.05)}; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--bpnd-ink-3, #81858c); }
-      .bpnd-att-chev.is-empty { visibility: hidden; }
-      .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
-      .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bpnd-att-chev.is-empty { visibility: hidden; }
+.bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
+.bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bpnd-att-actions { display: inline-flex; align-items: center; gap: ${pxEm(1)}; flex: 0 0 auto; }
+.bpnd-att-actions .bpnd-menu-btn:disabled { opacity: .35; cursor: default; }
+.bpnd-att-actions .bpnd-menu-btn:disabled:hover { background: transparent; border-color: transparent; }
       .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; color: var(--bpnd-ink-3, #81858c); }
       /* Same dot as the SSH-sessions list in the left sidebar
          (ssh-sessions.js .dot): the two markers must look identical in both
