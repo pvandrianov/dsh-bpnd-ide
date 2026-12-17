@@ -374,7 +374,6 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Tree settings',
         hiddenEntries: 'Hidden files and folders',
-        hiddenEntriesLocal: 'Local workspace',
         attachedFolders: 'Attached folders',
         attachFolder: 'Attach folder…',
         attachManual: 'Enter the path manually',
@@ -755,7 +754,6 @@ window.__ModuleLoader__.load({
         iconThemeVsCode: 'VS Code',
         treeMenu: 'Настройки дерева',
         hiddenEntries: 'Скрытые файлы и папки',
-        hiddenEntriesLocal: 'Локальный проект',
         attachedFolders: 'Подключённые папки',
         attachFolder: 'Подключить папку…',
         attachManual: 'Ввести путь вручную',
@@ -5639,8 +5637,8 @@ window.__ModuleLoader__.load({
                 onShowHiddenChange?.(!showHidden)
               },
             },
-              h('span', { className: 'bpnd-menu-check' }, showHidden ? '✓' : ''),
               h('span', null, t('hiddenEntries')),
+              h('span', { className: 'bpnd-menu-check bpnd-menu-check-after' }, showHidden ? '✓' : ''),
             ) : null,
             connected ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             h('button', {
@@ -9587,6 +9585,8 @@ window.__ModuleLoader__.load({
       const menuRef = useRef(null)
       const [treeMenu, setTreeMenu] = useState(null)
       const treeMenuRef = useRef(null)
+      const [workspaceHeaderMenu, setWorkspaceHeaderMenu] = useState(null)
+      const workspaceHeaderMenuRef = useRef(null)
       const [tabMenu, setTabMenu] = useState(null)
       const [deleteDialog, setDeleteDialog] = useState(null)
       const [renaming, setRenaming] = useState(null)
@@ -9955,6 +9955,25 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [treeMenu])
+
+      // Right-click menu of the local workspace title: hidden entries only.
+      useEffect(() => {
+        if (workspaceHeaderMenu === null) return undefined
+        const onDown = (event) => {
+          if (workspaceHeaderMenuRef.current !== null && !workspaceHeaderMenuRef.current.contains(event.target)) {
+            setWorkspaceHeaderMenu(null)
+          }
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setWorkspaceHeaderMenu(null)
+        }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [workspaceHeaderMenu])
 
       // A tab/body menu for every document: binary, image, PDF or an unreadable
       // file has no editor menu, but still needs a way to close its tab.
@@ -10405,8 +10424,21 @@ window.__ModuleLoader__.load({
       const openTreeMenu = useCallback((event) => {
         const target = event.target
         if (target instanceof Element && target.closest('.bpnd-row, button, input') !== null) return
+        if (target instanceof Element && target.closest('.bpnd-toolbar') !== null) {
+          event.preventDefault()
+          event.stopPropagation()
+          const fontSize = BASE_PX * zoom * BASE_SCALE * menuZoom
+          const width = Math.ceil(17 * fontSize + 8)
+          const height = Math.ceil(2 * fontSize + 16)
+          setTreeMenu(null)
+          setWorkspaceHeaderMenu({
+            x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
+            y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
+          })
+          return
+        }
         showTreeMenu(event, null)
-      }, [showTreeMenu])
+      }, [showTreeMenu, zoom, menuZoom])
 
       const startCreate = useCallback((kind, dir) => {
         setRenaming(null)
@@ -11192,38 +11224,6 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'bpnd-menu-item-label' }, t(ICON_THEME_LABELS[id])),
               )),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('hiddenEntries')),
-              h('button', {
-                type: 'button',
-                role: 'menuitemcheckbox',
-                'aria-checked': localShowHidden,
-                className: 'bpnd-menu-item',
-                title: t('hiddenEntriesLocal'),
-                onClick: () => setLocalShowHidden((value) => !value),
-              },
-                h('span', { className: 'bpnd-menu-check' }, localShowHidden ? '✓' : ''),
-                h('span', { className: 'bpnd-menu-item-label' }, t('hiddenEntriesLocal')),
-                h('span', { className: 'bpnd-menu-hint' }, workspaceNameOf(workspacePath ?? '')),
-              ),
-              sshTrees.map((tree) => {
-                const visible = resolveSshShowHidden(treeHidden, tree.id, tree.endpoint)
-                return h('button', {
-                  key: `hidden-tree:${tree.id}`,
-                  type: 'button',
-                  role: 'menuitemcheckbox',
-                  'aria-checked': visible,
-                  className: 'bpnd-menu-item',
-                  title: tree.endpoint === '' ? tree.title : `${tree.title} — ${tree.endpoint}`,
-                  onClick: () => setSshShowHidden(tree.id, tree.endpoint, !visible),
-                },
-                  h('span', { className: 'bpnd-menu-check' }, visible ? '✓' : ''),
-                  h('span', { className: 'bpnd-menu-item-label' }, tree.title),
-                  tree.endpoint === ''
-                    ? null
-                    : h('span', { className: 'bpnd-menu-hint' }, tree.endpoint),
-                )
-              }),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -11517,6 +11517,26 @@ window.__ModuleLoader__.load({
                 onClick: () => setSshAttach(null),
               }, t('cancel')),
             ),
+          ),
+        ),
+        workspaceHeaderMenu === null ? null : h('div', {
+          ref: workspaceHeaderMenuRef,
+          className: 'bpnd-menu bpnd-ctx-menu',
+          role: 'menu',
+          style: { left: `${workspaceHeaderMenu.x}px`, top: `${workspaceHeaderMenu.y}px` },
+        },
+          h('button', {
+            type: 'button',
+            role: 'menuitemcheckbox',
+            'aria-checked': localShowHidden,
+            className: 'bpnd-menu-item',
+            onClick: () => {
+              setWorkspaceHeaderMenu(null)
+              setLocalShowHidden((value) => !value)
+            },
+          },
+            h('span', null, t('hiddenEntries')),
+            h('span', { className: 'bpnd-menu-check bpnd-menu-check-after' }, localShowHidden ? '✓' : ''),
           ),
         ),
         treeMenu === null ? null : h('div', {
@@ -15790,13 +15810,13 @@ window.__ModuleLoader__.load({
       .bpnd-head-menu { min-width: 19em; max-width: min(32em, calc(100vw - 1em)); max-height: min(80vh, 42em); overflow-y: auto; }
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
       .bpnd-menu-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .bpnd-menu-hint { margin-left: auto; padding-left: 1em; min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; font-size: .78em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: var(--bpnd-hover, rgba(38,49,72,.06)); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
       .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-zoom { padding: .1em .45em .35em .7em; }
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; color: var(--bpnd-icon, #353638); }
+      .bpnd-menu-check-after { width: auto; margin-left: auto; padding-left: 1em; }
       .bpnd-editor-menu { min-width: 11em; right: auto; }
       .bpnd-menu-item:disabled { opacity: .45; cursor: default; }
       .bpnd-menu-item:disabled:hover { background: transparent; }

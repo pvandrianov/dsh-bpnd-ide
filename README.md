@@ -29,7 +29,7 @@ An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and 
 
 ## Settings
 
-The panel remembers four zooms — app, file list, document content and popup menus — and the icon theme in the DSH profile. Defaults: 100% each, Color theme. The header `⋯` menu (the one next to the project path) holds all four zooms with their reset, Attach folder, the icon theme and the hidden-file switches; the tree toolbar has no menu of its own. Hidden files and folders are switched separately for the local tree and each attached SSH tree. Their values are stored per project: an SSH tree keeps its value across project detach/re-attach, and a recreated connection with the same `user@host:port` inherits the previous value; the old global switch seeds the trees that existed at the first launch after the update. Logging and safe-mode choices are stored per project.
+The panel remembers four zooms — app, file list, document content and popup menus — and the icon theme in the DSH profile. Defaults: 100% each, Color theme. The header `⋯` menu (the one next to the project path) holds all four zooms with their reset, Attach folder and the icon theme; the tree toolbar has no menu of its own. Hidden files and folders are switched separately for the local tree and each attached SSH tree from the context menu of the tree header (right-click); the check mark follows the label. Their values are stored per project: an SSH tree keeps its value across project detach/re-attach, and a recreated connection with the same `user@host:port` inherits the previous value; the old global switch seeds the trees that existed at the first launch after the update. Logging and safe-mode choices are stored per project.
 
 ## Install
 
