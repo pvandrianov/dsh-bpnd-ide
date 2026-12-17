@@ -4744,7 +4744,7 @@ window.__ModuleLoader__.load({
                 }, h(CollapseIcon)),
               ),
             ),
-            renderEntries(root, root.path, 1),
+            renderEntries(root, root.path, 0),
           )
         }),
         attaching || error !== '' || hint !== '' ? h(React.Fragment, null,
