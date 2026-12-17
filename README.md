@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.97.14** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.97.15** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 

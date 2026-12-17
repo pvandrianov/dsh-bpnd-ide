@@ -16767,7 +16767,8 @@ window.__ModuleLoader__.load({
          the block visually, so hovering there must keep its actions shown. */
       .bpnd-attached-root, .bpnd-attached-ssh { position: relative; }
       .bpnd-attached-ssh::after,
-      .bpnd-attached-root:has(+ .bpnd-attached-root)::after {
+      .bpnd-attached-root:has(+ .bpnd-attached-root)::after,
+      .bpnd-attached:not(.bpnd-attached-ssh) > .bpnd-attached-root:last-child::after {
         content: '';
         position: absolute;
         left: 0;
@@ -16775,6 +16776,10 @@ window.__ModuleLoader__.load({
         bottom: -1em;
         height: 1em;
         z-index: 1;
+      }
+      .bpnd-attached:not(.bpnd-attached-ssh) > .bpnd-attached-root:last-child::after {
+        bottom: -1.4em;
+        height: 1.4em;
       }
       .bpnd-att-sep { height: 0; margin: .95em .6em .75em; border-top: 1px solid rgba(127,127,127,.32); }
       /* Match the top offset of the local workspace header: the SSH title row
