@@ -3027,6 +3027,43 @@ window.__ModuleLoader__.load({
     /** Inline chip of one attached-local-folder reference in the transcript. */
     function AttachedUserTextNode({ node, raw, interactive, sessionId }) {
       const data = node.data
+      const folderArtwork = [
+        h('path', {
+          key: 'outline',
+          d: 'M1.50439 3.11059C1.50439 2.55831 1.95211 2.1106 2.50439 2.1106H5.43389C5.67773 2.1106 5.91318 2.19969 6.09593 2.36113L7.71649 3.79265C7.89924 3.95409 8.1347 4.04319 8.3785 4.04319H13.4958C14.0481 4.04319 14.4958 4.4909 14.4958 5.04319V12.8894C14.4958 13.4417 14.0481 13.8894 13.4958 13.8894H2.50439C1.95211 13.8894 1.50439 13.4417 1.50439 12.8894V4.04319V3.11059Z',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          fill: 'none',
+        }),
+        h('path', {
+          key: 'fold',
+          d: 'M3.63501 7.66614H12.3647',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          fill: 'none',
+        }),
+      ]
+      const fileArtwork = [
+        h('path', {
+          key: 'line1',
+          d: 'M4.9375 5.90295H11.0625',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          fill: 'none',
+        }),
+        h('path', {
+          key: 'line2',
+          d: 'M4.9375 9.02991H8.27841',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          fill: 'none',
+        }),
+        h('path', {
+          key: 'sheet',
+          d: 'M12.5 1.32617C13.3039 1.32617 14 1.95171 14 2.77637V13.2246C13.9996 14.0489 13.3036 14.6738 12.5 14.6738H3.5C2.69637 14.6738 2.00042 14.0489 2 13.2246V2.77637C2 1.95171 2.69613 1.32617 3.5 1.32617H12.5ZM3.5 2.32617C3.1993 2.32617 3 2.55186 3 2.77637V13.2246C3.00044 13.4489 3.19963 13.6738 3.5 13.6738H12.5C12.8004 13.6738 12.9996 13.4489 13 13.2246V2.77637C13 2.55186 12.8007 2.32617 12.5 2.32617H3.5Z',
+          fill: 'currentColor',
+        }),
+      ]
       const open = (event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -3048,7 +3085,14 @@ window.__ModuleLoader__.load({
         title: raw,
         onClick: open,
       },
-        h('span', { className: 'bpnd-user-ref-icon', 'aria-hidden': 'true' }, '\u25a4'),
+        h('svg', {
+          viewBox: '0 0 16 16',
+          width: '1em',
+          height: '1em',
+          className: 'bpnd-user-ref-icon',
+          'aria-hidden': 'true',
+          fill: 'none',
+        }, data.isFolder ? folderArtwork : fileArtwork),
         h('span', { className: 'bpnd-user-ref-label' }, data.label),
       )
     }
