@@ -4666,7 +4666,7 @@ window.__ModuleLoader__.load({
                 title: root.writable ? t('attachWritableHint') : t('attachReadOnlyHint'),
               }, root.writable ? t('attachWritable') : t('readOnly')),
               h('div', {
-                className: 'bpnd-att-actions',
+                className: 'bpnd-tool-btns',
                 onClick: (event) => event.stopPropagation(),
               },
                 h('button', {
@@ -4691,6 +4691,35 @@ window.__ModuleLoader__.load({
                     startAttachedCreate(root, 'folder', root.path)
                   },
                 }, h(NewFolderIcon)),
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-menu-btn',
+                  title: t('refresh'),
+                  'aria-label': t('refresh'),
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    refreshRoot(root)
+                  },
+                }, h(RefreshIcon)),
+                h('button', {
+                  type: 'button',
+                  className: 'bpnd-menu-btn',
+                  title: t('collapseAll'),
+                  'aria-label': t('collapseAll'),
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    setExpanded((prev) => {
+                      const next = new Set(prev)
+                      for (const path of [...next]) {
+                        if (path !== root.path
+                          && (path.startsWith(`${root.path}/`) || path.startsWith(`${root.path}\\`))) {
+                          next.delete(path)
+                        }
+                      }
+                      return next
+                    })
+                  },
+                }, h(CollapseIcon)),
               ),
             ),
             isOpen ? renderEntries(root, root.path, 1) : null,
@@ -16717,9 +16746,8 @@ window.__ModuleLoader__.load({
 .bpnd-att-chev.is-empty { visibility: hidden; }
 .bpnd-att-icon { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .bpnd-att-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.bpnd-att-actions { display: inline-flex; align-items: center; gap: ${pxEm(1)}; flex: 0 0 auto; }
-.bpnd-att-actions .bpnd-menu-btn:disabled { opacity: .35; cursor: default; }
-.bpnd-att-actions .bpnd-menu-btn:disabled:hover { background: transparent; border-color: transparent; }
+.bpnd-tool-btns .bpnd-menu-btn:disabled { opacity: .35; cursor: default; }
+.bpnd-tool-btns .bpnd-menu-btn:disabled:hover { background: transparent; border-color: transparent; }
       .bpnd-att-badge { flex: 0 0 auto; font-size: .78em; color: var(--bpnd-ink-3, #81858c); }
       /* Same dot as the SSH-sessions list in the left sidebar
          (ssh-sessions.js .dot): the two markers must look identical in both
