@@ -4006,6 +4006,14 @@ window.__ModuleLoader__.load({
       return `${String(dir).replace(/[\\/]+$/u, '')}/${name}`
     }
 
+    /** Join a child to an attached local-folder path, keeping Windows separators. */
+    function joinAttachedPath(dir, name) {
+      const raw = String(dir)
+      const base = raw.replace(/[\\/]+$/u, '')
+      const windows = raw.includes('\\') || /^[A-Za-z]:(?:[\\/]|$)/u.test(raw)
+      return `${base}${windows ? '\\' : '/'}${name}`
+    }
+
     /** UTF-8 text as base64 for the terminal input bridge. */
     function base64OfText(value) {
       const bytes = new TextEncoder().encode(String(value))
@@ -4584,7 +4592,7 @@ window.__ModuleLoader__.load({
           }, t('emptyFolder')))
         }
         for (const entry of entries) {
-          const path = joinFsPath(dir, entry.name)
+          const path = joinAttachedPath(dir, entry.name)
           const isDir = entry.kind === 'folder'
           const isOpen = expanded.has(path)
           const hidden = entry.name.startsWith('.')
