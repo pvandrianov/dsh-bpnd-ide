@@ -11247,14 +11247,6 @@ window.__ModuleLoader__.load({
                 }, t('resetZooms')),
               ),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('button', {
-                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-                onClick: () => {
-                  setMenuOpen(false)
-                  setAttachSerial((value) => value + 1)
-                },
-              }, t('attachFolder')),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
               ICON_THEME_IDS.map((id) => h('button', {
                 key: id,
@@ -11275,14 +11267,22 @@ window.__ModuleLoader__.load({
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
                   setMenuOpen(false)
-                  setRefreshSerial((value) => value + 1)
+                  setAttachSerial((value) => value + 1)
                 },
-              }, t('refresh')),
+              }, t('attachFolder')),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => { void openSshAttach() },
               }, t('sshAttach')),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+              h('button', {
+                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                onClick: () => {
+                  setMenuOpen(false)
+                  setRefreshSerial((value) => value + 1)
+                },
+              }, t('refresh')),
             ) : null,
           ),
         ),
