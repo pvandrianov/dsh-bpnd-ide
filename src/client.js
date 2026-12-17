@@ -436,6 +436,8 @@ window.__ModuleLoader__.load({
         closeTabMenu: 'Close tab',
         splitRight: 'Split right',
         splitDown: 'Split down',
+        openInNewAreaRight: 'Open in a new area to the right',
+        openInNewAreaDown: 'Open in a new area below',
         closeGroup: 'Close area',
         closeGroupDirty: 'Save or close the dirty tabs in this area first',
         findPlaceholder: 'Find',
@@ -810,6 +812,8 @@ window.__ModuleLoader__.load({
         closeTabMenu: 'Закрыть вкладку',
         splitRight: 'Разделить вправо',
         splitDown: 'Разделить вниз',
+        openInNewAreaRight: 'Открыть в новой области справа',
+        openInNewAreaDown: 'Открыть в новой области снизу',
         closeGroup: 'Закрыть область',
         closeGroupDirty: 'Сначала сохраните или закройте изменённые вкладки этой области',
         findPlaceholder: 'Найти',
@@ -1353,26 +1357,229 @@ window.__ModuleLoader__.load({
       try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* quota or blocked */ }
     }
 
-    /** Terminal tabs of one DSH session, with the host terminal ids for reuse. */
+    /** Read a saved area tree, remapping its area ids to normalized ones. */
+    function readSplitNode(node, remap, depth) {
+      if (node === null || typeof node !== 'object' || depth > 8) return null
+      if (node.type === 'leaf') {
+        return typeof node.groupId === 'string' && remap.has(node.groupId)
+          ? { type: 'leaf', groupId: remap.get(node.groupId) }
+          : null
+      }
+      if (node.type !== 'split' || (node.direction !== 'row' && node.direction !== 'column')) return null
+      if (!Array.isArray(node.children) || node.children.length < 2) return null
+      const children = node.children.map((child) => readSplitNode(child, remap, depth + 1))
+      if (children.some((child) => child === null)) return null
+      const sizes = Array.isArray(node.sizes) && node.sizes.length === children.length
+        && node.sizes.every((size) => Number.isFinite(size) && size > 0)
+        ? node.sizes.map(Number)
+        : children.map(() => 1)
+      return { type: 'split', direction: node.direction, children, sizes }
+    }
+
+    function splitLeaves(node) {
+      return node.type === 'leaf' ? [node.groupId] : node.children.flatMap(splitLeaves)
+    }
+
+    function fallbackAreaLayout(groups) {
+      if (groups.length === 1) return { type: 'leaf', groupId: groups[0].id }
+      return {
+        type: 'split',
+        direction: 'row',
+        children: groups.map((group) => ({ type: 'leaf', groupId: group.id })),
+        sizes: groups.map(() => 1),
+      }
+    }
+
+    /** Keep a saved tree only when it covers every normalized area exactly once. */
+    function normalizeAreaLayout(raw, remap, groups) {
+      let layout = readSplitNode(raw, remap, 0)
+      if (layout !== null) {
+        const leaves = splitLeaves(layout)
+        const all = groups.map((group) => group.id)
+        if (leaves.length !== all.length || new Set(leaves).size !== leaves.length
+          || !all.every((id) => leaves.includes(id))) layout = null
+      }
+      return layout === null ? fallbackAreaLayout(groups) : layout
+    }
+
+    function savedAreaGroupIds(raw, limit) {
+      const ids = []
+      if (raw !== null && typeof raw === 'object' && Array.isArray(raw.groups)) {
+        for (const item of raw.groups) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.id !== 'string' || item.id === '') continue
+          if (ids.includes(item.id)) continue
+          ids.push(item.id)
+          if (ids.length >= limit) break
+        }
+      }
+      return ids
+    }
+
+    /** Terminal tabs with their areas, active tabs and host terminal ids. */
     function normalizeTerminalState(raw) {
-      const items = []
-      if (raw !== null && Array.isArray(raw.items)) {
+      const saved = []
+      if (raw !== null && typeof raw === 'object' && Array.isArray(raw.items)) {
         for (const item of raw.items) {
           if (item === null || typeof item !== 'object') continue
           if (typeof item.key !== 'string' || typeof item.connectionId !== 'string') continue
-          if (items.some((known) => known.key === item.key)) continue
-          items.push({
+          if (saved.some((known) => known.key === item.key)) continue
+          saved.push({
             key: item.key,
             connectionId: item.connectionId,
             title: typeof item.title === 'string' && item.title !== '' ? item.title : item.connectionId,
             ...(typeof item.terminalId === 'string' && item.terminalId !== '' ? { terminalId: item.terminalId } : null),
+            rawGroup: typeof item.group === 'string' ? item.group : '',
           })
         }
       }
-      const active = typeof raw?.active === 'string' && items.some((item) => item.key === raw.active)
-        ? raw.active
-        : (items.at(-1)?.key ?? '')
-      return { items, active }
+      const savedGroups = savedAreaGroupIds(raw, 9)
+      const rawIds = savedGroups.length > 0 ? savedGroups : ['tg0']
+      const assigned = saved.map((item) => ({
+        ...item,
+        rawGroup: rawIds.includes(item.rawGroup) ? item.rawGroup : rawIds[0],
+      }))
+      let used = rawIds.filter((id) => assigned.some((item) => item.rawGroup === id))
+      if (used.length === 0) used = [rawIds[0]]
+      const remap = new Map(used.map((id, index) => [id, `tg${index}`]))
+      const inverse = new Map(used.map((id, index) => [`tg${index}`, id]))
+      const groups = used.map((id, index) => ({ id: `tg${index}` }))
+      const items = assigned.map((item) => ({
+        key: item.key,
+        connectionId: item.connectionId,
+        title: item.title,
+        ...(item.terminalId !== undefined ? { terminalId: item.terminalId } : null),
+        group: remap.get(item.rawGroup),
+      }))
+      const layout = normalizeAreaLayout(raw?.layout, remap, groups)
+      const savedActive = raw?.groupActive !== null && typeof raw?.groupActive === 'object' ? raw.groupActive : {}
+      const groupActive = {}
+      for (const group of groups) {
+        const original = inverse.get(group.id)
+        const groupItems = items.filter((item) => item.group === group.id)
+        let wanted = original === undefined ? undefined : savedActive[original]
+        if (typeof wanted !== 'string' && groups.length === 1 && typeof raw?.active === 'string') {
+          wanted = raw.active
+        }
+        groupActive[group.id] = typeof wanted === 'string' && groupItems.some((item) => item.key === wanted)
+          ? wanted
+          : (groupItems.at(-1)?.key ?? '')
+      }
+      const rawActiveGroup = typeof raw?.activeGroupId === 'string' && remap.has(raw.activeGroupId)
+        ? remap.get(raw.activeGroupId)
+        : ''
+      const activeGroupId = rawActiveGroup !== '' && groups.some((group) => group.id === rawActiveGroup)
+        ? rawActiveGroup
+        : groups[0].id
+      return { items, groups, layout, groupActive, activeGroupId }
+    }
+
+    /** Split areas of the Agent commands pane. Connections are assigned to one area. */
+    function normalizeAgentView(raw) {
+      const savedGroups = savedAreaGroupIds(raw, 9)
+      const rawIds = savedGroups.length > 0 ? savedGroups : ['ag0']
+      const remap = new Map(rawIds.map((id, index) => [id, `ag${index}`]))
+      const inverse = new Map(rawIds.map((id, index) => [`ag${index}`, id]))
+      const groups = rawIds.map((id, index) => ({ id: `ag${index}` }))
+      const layout = normalizeAreaLayout(raw?.layout, remap, groups)
+      const assignment = {}
+      if (raw !== null && typeof raw === 'object' && raw.assignment !== null
+        && typeof raw.assignment === 'object' && !Array.isArray(raw.assignment)) {
+        for (const [connectionId, areaId] of Object.entries(raw.assignment)) {
+          if (typeof connectionId !== 'string' || connectionId === '') continue
+          if (typeof areaId !== 'string' || !remap.has(areaId)) continue
+          assignment[connectionId] = remap.get(areaId)
+        }
+      }
+      const savedActive = raw !== null && typeof raw === 'object' && raw.groupActive !== null
+        && typeof raw.groupActive === 'object' && !Array.isArray(raw.groupActive) ? raw.groupActive : {}
+      const groupActive = {}
+      for (const group of groups) {
+        const original = inverse.get(group.id)
+        const value = original === undefined ? undefined : savedActive[original]
+        if (typeof value === 'string' && value !== '') groupActive[group.id] = value
+      }
+      const rawActive = typeof raw?.activeGroupId === 'string' && remap.has(raw.activeGroupId)
+        ? remap.get(raw.activeGroupId)
+        : ''
+      const activeGroupId = rawActive !== '' && groups.some((group) => group.id === rawActive)
+        ? rawActive
+        : groups[0].id
+      return { groups, layout, groupActive, activeGroupId, assignment }
+    }
+
+    /**
+     * Keep every connection in exactly one area. New sessions go to the active
+     * area, and an area that loses its last connection closes while other
+     * connections remain. An empty log keeps the saved layout so a session
+     * switch or a poll does not destroy it.
+     */
+    function reconcileAgentView(view, sessionIds, preferredId) {
+      const ids = Array.isArray(sessionIds)
+        ? sessionIds.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      if (ids.length === 0) return view
+      const idSet = new Set(ids)
+      const groupIds = new Set(view.groups.map((group) => group.id))
+      let changed = false
+      let assignment = view.assignment
+      const writeAssignment = (connectionId, groupId) => {
+        if (assignment[connectionId] === groupId) return
+        if (assignment === view.assignment) assignment = { ...assignment }
+        if (groupId === undefined) delete assignment[connectionId]
+        else assignment[connectionId] = groupId
+        changed = true
+      }
+      for (const [connectionId, areaId] of Object.entries(view.assignment)) {
+        if (!idSet.has(connectionId) || !groupIds.has(areaId)) writeAssignment(connectionId, undefined)
+      }
+      let activeGroupId = view.activeGroupId
+      if (!groupIds.has(activeGroupId)) {
+        activeGroupId = view.groups[0]?.id ?? 'ag0'
+        changed = true
+      }
+      for (const id of ids) {
+        if (typeof assignment[id] !== 'string' || !groupIds.has(assignment[id])) {
+          writeAssignment(id, activeGroupId)
+        }
+      }
+      let groups = view.groups
+      let layout = view.layout
+      const occupied = groups.filter((group) => ids.some((id) => assignment[id] === group.id))
+      if (occupied.length !== groups.length && occupied.length > 0) {
+        const keep = new Set(occupied.map((group) => group.id))
+        let nextLayout = layout
+        for (const group of groups) {
+          if (!keep.has(group.id)) nextLayout = removeGroupFromLayout(nextLayout, group.id)
+        }
+        layout = nextLayout === null ? { type: 'leaf', groupId: occupied[0].id } : nextLayout
+        groups = occupied
+        changed = true
+      }
+      let groupActive = view.groupActive
+      let activeTouched = false
+      for (const group of groups) {
+        const assigned = ids.filter((id) => assignment[id] === group.id)
+        const wanted = typeof groupActive[group.id] === 'string' ? groupActive[group.id] : ''
+        if (assigned.includes(wanted)) continue
+        const fallback = group.id === activeGroupId && typeof preferredId === 'string'
+          && assigned.includes(preferredId)
+          ? preferredId
+          : (assigned[0] ?? '')
+        if (groupActive === view.groupActive) groupActive = { ...groupActive }
+        groupActive[group.id] = fallback
+        activeTouched = true
+        changed = true
+      }
+      const activeKeys = Object.keys(groupActive)
+      if (activeTouched || activeKeys.some((id) => !groups.some((group) => group.id === id))) {
+        if (groupActive === view.groupActive) groupActive = { ...groupActive }
+        for (const key of Object.keys(groupActive)) {
+          if (!groups.some((group) => group.id === key)) delete groupActive[key]
+        }
+      }
+      if (!changed) return view
+      return { groups, layout, groupActive, activeGroupId, assignment }
     }
 
     const workspaceDocCaches = new Map()
@@ -6902,9 +7109,11 @@ window.__ModuleLoader__.load({
           ? normalizeTerminalState(restore.terminals)
           : loadTerminalState(sessionId)
       }
-      const [terminals, setTerminals] = useState(() => restoredTerminals.current.items)
+      const [terminalState, setTerminalState] = useState(() => restoredTerminals.current)
+      const terminalStateRef = useRef(terminalState)
+      terminalStateRef.current = terminalState
+      const terminals = terminalState.items
       const terminalsPersistReady = useRef(false)
-      const [activeTerminal, setActiveTerminal] = useState(() => restoredTerminals.current.active)
       // Hiding the terminal window must keep the panes mounted: unmounting a
       // TerminalPane closes its PTY on the host. The window starts open when
       // terminals are restored, as it did before the toggle existed.
@@ -6915,22 +7124,39 @@ window.__ModuleLoader__.load({
       const [terminalPaneCollapsed, setTerminalPaneCollapsed] = useState(false)
       const [terminalHeight, setTerminalHeight] = useState(230)
       const [terminalResizing, setTerminalResizing] = useState(false)
+      const activeTerminalGroupId = terminalState.groups.some((group) => group.id === terminalState.activeGroupId)
+        ? terminalState.activeGroupId
+        : (terminalState.groups[0]?.id ?? 'tg0')
+      const activeTerminal = terminalState.groupActive[activeTerminalGroupId] ?? ''
       const activeTerminalIndex = terminals.findIndex((term) => term.key === activeTerminal)
       const terminalSeq = useRef(restoredTerminals.current.items.reduce((max, item) => {
         const number = Number(String(item.key).replace(/^term-/u, ''))
         return Number.isFinite(number) && number > max ? number : max
       }, 0))
+      const terminalGroupSeq = useRef(restoredTerminals.current.groups.reduce((max, group) => {
+        const number = Number(String(group.id).replace(/^tg/u, ''))
+        return Number.isFinite(number) && number > max ? number : max
+      }, -1))
+      const commitTerminalState = (next) => {
+        terminalStateRef.current = next
+        setTerminalState(next)
+      }
       // Terminal tabs survive a page refresh; the host terminal id lets a live
       // shell be reattached instead of spawning a new one.
       useEffect(() => {
         const value = {
-          active: activeTerminal,
-          items: terminals.map((term) => ({
+          active: terminalState.groupActive[terminalState.activeGroupId] ?? '',
+          items: terminalState.items.map((term) => ({
             key: term.key,
             connectionId: term.connectionId,
             title: term.title,
+            group: term.group,
             ...(typeof term.terminalId === 'string' && term.terminalId !== '' ? { terminalId: term.terminalId } : null),
           })),
+          groups: terminalState.groups.map((group) => ({ id: group.id })),
+          layout: terminalState.layout,
+          groupActive: terminalState.groupActive,
+          activeGroupId: terminalState.activeGroupId,
         }
         writeStoreSlot(`bpnd-ide.terminals.v1:${workspaceStorageKey(sessionId)}`, value)
         if (!terminalsPersistReady.current) {
@@ -6953,7 +7179,7 @@ window.__ModuleLoader__.load({
           // Switching DSH sessions must not drop the last state change.
           persist()
         }
-      }, [remote, terminals, activeTerminal, sessionId])
+      }, [remote, terminalState, sessionId])
       // The Session cwd names the project for the panel's own checks and
       // titles; SSH requests carry the Session id and the host resolves it.
       // Read it synchronously when the snapshot is ready so the first poll does
@@ -6995,7 +7221,25 @@ window.__ModuleLoader__.load({
       // The pane has three states: hidden (closed), a one-line strip
       // (collapsed) and expanded. Commands keep their own folded outputs.
       const [agentPaneCollapsed, setAgentPaneCollapsed] = useState(false)
-      const [agentTab, setAgentTab] = useState('')
+      const restoredAgentView = useRef(null)
+      if (restoredAgentView.current === null) {
+        const rawAgentView = restore !== undefined && restore !== null && restore.agentView !== undefined
+          ? restore.agentView
+          : readStoreSlot(`bpnd-ide.agentView.v1:${workspaceStorageKey(sessionId)}`)
+        restoredAgentView.current = normalizeAgentView(rawAgentView)
+      }
+      const [agentView, setAgentView] = useState(() => restoredAgentView.current)
+      const agentViewRef = useRef(agentView)
+      agentViewRef.current = agentView
+      const agentViewPersistReady = useRef(false)
+      const agentGroupSeq = useRef(restoredAgentView.current.groups.reduce((max, group) => {
+        const number = Number(String(group.id).replace(/^ag/u, ''))
+        return Number.isFinite(number) && number > max ? number : max
+      }, -1))
+      const commitAgentView = (next) => {
+        agentViewRef.current = next
+        setAgentView(next)
+      }
       const [agentFolded, setAgentFolded] = useState(() => new Set())
       const [agentTabMenu, setAgentTabMenu] = useState(null)
       const [agentLogEnabled, setAgentLogEnabled] = useState(null)
@@ -7008,9 +7252,22 @@ window.__ModuleLoader__.load({
       const [agentLogImport, setAgentLogImport] = useState(null)
       const [agentHeight, setAgentHeight] = useState(210)
       const [agentResizing, setAgentResizing] = useState(false)
-      const agentListRef = useRef(null)
+      const [agentDragKey, setAgentDragKey] = useState('')
+      const agentDragRef = useRef('')
+      const [agentDropGroup, setAgentDropGroup] = useState('')
+      const [agentLayoutResizing, setAgentLayoutResizing] = useState(false)
+      const [agentLayoutDirection, setAgentLayoutDirection] = useState('row')
+      const agentLayoutDrag = useRef(null)
+      const [terminalDragKey, setTerminalDragKey] = useState('')
+      const terminalDragRef = useRef('')
+      const [terminalDropGroup, setTerminalDropGroup] = useState('')
+      const [terminalTabMenu, setTerminalTabMenu] = useState(null)
+      const [terminalLayoutResizing, setTerminalLayoutResizing] = useState(false)
+      const [terminalLayoutDirection, setTerminalLayoutDirection] = useState('row')
+      const terminalLayoutDrag = useRef(null)
+      const agentListRefs = useRef(new Map())
       const agentLogMenuRef = useRef(null)
-      const agentStickBottom = useRef(true)
+      const agentStickBottom = useRef(new Map())
       const editorColumnRef = useRef(null)
       const agentTabsId = useRef(null)
       if (agentTabsId.current === null) agentTabsId.current = `bpnd-agent-log-${Math.random().toString(36).slice(2)}`
@@ -7028,8 +7285,8 @@ window.__ModuleLoader__.load({
           // the local view.
           if (previousAgentWorkspace.current !== nextWorkspace) {
             previousAgentWorkspace.current = nextWorkspace
-            setTerminals([])
-            setActiveTerminal('')
+            commitTerminalState(normalizeTerminalState(undefined))
+            commitAgentView(normalizeAgentView(undefined))
             setTerminalsOpen(false)
           }
         }
@@ -7040,7 +7297,6 @@ window.__ModuleLoader__.load({
         setAgentLogSafeSaving(false)
         setAgentLogToggleMenu(null)
         setAgentLogNotice(false)
-        setAgentTab('')
         setAgentFolded(new Set())
         setAgentTabMenu(null)
         setAgentLogPrompt(null)
@@ -7140,18 +7396,61 @@ window.__ModuleLoader__.load({
       const lastAgentEntry = agentLog.length > 0 ? agentLog[agentLog.length - 1] : undefined
       const newestAgentConnection = lastAgentEntry !== null && lastAgentEntry !== undefined
         && typeof lastAgentEntry.connectionId === 'string' ? lastAgentEntry.connectionId : ''
+      const agentSessionIds = useMemo(() => agentSessions.map((session) => session.id), [agentSessions])
+      const agentModel = useMemo(
+        () => reconcileAgentView(agentView, agentSessionIds, newestAgentConnection),
+        [agentView, agentSessionIds, newestAgentConnection],
+      )
+      const agentSessionIdsRef = useRef(agentSessionIds)
+      agentSessionIdsRef.current = agentSessionIds
+      const newestAgentConnectionRef = useRef(newestAgentConnection)
+      newestAgentConnectionRef.current = newestAgentConnection
+      const readAgentModel = () => reconcileAgentView(
+        agentViewRef.current,
+        agentSessionIdsRef.current,
+        newestAgentConnectionRef.current,
+      )
       // A tab whose commands all left the 200-entry log falls back to the newest
       // session; the first command selects its own connection.
-      const activeAgentTab = agentSessions.some((session) => session.id === agentTab)
-        ? agentTab
-        : (agentSessions.find((session) => session.id === newestAgentConnection)?.id
-          ?? agentSessions[agentSessions.length - 1]?.id ?? '')
-      const activeAgentSession = agentSessions.find((session) => session.id === activeAgentTab)
-      const activeAgentIndex = agentSessions.findIndex((session) => session.id === activeAgentTab)
-      const visibleAgentLog = activeAgentTab === ''
-        ? agentLog
-        : agentLog.filter((entry) => entry !== null && typeof entry === 'object'
-          && entry.connectionId === activeAgentTab)
+      const activeAgentGroupId = agentModel.groups.some((group) => group.id === agentModel.activeGroupId)
+        ? agentModel.activeGroupId
+        : (agentModel.groups[0]?.id ?? 'ag0')
+      const activeAgentSession = agentSessions.find((session) => session.id === (agentModel.groupActive[activeAgentGroupId] ?? ''))
+      // Filtering the log cannot drop a user's split layout; only a session list
+      // that is present reconciles assignments and closes empty areas.
+      useEffect(() => {
+        const next = reconcileAgentView(agentViewRef.current, agentSessionIds, newestAgentConnection)
+        if (next !== agentViewRef.current) commitAgentView(next)
+      }, [agentSessionIds, newestAgentConnection])
+      useEffect(() => {
+        const value = {
+          groups: agentView.groups.map((group) => ({ id: group.id })),
+          layout: agentView.layout,
+          groupActive: agentView.groupActive,
+          activeGroupId: agentView.activeGroupId,
+          assignment: agentView.assignment,
+        }
+        writeStoreSlot(`bpnd-ide.agentView.v1:${workspaceStorageKey(sessionId)}`, value)
+        if (!agentViewPersistReady.current) {
+          agentViewPersistReady.current = true
+          return undefined
+        }
+        let saved = false
+        const persist = () => {
+          if (saved) return
+          saved = true
+          void runFileAction(remote, sessionId, {
+            action: 'ui-state',
+            op: 'patch',
+            patch: { agentView: value },
+          }, 10000).catch(() => {})
+        }
+        const timer = setTimeout(persist, 300)
+        return () => {
+          clearTimeout(timer)
+          persist()
+        }
+      }, [remote, agentView, sessionId])
       /** Local start date/time of a command; the browser's timezone is the user's. */
       const agentLocalDateTime = (iso) => {
         const date = new Date(iso)
@@ -7345,10 +7644,6 @@ window.__ModuleLoader__.load({
         void sshBridge('agent-log', { op: 'notice' }, sessionId)
       }
       useEffect(() => {
-        if (activeAgentTab === agentTab) return
-        setAgentTab(activeAgentTab)
-      }, [activeAgentTab, agentTab])
-      useEffect(() => {
         if (agentTabMenu === null) return undefined
         const close = () => setAgentTabMenu(null)
         const onDown = (event) => {
@@ -7365,6 +7660,23 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', close)
         }
       }, [agentTabMenu])
+      useEffect(() => {
+        if (terminalTabMenu === null) return undefined
+        const close = () => setTerminalTabMenu(null)
+        const onDown = (event) => {
+          if (event.target instanceof Element && event.target.closest('.bpnd-terminal-tab-menu') !== null) return
+          close()
+        }
+        const onKey = (event) => { if (event.key === 'Escape') close() }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        window.addEventListener('blur', close)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+          window.removeEventListener('blur', close)
+        }
+      }, [terminalTabMenu])
       useEffect(() => {
         if (agentLogToggleMenu === null) return undefined
         const close = () => setAgentLogToggleMenu(null)
@@ -7412,18 +7724,20 @@ window.__ModuleLoader__.load({
         })
       }, [agentLog])
       // Keep the newest command in view while the reader is at the bottom;
-      // opening the pane, expanding it or switching tabs jumps there.
+      // opening the pane or expanding it jumps every area there. Switching a
+      // tab marks that area at the bottom in selectAgentTab.
       useEffect(() => {
-        if (agentLogOpen && !agentPaneCollapsed) agentStickBottom.current = true
-      }, [agentLogOpen, agentPaneCollapsed, activeAgentTab])
+        if (!agentLogOpen || agentPaneCollapsed) return
+        for (const group of agentModel.groups) agentStickBottom.current.set(group.id, true)
+      }, [agentLogOpen, agentPaneCollapsed])
       // Folding or resizing changes the list height without a scroll event;
       // refresh the "reader is at the bottom" state so the next poll does not
       // jump when the reader is no longer at the bottom.
       const agentListIsAtBottom = (list) => list.scrollHeight - list.scrollTop - list.clientHeight < 1
       const syncAgentStick = () => {
-        const list = agentListRef.current
-        if (list === null) return
-        agentStickBottom.current = agentListIsAtBottom(list)
+        for (const [groupId, list] of agentListRefs.current) {
+          agentStickBottom.current.set(groupId, agentListIsAtBottom(list))
+        }
       }
       useEffect(() => {
         syncAgentStick()
@@ -7452,10 +7766,12 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('resize', clamp)
       }, [agentLogOpen, agentPaneCollapsed, terminalsOpen, terminalHeight, terminals.length, terminalPaneCollapsed])
       useEffect(() => {
-        const list = agentListRef.current
-        if (list === null || !agentLogOpen || agentPaneCollapsed || !agentStickBottom.current) return
-        list.scrollTop = list.scrollHeight
-      }, [agentLog, agentLogOpen, agentPaneCollapsed, activeAgentTab, agentHeight])
+        if (!agentLogOpen || agentPaneCollapsed) return
+        for (const [groupId, list] of agentListRefs.current) {
+          if (agentStickBottom.current.get(groupId) === false) continue
+          list.scrollTop = list.scrollHeight
+        }
+      }, [agentLog, agentLogOpen, agentPaneCollapsed, agentHeight, agentView])
       const [sudoPrompt, setSudoPrompt] = useState(null)
       const [sudoPassword, setSudoPassword] = useState('')
       const [sudoError, setSudoError] = useState('')
@@ -8296,9 +8612,26 @@ window.__ModuleLoader__.load({
         })
       }, [])
 
-      const foldAgentTab = useCallback((session, folded) => {
+      const selectAgentTab = (groupId, connectionId) => {
+        const cur = readAgentModel()
+        if ((cur.groupActive[groupId] ?? '') === connectionId && cur.activeGroupId === groupId) return
+        agentStickBottom.current.set(groupId, true)
+        commitAgentView({
+          ...cur,
+          groupActive: { ...cur.groupActive, [groupId]: connectionId },
+          activeGroupId: groupId,
+        })
+      }
+
+      const focusAgentGroup = (groupId) => {
+        const cur = readAgentModel()
+        if (cur.activeGroupId === groupId) return
+        commitAgentView({ ...cur, activeGroupId: groupId })
+      }
+
+      const foldAgentTab = (session, folded, groupId) => {
         if (session === null || session === undefined || !Array.isArray(session.foldableIds)) return
-        setAgentTab(session.id)
+        selectAgentTab(groupId, session.id)
         setAgentFolded((prev) => {
           const next = new Set(prev)
           for (const id of session.foldableIds) {
@@ -8307,7 +8640,81 @@ window.__ModuleLoader__.load({
           }
           return next
         })
-      }, [])
+      }
+
+      /**
+       * Split the active Agent commands area. The next connection tab moves to
+       * the new area: one server log is never shown in two areas at once.
+       */
+      const splitAgentGroup = (groupId, direction) => {
+        const cur = readAgentModel()
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === groupId)
+        if (assigned.length < 2) return
+        const activeId = cur.groupActive[groupId] ?? ''
+        const at = assigned.indexOf(activeId)
+        const chosen = at >= 0 ? assigned[(at + 1) % assigned.length] : assigned[0]
+        if (chosen === undefined) return
+        const sourceIndex = cur.groups.findIndex((group) => group.id === groupId)
+        if (sourceIndex < 0) return
+        agentGroupSeq.current += 1
+        const newId = `ag${agentGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, groupId, newId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(sourceIndex + 1, 0, { id: newId })
+        agentStickBottom.current.set(newId, true)
+        commitAgentView(reconcileAgentView({
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newId]: chosen },
+          activeGroupId: newId,
+          assignment: { ...cur.assignment, [chosen]: newId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
+
+      /** Move one Agent commands tab into a new area to the right or below. */
+      const openAgentTabInNewArea = (connectionId, direction) => {
+        const cur = readAgentModel()
+        const sourceId = cur.assignment[connectionId]
+        if (sourceId === undefined) return
+        const assigned = agentSessionIdsRef.current.filter((id) => cur.assignment[id] === sourceId)
+        if (assigned.length < 2) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const sourceIndex = cur.groups.findIndex((group) => group.id === sourceId)
+        if (sourceIndex < 0) return
+        agentGroupSeq.current += 1
+        const newId = `ag${agentGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, sourceId, newId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(sourceIndex + 1, 0, { id: newId })
+        agentStickBottom.current.set(newId, true)
+        commitAgentView(reconcileAgentView({
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newId]: connectionId },
+          activeGroupId: newId,
+          assignment: { ...cur.assignment, [connectionId]: newId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
+
+      /** Drag a connection tab to an existing Agent commands area. */
+      const moveAgentTab = (connectionId, targetGroupId) => {
+        const cur = readAgentModel()
+        const sourceId = cur.assignment[connectionId]
+        if (sourceId === undefined || sourceId === targetGroupId) return
+        if (!cur.groups.some((group) => group.id === targetGroupId)) return
+        agentStickBottom.current.set(targetGroupId, true)
+        commitAgentView(reconcileAgentView({
+          ...cur,
+          groupActive: { ...cur.groupActive, [targetGroupId]: connectionId },
+          activeGroupId: targetGroupId,
+          assignment: { ...cur.assignment, [connectionId]: targetGroupId },
+        }, agentSessionIdsRef.current, newestAgentConnectionRef.current))
+      }
 
       /** Duplicate the active document of `groupId` into a new leaf: right or down. */
       const splitGroup = useCallback((groupId, direction) => {
@@ -8427,6 +8834,116 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', stop)
         }
       }, [layoutResizing])
+
+      const startTerminalLayoutResize = (event, path, index, direction) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const container = event.currentTarget.parentElement
+        if (container === null) return
+        const node = nodeAtPath(terminalStateRef.current.layout, path)
+        if (node === undefined || node.type !== 'split') return
+        const size = direction === 'row' ? container.clientWidth : container.clientHeight
+        if (size <= 1) return
+        terminalLayoutDrag.current = {
+          path: [...path],
+          index,
+          direction,
+          startSizes: [...node.sizes],
+          startPos: direction === 'row' ? event.clientX : event.clientY,
+          size,
+        }
+        setTerminalLayoutDirection(direction)
+        setTerminalLayoutResizing(true)
+      }
+
+      // One splitter gesture inside the terminal area tree.
+      useEffect(() => {
+        if (!terminalLayoutResizing) return undefined
+        const move = (event) => {
+          const state = terminalLayoutDrag.current
+          if (state === null) return
+          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
+          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
+          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
+          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
+          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
+          const next = [...state.startSizes]
+          next[state.index] = left
+          next[state.index + 1] = pair - left
+          const base = terminalStateRef.current
+          commitTerminalState({
+            ...base,
+            layout: updateNodeSizes(base.layout, state.path, next),
+          })
+        }
+        const stop = () => {
+          setTerminalLayoutResizing(false)
+          terminalLayoutDrag.current = null
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [terminalLayoutResizing])
+
+      const startAgentLayoutResize = (event, path, index, direction) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const container = event.currentTarget.parentElement
+        if (container === null) return
+        const node = nodeAtPath(readAgentModel().layout, path)
+        if (node === undefined || node.type !== 'split') return
+        const size = direction === 'row' ? container.clientWidth : container.clientHeight
+        if (size <= 1) return
+        agentLayoutDrag.current = {
+          path: [...path],
+          index,
+          direction,
+          startSizes: [...node.sizes],
+          startPos: direction === 'row' ? event.clientX : event.clientY,
+          size,
+        }
+        setAgentLayoutDirection(direction)
+        setAgentLayoutResizing(true)
+      }
+
+      // One splitter gesture inside the Agent commands area tree.
+      useEffect(() => {
+        if (!agentLayoutResizing) return undefined
+        const move = (event) => {
+          const state = agentLayoutDrag.current
+          if (state === null) return
+          const total = state.startSizes.reduce((sum, value) => sum + value, 0)
+          const pair = state.startSizes[state.index] + state.startSizes[state.index + 1]
+          const minimum = Math.min(pair / 2, Math.max(0.1, (60 / state.size) * total))
+          const delta = (((state.direction === 'row' ? event.clientX : event.clientY) - state.startPos) / state.size) * total
+          const left = Math.min(pair - minimum, Math.max(minimum, state.startSizes[state.index] + delta))
+          const next = [...state.startSizes]
+          next[state.index] = left
+          next[state.index + 1] = pair - left
+          const cur = readAgentModel()
+          commitAgentView({
+            ...cur,
+            layout: updateNodeSizes(cur.layout, state.path, next),
+          })
+        }
+        const stop = () => {
+          setAgentLayoutResizing(false)
+          agentLayoutDrag.current = null
+        }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', stop)
+        window.addEventListener('blur', stop)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mouseup', stop)
+          window.removeEventListener('blur', stop)
+        }
+      }, [agentLayoutResizing])
 
       // Right-click target: a folder row creates inside it; empty space creates
       // in the workspace root.
@@ -8724,41 +9241,189 @@ window.__ModuleLoader__.load({
         setSshRefreshSerial((value) => value + 1)
       }
 
-      const openTerminal = (connection) => {
+      /** Remove an empty terminal area; the last remaining area is kept. */
+      const dropTerminalGroup = (state, groupId) => {
+        if (state.groups.length <= 1) return state
+        const index = state.groups.findIndex((group) => group.id === groupId)
+        if (index < 0) return state
+        const layout = removeGroupFromLayout(state.layout, groupId)
+        if (layout === null) return state
+        const groups = state.groups.filter((group) => group.id !== groupId)
+        const groupActive = { ...state.groupActive }
+        delete groupActive[groupId]
+        const activeGroupId = state.activeGroupId === groupId
+          ? (groups[Math.min(index, groups.length - 1)] ?? groups[0]).id
+          : state.activeGroupId
+        return { ...state, groups, layout, groupActive, activeGroupId }
+      }
+
+      /** Move a live terminal tab; its xterm reattaches to the same host PTY. */
+      const moveTerminalToGroup = (state, key, targetGroupId) => {
+        const item = state.items.find((entry) => entry.key === key)
+        if (item === undefined || item.group === targetGroupId) return state
+        if (!state.groups.some((group) => group.id === targetGroupId)) return state
+        const sourceId = item.group
+        const sourceItems = state.items.filter((entry) => entry.group === sourceId)
+        const index = sourceItems.findIndex((entry) => entry.key === key)
+        const remaining = sourceItems.filter((entry) => entry.key !== key)
+        const nextItems = state.items.map((entry) => (entry.key === key
+          ? { ...entry, group: targetGroupId }
+          : entry))
+        const nextGroupActive = { ...state.groupActive }
+        if (nextGroupActive[sourceId] === key) {
+          nextGroupActive[sourceId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
+        }
+        nextGroupActive[targetGroupId] = key
+        let next = { ...state, items: nextItems, groupActive: nextGroupActive, activeGroupId: targetGroupId }
+        if (remaining.length === 0) next = dropTerminalGroup(next, sourceId)
+        return next
+      }
+
+      const openTerminal = (connection, preferredGroupId) => {
         if (connection === null || connection === undefined || typeof connection.id !== 'string') return
+        const cur = terminalStateRef.current
+        let groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
+          ? preferredGroupId
+          : cur.activeGroupId
+        if (!cur.groups.some((group) => group.id === groupId)) groupId = cur.groups[0]?.id ?? 'tg0'
         terminalSeq.current += 1
         const key = `term-${terminalSeq.current}`
-        setTerminals((prev) => [...prev, {
-          key,
-          connectionId: connection.id,
-          title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
-        }])
-        setActiveTerminal(key)
+        commitTerminalState({
+          ...cur,
+          items: [...cur.items, {
+            key,
+            connectionId: connection.id,
+            title: typeof connection.title === 'string' && connection.title !== '' ? connection.title : connection.id,
+            group: groupId,
+          }],
+          groupActive: { ...cur.groupActive, [groupId]: key },
+          activeGroupId: groupId,
+        })
         setTerminalPaneCollapsed(false)
         setTerminalsOpen(true)
       }
 
       const closeTerminal = (key) => {
-        const index = terminals.findIndex((item) => item.key === key)
-        if (index < 0) return
-        const item = terminals[index]
+        const cur = terminalStateRef.current
+        const item = cur.items.find((entry) => entry.key === key)
+        if (item === undefined) return
         // Terminal tabs belong to the workspace. Switching DSH sessions must
         // keep the shell alive, so only an explicit tab close sends
         // terminal-close; a pending open closes itself in TerminalPane.
         if (typeof item.terminalId === 'string' && item.terminalId !== '') {
           void sshBridge('terminal-close', { terminalId: item.terminalId }, sessionId)
         }
-        const next = terminals.filter((item) => item.key !== key)
-        setTerminals(next)
-        if (activeTerminal === key) {
-          const fallback = next[Math.min(index, next.length - 1)]
-          setActiveTerminal(fallback === undefined ? '' : fallback.key)
+        const groupId = item.group
+        const groupItems = cur.items.filter((entry) => entry.group === groupId)
+        const index = groupItems.findIndex((entry) => entry.key === key)
+        const remaining = groupItems.filter((entry) => entry.key !== key)
+        const nextGroupActive = { ...cur.groupActive }
+        if (nextGroupActive[groupId] === key) {
+          nextGroupActive[groupId] = remaining[Math.min(index, remaining.length - 1)]?.key ?? ''
         }
+        let next = {
+          ...cur,
+          items: cur.items.filter((entry) => entry.key !== key),
+          groupActive: nextGroupActive,
+        }
+        if (remaining.length === 0) next = dropTerminalGroup(next, groupId)
+        commitTerminalState(next)
       }
 
-      const newTerminal = () => {
-        const source = terminals.find((item) => item.key === activeTerminal) ?? terminals[terminals.length - 1]
-        if (source !== undefined) openTerminal({ id: source.connectionId, title: source.title })
+      const newTerminal = (preferredGroupId) => {
+        const cur = terminalStateRef.current
+        const groupId = typeof preferredGroupId === 'string' && cur.groups.some((group) => group.id === preferredGroupId)
+          ? preferredGroupId
+          : cur.activeGroupId
+        const groupItems = cur.items.filter((item) => item.group === groupId)
+        const source = groupItems.find((item) => item.key === cur.groupActive[groupId])
+          ?? groupItems[0] ?? cur.items[cur.items.length - 1]
+        if (source !== undefined) openTerminal({ id: source.connectionId, title: source.title }, groupId)
+      }
+
+      /** Split a terminal area and immediately start a new shell on its connection. */
+      const splitTerminalGroup = (groupId, direction) => {
+        const cur = terminalStateRef.current
+        const index = cur.groups.findIndex((group) => group.id === groupId)
+        if (index < 0) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const groupItems = cur.items.filter((item) => item.group === groupId)
+        const source = groupItems.find((item) => item.key === cur.groupActive[groupId]) ?? groupItems[0]
+        if (source === undefined) return
+        terminalGroupSeq.current += 1
+        const newGroupId = `tg${terminalGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, groupId, newGroupId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(index + 1, 0, { id: newGroupId })
+        terminalSeq.current += 1
+        const key = `term-${terminalSeq.current}`
+        commitTerminalState({
+          ...cur,
+          items: [...cur.items, {
+            key,
+            connectionId: source.connectionId,
+            title: source.title,
+            group: newGroupId,
+          }],
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newGroupId]: key },
+          activeGroupId: newGroupId,
+        })
+        setTerminalPaneCollapsed(false)
+        setTerminalsOpen(true)
+      }
+
+      /** Move a live terminal tab to a new area without touching its PTY. */
+      const openTerminalInNewArea = (key, direction) => {
+        const cur = terminalStateRef.current
+        const item = cur.items.find((entry) => entry.key === key)
+        if (item === undefined) return
+        const groupItems = cur.items.filter((entry) => entry.group === item.group)
+        if (groupItems.length < 2) return
+        const counts = countSplits(cur.layout)
+        if (direction === 'row' ? counts.vertical >= 3 : counts.horizontal >= 3) return
+        const index = cur.groups.findIndex((group) => group.id === item.group)
+        if (index < 0) return
+        terminalGroupSeq.current += 1
+        const newGroupId = `tg${terminalGroupSeq.current}`
+        const nextLayout = splitLayout(cur.layout, item.group, newGroupId, direction)
+        if (nextLayout === null) return
+        const groups = [...cur.groups]
+        groups.splice(index + 1, 0, { id: newGroupId })
+        const next = moveTerminalToGroup({
+          ...cur,
+          groups,
+          layout: nextLayout,
+          groupActive: { ...cur.groupActive, [newGroupId]: key },
+        }, key, newGroupId)
+        commitTerminalState(next)
+      }
+
+      /** Drag a live terminal tab to an existing area. */
+      const moveTerminalTab = (key, targetGroupId) => {
+        const cur = terminalStateRef.current
+        const next = moveTerminalToGroup(cur, key, targetGroupId)
+        if (next !== cur) commitTerminalState(next)
+      }
+
+      const selectTerminalTab = (groupId, key) => {
+        const cur = terminalStateRef.current
+        if (!cur.items.some((item) => item.key === key && item.group === groupId)) return
+        if (cur.groupActive[groupId] === key && cur.activeGroupId === groupId) return
+        commitTerminalState({
+          ...cur,
+          groupActive: { ...cur.groupActive, [groupId]: key },
+          activeGroupId: groupId,
+        })
+      }
+
+      const focusTerminalGroup = (groupId) => {
+        const cur = terminalStateRef.current
+        if (cur.activeGroupId === groupId || !cur.groups.some((group) => group.id === groupId)) return
+        commitTerminalState({ ...cur, activeGroupId: groupId })
       }
 
       const startCrossCopy = async (payload, target) => {
@@ -8942,6 +9607,8 @@ window.__ModuleLoader__.load({
       }, [closeDialog])
 
       const splitCounts = countSplits(layout)
+      const terminalSplitCounts = countSplits(terminalState.layout)
+      const agentSplitCounts = countSplits(agentModel.layout)
 
       // Keep the active tab in view. A strip that overflows scrolls horizontally,
       // and a tab opened at the end used to land past the right edge, so the user
@@ -9141,6 +9808,451 @@ window.__ModuleLoader__.load({
 
       const editor = h('div', { className: 'bpnd-layout-root' }, renderLayout(layout, []))
 
+      const renderTerminalArea = (groupId) => {
+        const groupItems = terminals.filter((term) => term.group === groupId)
+        const groupActiveKey = groupItems.some((term) => term.key === terminalState.groupActive[groupId])
+          ? terminalState.groupActive[groupId]
+          : (groupItems.at(-1)?.key ?? '')
+        const canSplit = groupItems.length > 0
+        return h('section', {
+          key: groupId,
+          className: 'bpnd-terminal-area' + (terminalDropGroup === groupId ? ' is-drop-target' : ''),
+          onMouseDownCapture: () => focusTerminalGroup(groupId),
+          onDragOver: (event) => {
+            const dragKey = terminalDragRef.current
+            if (dragKey === '') return
+            const dragged = terminalStateRef.current.items.find((item) => item.key === dragKey)
+            if (dragged === undefined || dragged.group === groupId) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
+            if (terminalDropGroup !== groupId) setTerminalDropGroup(groupId)
+          },
+          onDragLeave: (event) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return
+            if (terminalDropGroup === groupId) setTerminalDropGroup('')
+          },
+          onDrop: (event) => {
+            const dragKey = terminalDragRef.current !== ''
+              ? terminalDragRef.current
+              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-terminal-tab'))
+            if (dragKey === '') return
+            event.preventDefault()
+            event.stopPropagation()
+            terminalDragRef.current = ''
+            setTerminalDragKey('')
+            setTerminalDropGroup('')
+            moveTerminalTab(dragKey, groupId)
+          },
+        },
+          groupItems.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
+            h('div', { className: 'bpnd-terminal-tabs' },
+              groupItems.map((term) => {
+                const label = terminalLabels.get(term.key) ?? term.title
+                const isActive = term.key === groupActiveKey
+                return h('div', {
+                  key: term.key,
+                  className: 'bpnd-terminal-tab' + (isActive ? ' is-active' : '')
+                    + (term.key === terminalDragKey ? ' is-dragging' : ''),
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setTerminalTabMenu({ key: term.key, x: event.clientX, y: event.clientY })
+                  },
+                },
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-label',
+                    title: label,
+                    draggable: true,
+                    onClick: () => selectTerminalTab(groupId, term.key),
+                    onDragStart: (event) => {
+                      terminalDragRef.current = term.key
+                      setTerminalDragKey(term.key)
+                      if (event.dataTransfer !== null) {
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-bpnd-terminal-tab', term.key)
+                      }
+                    },
+                    onDragEnd: () => {
+                      terminalDragRef.current = ''
+                      setTerminalDragKey('')
+                      setTerminalDropGroup('')
+                    },
+                  }, label),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-terminal-tab-close',
+                    title: t('terminalClose'),
+                    'aria-label': t('terminalClose'),
+                    onClick: () => closeTerminal(term.key),
+                  }, '\u00d7'),
+                )
+              }),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-terminal-new',
+                title: t('terminalNew'),
+                'aria-label': t('terminalNew'),
+                onClick: () => newTerminal(groupId),
+              }, '+'),
+            ),
+            h('div', { className: 'bpnd-area-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitRight'),
+                'aria-label': t('splitRight'),
+                disabled: !canSplit || terminalSplitCounts.vertical >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitTerminalGroup(groupId, 'row')
+                },
+              }, h(SplitIcon, null)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitDown'),
+                'aria-label': t('splitDown'),
+                disabled: !canSplit || terminalSplitCounts.horizontal >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitTerminalGroup(groupId, 'column')
+                },
+              }, h(SplitDownIcon, null)),
+            ),
+          ),
+          h('div', { className: 'bpnd-terminal-body' },
+            groupItems.length === 0
+              ? h('div', { className: 'bpnd-terminal-empty' }, t('terminalEmpty'))
+              : groupItems.map((term) => h('div', {
+                key: term.key,
+                className: 'bpnd-term-slot' + (term.key === groupActiveKey ? ' is-active' : ''),
+              },
+                h(TerminalPane, {
+                  connectionId: term.connectionId,
+                  initialTerminalId: term.terminalId,
+                  sessionId,
+                  onGone: () => closeTerminal(term.key),
+                  onTerminalId: (terminalId) => {
+                    const base = terminalStateRef.current
+                    if (!base.items.some((item) => item.key === term.key)) return
+                    commitTerminalState({
+                      ...base,
+                      items: base.items.map((item) => (item.key === term.key ? { ...item, terminalId } : item)),
+                    })
+                  },
+                  t,
+                  dark,
+                  active: terminalsOpen && !terminalPaneCollapsed && term.key === groupActiveKey,
+                }),
+              )),
+          ),
+        )
+      }
+
+      const renderTerminalLayout = (node, path) => {
+        if (node.type === 'leaf') return renderTerminalArea(node.groupId)
+        const parts = []
+        node.children.forEach((child, index) => {
+          if (index > 0) {
+            parts.push(h('div', {
+              key: `s${index}`,
+              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+              role: 'separator',
+              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
+              onMouseDown: (event) => startTerminalLayoutResize(event, path, index - 1, node.direction),
+            }))
+          }
+          parts.push(h('div', {
+            key: `c${index}`,
+            className: 'bpnd-layout-cell',
+            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
+          }, renderTerminalLayout(child, [...path, index])))
+        })
+        return h('div', {
+          key: path.length === 0 ? 'root' : path.join('-'),
+          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+        }, parts)
+      }
+
+      const renderAgentArea = (groupId) => {
+        const areaSessions = agentSessions.filter((session) => agentModel.assignment[session.id] === groupId)
+        const activeId = areaSessions.some((session) => session.id === agentModel.groupActive[groupId])
+          ? agentModel.groupActive[groupId]
+          : (areaSessions[0]?.id ?? '')
+        const activeIndex = areaSessions.findIndex((session) => session.id === activeId)
+        const visibleEntries = activeId === ''
+          ? []
+          : agentLog.filter((entry) => entry !== null && typeof entry === 'object' && entry.connectionId === activeId)
+        const canSplit = areaSessions.length >= 2
+        const listId = `${agentTabsId.current}-${groupId}-list`
+        return h('section', {
+          key: groupId,
+          className: 'bpnd-agent-area' + (agentDropGroup === groupId ? ' is-drop-target' : ''),
+          onMouseDownCapture: () => focusAgentGroup(groupId),
+          onDragOver: (event) => {
+            const dragId = agentDragRef.current
+            if (dragId === '') return
+            const sourceId = agentModel.assignment[dragId]
+            if (sourceId === undefined || sourceId === groupId) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
+            if (agentDropGroup !== groupId) setAgentDropGroup(groupId)
+          },
+          onDragLeave: (event) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return
+            if (agentDropGroup === groupId) setAgentDropGroup('')
+          },
+          onDrop: (event) => {
+            const dragId = agentDragRef.current !== ''
+              ? agentDragRef.current
+              : (event.dataTransfer === null ? '' : event.dataTransfer.getData('application/x-bpnd-agent-tab'))
+            if (dragId === '') return
+            event.preventDefault()
+            event.stopPropagation()
+            agentDragRef.current = ''
+            setAgentDragKey('')
+            setAgentDropGroup('')
+            moveAgentTab(dragId, groupId)
+          },
+        },
+          areaSessions.length === 0 ? null : h('div', { className: 'bpnd-area-head' },
+            areaSessions.length > 0 ? h('div', {
+              className: 'bpnd-agent-tabs',
+              role: 'tablist',
+              'aria-label': t('agentLogSessions'),
+            },
+              areaSessions.map((session, index) => {
+                const isActive = session.id === activeId
+                const foldable = session.foldableIds.length > 0
+                const allFolded = foldable && session.foldableIds.every((id) => agentFolded.has(id))
+                const foldTitle = !foldable
+                  ? t('agentLogNoOutput')
+                  : t(allFolded ? 'agentLogUnfoldAll' : 'agentLogFoldAll')
+                return h('div', {
+                  key: session.id,
+                  className: 'bpnd-agent-tab-wrap' + (isActive ? ' is-active' : '')
+                    + (session.id === agentDragKey ? ' is-dragging' : ''),
+                  role: 'presentation',
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setAgentTabMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      sessionId: session.id,
+                    })
+                  },
+                },
+                  h('button', {
+                    id: `${agentTabsId.current}-${groupId}-tab-${index}`,
+                    type: 'button',
+                    role: 'tab',
+                    className: 'bpnd-agent-tab' + (isActive ? ' is-active' : ''),
+                    'aria-selected': isActive,
+                    'aria-controls': listId,
+                    tabIndex: isActive ? 0 : -1,
+                    title: session.title,
+                    draggable: true,
+                    onClick: () => selectAgentTab(groupId, session.id),
+                    onDragStart: (event) => {
+                      agentDragRef.current = session.id
+                      setAgentDragKey(session.id)
+                      if (event.dataTransfer !== null) {
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-bpnd-agent-tab', session.id)
+                      }
+                    },
+                    onDragEnd: () => {
+                      agentDragRef.current = ''
+                      setAgentDragKey('')
+                      setAgentDropGroup('')
+                    },
+                    onKeyDown: (event) => {
+                      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
+                        && event.key !== 'Home' && event.key !== 'End') return
+                      event.preventDefault()
+                      const tablist = event.currentTarget.closest('.bpnd-agent-tabs')
+                      const buttons = tablist !== null
+                        ? Array.from(tablist.querySelectorAll('[role="tab"]'))
+                        : []
+                      const at = buttons.indexOf(event.currentTarget)
+                      if (at < 0 || buttons.length === 0) return
+                      let next = at
+                      if (event.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length
+                      else if (event.key === 'ArrowRight') next = (at + 1) % buttons.length
+                      else if (event.key === 'Home') next = 0
+                      else next = buttons.length - 1
+                      const target = buttons[next]
+                      if (target instanceof HTMLElement) target.focus()
+                      const targetSession = areaSessions[next]
+                      if (targetSession !== undefined) selectAgentTab(groupId, targetSession.id)
+                    },
+                  },
+                    h('span', { className: 'bpnd-agent-tab-name' }, session.title),
+                    h('span', { className: 'bpnd-agent-tab-count' }, String(session.count)),
+                    session.running ? h('span', {
+                      className: 'bpnd-agent-tab-run',
+                      role: 'img',
+                      title: t('agentLogRunning'),
+                      'aria-label': t('agentLogRunning'),
+                    }) : null,
+                  ),
+                  h('button', {
+                    type: 'button',
+                    className: 'bpnd-agent-tab-fold',
+                    title: foldTitle,
+                    'aria-label': foldTitle,
+                    disabled: !foldable,
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      if (!foldable) return
+                      foldAgentTab(session, !allFolded, groupId)
+                    },
+                  }, h(AgentLogTabFoldIcon, { expand: allFolded })),
+                )
+              }),
+            ) : null,
+            h('div', { className: 'bpnd-area-actions' },
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitRight'),
+                'aria-label': t('splitRight'),
+                disabled: !canSplit || agentSplitCounts.vertical >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitAgentGroup(groupId, 'row')
+                },
+              }, h(SplitIcon, null)),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-group-action',
+                title: t('splitDown'),
+                'aria-label': t('splitDown'),
+                disabled: !canSplit || agentSplitCounts.horizontal >= 3,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  splitAgentGroup(groupId, 'column')
+                },
+              }, h(SplitDownIcon, null)),
+            ),
+          ),
+          h('div', {
+            id: areaSessions.length > 0 ? listId : undefined,
+            role: areaSessions.length > 0 ? 'tabpanel' : undefined,
+            'aria-labelledby': areaSessions.length > 0 && activeIndex >= 0
+              ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
+              : undefined,
+            className: 'bpnd-agent-list',
+            ref: (node) => {
+              if (node === null) agentListRefs.current.delete(groupId)
+              else agentListRefs.current.set(groupId, node)
+            },
+            onScroll: (event) => {
+              agentStickBottom.current.set(groupId, agentListIsAtBottom(event.currentTarget))
+            },
+          },
+            visibleEntries.length === 0
+              ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
+              : visibleEntries.map((entry) => {
+                const folded = agentFolded.has(entry.id)
+                const hasOutput = entry.stdout !== '' || entry.stderr !== ''
+                const foldIcon = h('svg', {
+                  viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+                  style: { width: '1em', height: '1em' },
+                }, h('path', {
+                  d: 'M5 3l5 5-5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+                  strokeLinecap: 'round', strokeLinejoin: 'round',
+                }))
+                return h('div', {
+                  key: entry.id,
+                  className: 'bpnd-agent-entry'
+                    + (entry.running ? ' is-running' : '')
+                    + (!entry.running && entry.error !== undefined ? ' is-error' : '')
+                    + (folded ? ' is-folded' : ''),
+                },
+                  h('div', { className: 'bpnd-agent-cmd-row' },
+                    hasOutput ? h('button', {
+                      type: 'button',
+                      className: 'bpnd-agent-fold',
+                      title: t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                      'aria-label': t(folded ? 'agentLogUnfold' : 'agentLogFold'),
+                      'aria-expanded': !folded,
+                      onClick: () => toggleAgentEntry(entry.id),
+                    }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
+                    h('div', { className: 'bpnd-agent-cmd' }, `$ ${agentCommandText(entry)}`),
+                    h('div', { className: 'bpnd-agent-copy-btns' },
+                      h('button', {
+                        type: 'button',
+                        className: 'bpnd-agent-copy',
+                        title: t('agentLogCopyCommand'),
+                        'aria-label': t('agentLogCopyCommand'),
+                        onClick: (event) => {
+                          event.stopPropagation()
+                          void copyText(agentCommandText(entry))
+                        },
+                      }, h(CopyCommandIcon)),
+                      h('button', {
+                        type: 'button',
+                        className: 'bpnd-agent-copy',
+                        title: t('agentLogCopyOutput'),
+                        'aria-label': t('agentLogCopyOutput'),
+                        onClick: (event) => {
+                          event.stopPropagation()
+                          void copyText(agentEntryText(entry))
+                        },
+                      }, h(CopyOutputIcon)),
+                    ),
+                  ),
+                  h('div', { className: 'bpnd-agent-meta' }, agentEntryMeta(entry)),
+                  hasOutput && !folded
+                    ? h('pre', { className: 'bpnd-agent-out' }, agentOutputText(entry))
+                    : null,
+                )
+              }),
+          ),
+        )
+      }
+
+      const renderAgentLayout = (node, path) => {
+        if (node.type === 'leaf') return renderAgentArea(node.groupId)
+        const parts = []
+        node.children.forEach((child, index) => {
+          if (index > 0) {
+            parts.push(h('div', {
+              key: `s${index}`,
+              className: 'bpnd-area-splitter ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+              role: 'separator',
+              'aria-orientation': node.direction === 'row' ? 'vertical' : 'horizontal',
+              onMouseDown: (event) => startAgentLayoutResize(event, path, index - 1, node.direction),
+            }))
+          }
+          parts.push(h('div', {
+            key: `c${index}`,
+            className: 'bpnd-layout-cell',
+            style: { flexGrow: node.sizes[index] ?? 1, flexBasis: 0 },
+          }, renderAgentLayout(child, [...path, index])))
+        })
+        return h('div', {
+          key: path.length === 0 ? 'root' : path.join('-'),
+          className: 'bpnd-layout ' + (node.direction === 'row' ? 'is-row' : 'is-column'),
+        }, parts)
+      }
+
+      const terminalTabMenuItem = terminalTabMenu === null
+        ? undefined
+        : terminalState.items.find((item) => item.key === terminalTabMenu.key)
+      const terminalTabMenuGroupItems = terminalTabMenuItem === undefined
+        ? []
+        : terminalState.items.filter((item) => item.group === terminalTabMenuItem.group)
+      const agentTabMenuGroup = agentTabMenu === null ? undefined : agentModel.assignment[agentTabMenu.sessionId]
+      const agentTabMenuGroupSize = agentTabMenuGroup === undefined
+        ? 0
+        : agentSessions.filter((session) => agentModel.assignment[session.id] === agentTabMenuGroup).length
+
       const menuTarget = treeMenu === null ? undefined : treeMenu.target
       const menuPasteKindOk = treeMenu !== null && (menuTarget === null || menuTarget.kind === 'folder')
       const menuPasteDir = menuTarget === null || menuTarget === undefined ? '' : menuTarget.path
@@ -9173,10 +10285,17 @@ window.__ModuleLoader__.load({
               ? 'is-warn'
               : ''
 
-      const resizeClass = resizing
+      const resizingColumns = resizing
+        || (layoutResizing && layoutDirection === 'row')
+        || (terminalLayoutResizing && terminalLayoutDirection === 'row')
+        || (agentLayoutResizing && agentLayoutDirection === 'row')
+      const resizingRows = (layoutResizing && layoutDirection === 'column')
+        || (terminalLayoutResizing && terminalLayoutDirection === 'column')
+        || (agentLayoutResizing && agentLayoutDirection === 'column')
+      const resizeClass = resizingColumns
         ? ' is-resizing is-cols'
-        : layoutResizing
-          ? ` is-resizing ${layoutDirection === 'column' ? 'is-rows' : 'is-cols'}`
+        : resizingRows
+          ? ' is-resizing is-rows'
           : ''
 
       return h('div', {
@@ -9402,58 +10521,43 @@ window.__ModuleLoader__.load({
                   }, '\u00d7'),
                 ),
               ),
-              terminals.length === 0 ? null : h('div', { className: 'bpnd-terminal-tabs' },
-                terminals.map((term) => {
-                  const label = terminalLabels.get(term.key) ?? term.title
-                  return h('div', {
-                    key: term.key,
-                    className: 'bpnd-terminal-tab' + (term.key === activeTerminal ? ' is-active' : ''),
-                  },
-                    h('button', {
-                      type: 'button',
-                      className: 'bpnd-terminal-tab-label',
-                      title: label,
-                      onClick: () => setActiveTerminal(term.key),
-                    }, label),
-                    h('button', {
-                      type: 'button',
-                      className: 'bpnd-terminal-tab-close',
-                      title: t('terminalClose'),
-                      'aria-label': t('terminalClose'),
-                      onClick: () => closeTerminal(term.key),
-                    }, '\u00d7'),
-                  )
-                }),
+              h('div', { className: 'bpnd-terminal-layout' },
+                renderTerminalLayout(terminalState.layout, []),
+              ),
+              terminalTabMenu === null ? null : h('div', {
+                className: 'bpnd-menu bpnd-ctx-menu bpnd-terminal-tab-menu',
+                role: 'menu',
+                style: {
+                  position: 'fixed',
+                  left: `${terminalTabMenu.x}px`,
+                  top: `${terminalTabMenu.y}px`,
+                  zIndex: 10000,
+                },
+                onClick: (event) => event.stopPropagation(),
+                onContextMenu: (event) => event.preventDefault(),
+              },
                 h('button', {
                   type: 'button',
-                  className: 'bpnd-terminal-new',
-                  title: t('terminalNew'),
-                  'aria-label': t('terminalNew'),
-                  onClick: newTerminal,
-                }, '+'),
-              ),
-              h('div', { className: 'bpnd-terminal-body' },
-                terminals.length === 0
-                  ? h('div', { className: 'bpnd-terminal-empty' }, t('terminalEmpty'))
-                  : terminals.map((term) => h('div', {
-                    key: term.key,
-                    className: 'bpnd-term-slot' + (term.key === activeTerminal ? ' is-active' : ''),
+                  role: 'menuitem',
+                  className: 'bpnd-menu-item',
+                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.vertical >= 3,
+                  onClick: () => {
+                    const key = terminalTabMenu.key
+                    setTerminalTabMenu(null)
+                    openTerminalInNewArea(key, 'row')
                   },
-                    h(TerminalPane, {
-                      connectionId: term.connectionId,
-                      initialTerminalId: term.terminalId,
-                      sessionId,
-                      onGone: () => closeTerminal(term.key),
-                      onTerminalId: (terminalId) => {
-                        setTerminals((prev) => prev.map((item) => item.key === term.key
-                          ? { ...item, terminalId }
-                          : item))
-                      },
-                      t,
-                      dark,
-                      active: terminalsOpen && !terminalPaneCollapsed && term.key === activeTerminal,
-                    }),
-                  )),
+                }, t('openInNewAreaRight')),
+                h('button', {
+                  type: 'button',
+                  role: 'menuitem',
+                  className: 'bpnd-menu-item',
+                  disabled: terminalTabMenuGroupItems.length < 2 || terminalSplitCounts.horizontal >= 3,
+                  onClick: () => {
+                    const key = terminalTabMenu.key
+                    setTerminalTabMenu(null)
+                    openTerminalInNewArea(key, 'column')
+                  },
+                }, t('openInNewAreaDown')),
               ),
             ) : null,
             agentLogOpen && !agentPaneCollapsed ? h('div', {
@@ -9519,87 +10623,6 @@ window.__ModuleLoader__.load({
                 ),
               ),
               agentPaneCollapsed ? null : h(React.Fragment, null,
-                agentSessions.length > 0 ? h('div', {
-                  className: 'bpnd-agent-tabs',
-                  role: 'tablist',
-                  'aria-label': t('agentLogSessions'),
-                },
-                  agentSessions.map((session, index) => {
-                    const isActive = session.id === activeAgentTab
-                    const foldable = session.foldableIds.length > 0
-                    const allFolded = foldable && session.foldableIds.every((id) => agentFolded.has(id))
-                    const foldTitle = !foldable
-                      ? t('agentLogNoOutput')
-                      : t(allFolded ? 'agentLogUnfoldAll' : 'agentLogFoldAll')
-                    return h('div', {
-                      key: session.id,
-                      className: 'bpnd-agent-tab-wrap' + (isActive ? ' is-active' : ''),
-                      role: 'presentation',
-                      onContextMenu: (event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        setAgentTabMenu({
-                          x: event.clientX,
-                          y: event.clientY,
-                          sessionId: session.id,
-                        })
-                      },
-                    },
-                      h('button', {
-                        id: `${agentTabsId.current}-tab-${index}`,
-                        type: 'button',
-                        role: 'tab',
-                        className: 'bpnd-agent-tab' + (isActive ? ' is-active' : ''),
-                        'aria-selected': isActive,
-                        'aria-controls': `${agentTabsId.current}-list`,
-                        tabIndex: isActive ? 0 : -1,
-                        title: session.title,
-                        onClick: () => setAgentTab(session.id),
-                        onKeyDown: (event) => {
-                          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'
-                            && event.key !== 'Home' && event.key !== 'End') return
-                          event.preventDefault()
-                          const tablist = event.currentTarget.closest('.bpnd-agent-tabs')
-                          const buttons = tablist !== null
-                            ? Array.from(tablist.querySelectorAll('[role="tab"]'))
-                            : []
-                          const at = buttons.indexOf(event.currentTarget)
-                          if (at < 0 || buttons.length === 0) return
-                          let next = at
-                          if (event.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length
-                          else if (event.key === 'ArrowRight') next = (at + 1) % buttons.length
-                          else if (event.key === 'Home') next = 0
-                          else next = buttons.length - 1
-                          const target = buttons[next]
-                          if (target instanceof HTMLElement) target.focus()
-                          const targetSession = agentSessions[next]
-                          if (targetSession !== undefined) setAgentTab(targetSession.id)
-                        },
-                      },
-                        h('span', { className: 'bpnd-agent-tab-name' }, session.title),
-                        h('span', { className: 'bpnd-agent-tab-count' }, String(session.count)),
-                        session.running ? h('span', {
-                          className: 'bpnd-agent-tab-run',
-                          role: 'img',
-                          title: t('agentLogRunning'),
-                          'aria-label': t('agentLogRunning'),
-                        }) : null,
-                      ),
-                      h('button', {
-                        type: 'button',
-                        className: 'bpnd-agent-tab-fold',
-                        title: foldTitle,
-                        'aria-label': foldTitle,
-                        disabled: !foldable,
-                        onClick: (event) => {
-                          event.stopPropagation()
-                          if (!foldable) return
-                          foldAgentTab(session, !allFolded)
-                        },
-                      }, h(AgentLogTabFoldIcon, { expand: allFolded })),
-                    )
-                  }),
-                ) : null,
                 agentLogEnabled === true && agentLogNotice && agentLog.length > 0
                   ? h('div', {
                     className: 'bpnd-agent-log-notice',
@@ -9616,105 +10639,58 @@ window.__ModuleLoader__.load({
                     }, '\u00d7'),
                   )
                   : null,
-                h('div', {
-                  id: agentSessions.length > 0 ? `${agentTabsId.current}-list` : undefined,
-                  role: agentSessions.length > 0 ? 'tabpanel' : undefined,
-                  'aria-labelledby': agentSessions.length > 0 && activeAgentIndex >= 0
-                    ? `${agentTabsId.current}-tab-${activeAgentIndex}`
-                    : undefined,
-                  className: 'bpnd-agent-list',
-                  ref: agentListRef,
-                  onScroll: (event) => {
-                    const el = event.currentTarget
-                    agentStickBottom.current = agentListIsAtBottom(el)
-                  },
-                },
-                  visibleAgentLog.length === 0
-                    ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
-                    : visibleAgentLog.map((entry) => {
-                      const folded = agentFolded.has(entry.id)
-                      const hasOutput = entry.stdout !== '' || entry.stderr !== ''
-                      const foldIcon = h('svg', {
-                        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-                        style: { width: '1em', height: '1em' },
-                      }, h('path', {
-                        d: 'M5 3l5 5-5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
-                        strokeLinecap: 'round', strokeLinejoin: 'round',
-                      }))
-                      return h('div', {
-                        key: entry.id,
-                        className: 'bpnd-agent-entry'
-                          + (entry.running ? ' is-running' : '')
-                          + (!entry.running && entry.error !== undefined ? ' is-error' : '')
-                          + (folded ? ' is-folded' : ''),
-                      },
-                        h('div', { className: 'bpnd-agent-cmd-row' },
-                          hasOutput ? h('button', {
-                            type: 'button',
-                            className: 'bpnd-agent-fold',
-                            title: t(folded ? 'agentLogUnfold' : 'agentLogFold'),
-                            'aria-label': t(folded ? 'agentLogUnfold' : 'agentLogFold'),
-                            'aria-expanded': !folded,
-                            onClick: () => toggleAgentEntry(entry.id),
-                          }, foldIcon) : h('span', { className: 'bpnd-agent-fold is-empty', 'aria-hidden': true }, foldIcon),
-                          h('div', { className: 'bpnd-agent-cmd' }, `$ ${agentCommandText(entry)}`),
-                          h('div', { className: 'bpnd-agent-copy-btns' },
-                            h('button', {
-                              type: 'button',
-                              className: 'bpnd-agent-copy',
-                              title: t('agentLogCopyCommand'),
-                              'aria-label': t('agentLogCopyCommand'),
-                              onClick: (event) => {
-                                event.stopPropagation()
-                                void copyText(agentCommandText(entry))
-                              },
-                            }, h(CopyCommandIcon)),
-                            h('button', {
-                              type: 'button',
-                              className: 'bpnd-agent-copy',
-                              title: t('agentLogCopyOutput'),
-                              'aria-label': t('agentLogCopyOutput'),
-                              onClick: (event) => {
-                                event.stopPropagation()
-                                void copyText(agentEntryText(entry))
-                              },
-                            }, h(CopyOutputIcon)),
-                          ),
-                        ),
-                        h('div', { className: 'bpnd-agent-meta' }, agentEntryMeta(entry)),
-                        hasOutput && !folded
-                          ? h('pre', { className: 'bpnd-agent-out' },
-                            agentOutputText(entry))
-                          : null,
-                      )
-                    }),
-                ),
-                agentTabMenu === null ? null : h('div', {
-                  className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
-                  role: 'menu',
-                  style: {
-                    position: 'fixed',
-                    left: `${agentTabMenu.x}px`,
-                    top: `${agentTabMenu.y}px`,
-                    zIndex: 10000,
-                  },
-                  onClick: (event) => event.stopPropagation(),
-                  onContextMenu: (event) => event.preventDefault(),
-                },
-                  h('button', {
-                    type: 'button',
-                    role: 'menuitem',
-                    className: 'bpnd-menu-item',
-                    onClick: () => {
-                      const connectionId = agentTabMenu.sessionId
-                      setAgentTabMenu(null)
-                      copyAgentTab(connectionId)
-                    },
-                  }, t('agentLogCopyAll')),
+                h('div', { className: 'bpnd-agent-layout' },
+                  renderAgentLayout(agentModel.layout, []),
                 ),
               ),
             ) : null,
           ),
+        ),
+        agentTabMenu === null ? null : h('div', {
+          className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
+          role: 'menu',
+          style: {
+            position: 'fixed',
+            left: `${agentTabMenu.x}px`,
+            top: `${agentTabMenu.y}px`,
+            zIndex: 10000,
+          },
+          onClick: (event) => event.stopPropagation(),
+          onContextMenu: (event) => event.preventDefault(),
+        },
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              copyAgentTab(connectionId)
+            },
+          }, t('agentLogCopyAll')),
+          h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.vertical >= 3,
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              openAgentTabInNewArea(connectionId, 'row')
+            },
+          }, t('openInNewAreaRight')),
+          h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'bpnd-menu-item',
+            disabled: agentTabMenuGroupSize < 2 || agentSessions.length < 2 || agentSplitCounts.horizontal >= 3,
+            onClick: () => {
+              const connectionId = agentTabMenu.sessionId
+              setAgentTabMenu(null)
+              openAgentTabInNewArea(connectionId, 'column')
+            },
+          }, t('openInNewAreaDown')),
         ),
         agentLogToggleMenu === null ? null : h('div', {
           ref: agentLogMenuRef,
@@ -14338,8 +15314,12 @@ window.__ModuleLoader__.load({
       .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
       .bpnd-terminal-pane.is-hidden { display: none; }
       .bpnd-terminal-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
-      .bpnd-terminal-pane.is-collapsed .bpnd-terminal-tabs,
-      .bpnd-terminal-pane.is-collapsed .bpnd-terminal-body { display: none; }
+      .bpnd-terminal-pane.is-collapsed .bpnd-terminal-layout { display: none; }
+      .bpnd-terminal-layout, .bpnd-agent-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .bpnd-terminal-area, .bpnd-agent-area { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; position: relative; }
+      .bpnd-terminal-area.is-drop-target, .bpnd-agent-area.is-drop-target { outline: 1px solid var(--bpnd-accent, #4176e6); outline-offset: -1px; }
+      .bpnd-area-head { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-area-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; margin-left: auto; }
       .bpnd-terminal-empty { color: var(--bpnd-ink-3, #81858c); padding: .6em .7em; font-size: .85em; }
       .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
       .bpnd-agent-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
@@ -14358,7 +15338,7 @@ window.__ModuleLoader__.load({
       .bpnd-agent-log-safe.is-off { color: var(--bpnd-safe-off, #b24a4a); }
       .bpnd-agent-log-toggle:disabled { opacity: .45; cursor: default; }
       .bpnd-agent-log-toggle:disabled:hover { background: transparent; }
-      .bpnd-agent-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid rgba(127,127,127,.16); }
+      .bpnd-agent-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .2em; padding: .25em .5em; overflow-x: auto; overflow-y: hidden; }
       .bpnd-agent-tab-wrap { flex: 0 0 auto; display: inline-flex; align-items: stretch; max-width: 17em; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--bpnd-ink-2, #61666b); font: inherit; font-size: .8em; line-height: 1.5; }
       .bpnd-agent-tab-wrap:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-agent-tab-wrap.is-active { background: var(--bpnd-active-fill, #ebeef2); border-color: var(--bpnd-active-border, #979da6); color: var(--bpnd-ink, #0f1115); }
@@ -14394,9 +15374,10 @@ window.__ModuleLoader__.load({
       .bpnd-agent-entry.is-running .bpnd-agent-meta { color: var(--bpnd-warn, #d29922); opacity: 1; }
       .bpnd-agent-out { margin: .25em 0 0; padding: 0 .45em 0 2.35em; white-space: pre-wrap; word-break: break-word; color: var(--bpnd-ink, #0f1115); }
       .bpnd-agent-empty { color: var(--bpnd-ink-3, #81858c); padding: .4em 0; }
-      .bpnd-terminal-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow: auto; border-bottom: 1px solid rgba(127,127,127,.18); }
+      .bpnd-terminal-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .2em; padding: .15em .45em; overflow-x: auto; overflow-y: hidden; }
       .bpnd-terminal-tab { display: inline-flex; align-items: center; gap: .2em; border-radius: .3em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-terminal-tab.is-active { color: var(--bpnd-ink, #0f1115); background: var(--bpnd-active-fill, #ebeef2); }
+      .bpnd-terminal-tab.is-dragging, .bpnd-agent-tab-wrap.is-dragging { opacity: .55; }
       .bpnd-terminal-tab-label { border: 0; background: transparent; color: inherit; font: inherit; font-size: .8em; padding: .2em .4em; cursor: pointer; white-space: nowrap; }
       .bpnd-terminal-tab-close { border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; padding: 0 .25em; cursor: pointer; }
       .bpnd-terminal-tab-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
@@ -14433,6 +15414,10 @@ window.__ModuleLoader__.load({
       .bpnd-terminal-splitter:hover, .bpnd-panel.is-terminal-resizing .bpnd-terminal-splitter,
       .bpnd-agent-splitter:hover, .bpnd-panel.is-agent-resizing .bpnd-agent-splitter { background: rgba(127,127,127,.35); }
       .bpnd-panel.is-terminal-resizing, .bpnd-panel.is-agent-resizing { user-select: none; cursor: row-resize; }
+      .bpnd-area-splitter { flex: 0 0 5px; background: rgba(127,127,127,.12); transition: background .12s ease; }
+      .bpnd-area-splitter.is-row { cursor: col-resize; }
+      .bpnd-area-splitter.is-column { cursor: row-resize; }
+      .bpnd-area-splitter:hover, .bpnd-panel.is-resizing .bpnd-area-splitter { background: rgba(112,168,255,.45); }
       .bpnd-layout-root { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout-root > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
       .bpnd-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }

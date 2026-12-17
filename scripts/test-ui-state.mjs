@@ -117,6 +117,41 @@ try {
   assert.equal(Object.keys(storedWorkspaces).length, 2)
   assert.deepEqual(storedWorkspaces[migrated.workspaceKey].localTree, { expanded: ['old-tab'] })
 
+  // Legacy per-session states carrying split terminal areas keep the layout
+  // while their terminal keys are renumbered into the merged project state.
+  const wsC = join(home, 'ws-c')
+  await mkdir(wsC, { recursive: true })
+  sessions.push({ id: 'areas-a', header: { cwd: wsC } }, { id: 'areas-b', header: { cwd: wsC } })
+  const areas = {
+    active: 'term-2',
+    items: [
+      { key: 'term-1', connectionId: 'id-1', title: 'One', terminalId: 't-1', group: 'left' },
+      { key: 'term-2', connectionId: 'id-2', title: 'Two', terminalId: 't-2', group: 'right' },
+    ],
+    groups: [{ id: 'left' }, { id: 'right' }],
+    layout: {
+      type: 'split',
+      direction: 'row',
+      children: [{ type: 'leaf', groupId: 'left' }, { type: 'leaf', groupId: 'right' }],
+      sizes: [1, 1],
+    },
+    groupActive: { left: 'term-1', right: 'term-2' },
+    activeGroupId: 'left',
+  }
+  await __internals.uiState({}, { agent: { id: 'areas-a' } }, { op: 'patch', patch: { terminals: areas } })
+  await __internals.uiState({}, { agent: { id: 'areas-b' } }, {
+    op: 'patch',
+    patch: { terminals: { active: 'term-9', items: [{ key: 'term-9', connectionId: 'id-3', title: 'Three', terminalId: 't-3' }] } },
+  })
+  const mergedAreas = JSON.parse((await workspaceCall({ op: 'get' }, 'areas-a')).text).state.terminals
+  assert.deepEqual(mergedAreas.groups, [{ id: 'left' }, { id: 'right' }])
+  assert.deepEqual(mergedAreas.layout, areas.layout)
+  assert.deepEqual(mergedAreas.groupActive, { left: 'term-1', right: 'term-2' })
+  assert.equal(mergedAreas.activeGroupId, 'left')
+  assert.deepEqual(mergedAreas.items.map((item) => [item.key, item.connectionId, item.group]),
+    [['term-1', 'id-1', 'left'], ['term-2', 'id-2', 'right'], ['term-3', 'id-3', 'left']])
+  assert.equal(mergedAreas.active, 'term-2')
+
   console.log('ok   panel state stored in the profile and shared per workspace')
 } finally {
   await rm(home, remove)

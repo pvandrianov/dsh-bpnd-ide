@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.92.7** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.93.0** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
@@ -18,6 +18,7 @@ An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and 
 - **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Window rail** — a narrow rail runs along the left edge of the panel; at its bottom are two buttons, **Terminals** and **Agent commands**. They show or hide the panes without closing terminal shells or clearing the command log. A new terminal opened from an SSH tree or the first agent command opens its pane automatically; with no terminals yet, the terminal pane explains where to open one. Terminal tabs are named after their SSH connection; a second and further tab on the same connection adds 2, 3, ... to the label. Both panes have a header with collapse-to-strip and close buttons, and a collapsed pane stays as a one-line strip.
+- **Terminal and Agent commands areas** — each bottom pane splits to the right and down (up to three split lines in each direction), with its own tabs and active tab per area and draggable area borders. In **Terminals**, the split button opens a new terminal on the same SSH connection in the new area. A terminal tab can be moved to a new area to the right or below from its context menu, or dragged into another existing area; the shell is not restarted and keeps typed commands and its environment. A terminal area with no tabs closes, the last remaining area stays. In **Agent commands**, areas show logs of different SSH connections: a connection tab belongs to one area only and moves by its context menu or by dragging; with a single connection the split buttons are disabled. One server log is never shown in two areas.
 - **Workspace IDE state** — open tabs and layout, unsaved editor buffers, expanded folders, SSH roots, terminal tabs and the Agent command log belong to the workspace, not to one chat session. Opening or switching sessions of the same workspace shows the same IDE state; switching sessions keeps terminal shells alive and retains unsaved edits while the page is open. Existing per-session state is merged into the project on first load.
 - **Agent command log** — commands the agent runs on attached SSH sessions are shown in the **Agent commands** pane, grouped by SSH session: local start date/time, connection, exit code, duration, `stdout`/`stderr`, copy buttons and per-tab collapse/expand-all controls. The `LOG` button toggles logging for all tabs of the project; logging is on by default and the choice is saved per project. While enabled, entries are written to the hidden `.dsh-bpnd-agent-logs` folder in the project root: one folder per SSH session named `<title>_<user>@<host>`, one `.log` file per local day named `YYYY-MM-DD_HH-mm-ss.log`; the folder is created only when a command runs and is recreated after manual deletion. The `sudo` password is never stored. **Safe mode** is on by default and masks recognizable secrets (API provider and MCP environment names, CLI flags, URLs, PEM keys, known token formats) in log files, the pane and copied text; right-click the `LOG` button to toggle it. When logging is enabled with unlogged commands already in the pane, the panel offers to add all of them; the first command shows a one-time notice. Masking is heuristic.
 - **Find and replace** — per document, with case, whole-word and regular-expression options.
@@ -41,16 +42,16 @@ The built client is already included, so no build is needed. After an update, re
 
 - Files over 32 MiB and most binary files open read-only; images and PDFs open in their own viewers.
 - Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
-- Open tabs, the split layout, terminal tabs and expanded folders are restored
+- Open tabs, the split layout, terminal tabs, terminal and Agent commands areas and expanded folders are restored
   after a page reload or a DSH restart; unsaved edits are not kept, files are
   re-read from disk.
 - Whether the terminal and Agent commands panes were hidden or collapsed is not
   remembered: after a reload the terminal pane reopens expanded when its tabs
   are restored, and the commands pane opens expanded on the first command.
-  Pane heights, the selected tab and folded outputs reset as well.
+  Pane heights and folded outputs reset as well.
 - Folded blocks are not remembered across a page reload either.
 - Splitting an area remounts it: text, dirty state and cursor are kept, but undo history is not.
-- Tabs cannot be dragged between areas yet.
+- Editor tabs cannot be dragged between areas yet.
 - The tree has no search by name yet.
 - SSH remote changes are detected by polling (every few seconds) rather than a server-side watch: an open remote document and the SSH tree pick changes up with a short delay.
 - Safe-mode masking is heuristic: an arbitrary unlabeled secret, custom format or encoded value may remain in the log. Log files are plain text in the project folder and should be treated as sensitive.

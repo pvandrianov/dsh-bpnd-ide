@@ -384,6 +384,15 @@ function mergeLegacyUiStates(states) {
     const ordered = [activeSource, ...terminalStates.filter((terminals) => terminals !== activeSource)]
     const items = []
     const seen = new Set()
+    const keyMap = new Map()
+    const sourceGroups = Array.isArray(activeSource.groups)
+      ? activeSource.groups.filter((group) => isUiStateObject(group)
+        && typeof group.id === 'string' && group.id !== '')
+        .slice(0, 9).map((group) => ({ id: group.id }))
+      : []
+    const sourceGroupIds = new Set(sourceGroups.map((group) => group.id))
+    const hasAreas = sourceGroups.length > 0 && isUiStateObject(activeSource.layout)
+    const firstGroup = sourceGroups[0]?.id
     let active = ''
     for (const terminals of ordered) {
       for (const item of Array.isArray(terminals.items) ? terminals.items : []) {
@@ -395,17 +404,51 @@ function mergeLegacyUiStates(states) {
         seen.add(identity)
         const key = `term-${items.length + 1}`
         if (terminals === activeSource && item.key === terminals.active) active = key
+        if (terminals === activeSource && typeof item.key === 'string' && !keyMap.has(item.key)) {
+          keyMap.set(item.key, key)
+        }
+        const group = hasAreas
+          ? (terminals === activeSource && typeof item.group === 'string' && sourceGroupIds.has(item.group)
+            ? item.group
+            : firstGroup)
+          : undefined
         items.push({
           key,
           connectionId: item.connectionId,
           title: typeof item.title === 'string' ? item.title : item.connectionId,
           ...(typeof item.terminalId === 'string' && item.terminalId !== '' ? { terminalId: item.terminalId } : null),
+          ...(group !== undefined ? { group } : null),
         })
         if (items.length >= 64) break
       }
       if (items.length >= 64) break
     }
-    merged.terminals = { active: active !== '' ? active : (items[0]?.key ?? ''), items }
+    if (hasAreas) {
+      const groupActive = {}
+      const savedActive = isUiStateObject(activeSource.groupActive) ? activeSource.groupActive : {}
+      for (const group of sourceGroups) {
+        const mapped = keyMap.get(savedActive[group.id])
+        if (mapped !== undefined) groupActive[group.id] = mapped
+      }
+      const activeGroupId = typeof activeSource.activeGroupId === 'string'
+        && sourceGroupIds.has(activeSource.activeGroupId)
+        ? activeSource.activeGroupId
+        : firstGroup
+      merged.terminals = {
+        active: active !== '' ? active : (groupActive[activeGroupId] ?? items[0]?.key ?? ''),
+        items,
+        groups: sourceGroups,
+        layout: activeSource.layout,
+        groupActive,
+        activeGroupId,
+      }
+    } else {
+      merged.terminals = { active: active !== '' ? active : (items[0]?.key ?? ''), items }
+    }
+  }
+  if (!isUiStateObject(merged.agentView)) {
+    const withAgentView = list.find((state) => isUiStateObject(state.agentView))
+    if (withAgentView !== undefined) merged.agentView = withAgentView.agentView
   }
 
   const expanded = new Set()
