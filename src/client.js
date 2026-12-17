@@ -3609,16 +3609,16 @@ window.__ModuleLoader__.load({
     /** Split-editor icon: a square frame with two vertical panes. */
     function SplitIcon() {
       return h('svg', {
-        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-        width: 16, height: 16, shapeRendering: 'crispEdges',
-        style: { width: '16px', height: '16px' },
+        viewBox: '0 0 15 15', className: 'bpnd-icon', 'aria-hidden': true,
+        width: 15, height: 15, shapeRendering: 'crispEdges',
+        style: { width: '15px', height: '15px' },
       },
         h('rect', {
-          x: 1.5, y: 1.5, width: 13, height: 13,
+          x: 1.5, y: 1.5, width: 12, height: 12,
           fill: 'none', stroke: 'currentColor', strokeWidth: 1,
         }),
         h('line', {
-          x1: 8.5, y1: 2, x2: 8.5, y2: 14, stroke: 'currentColor',
+          x1: 7.5, y1: 2, x2: 7.5, y2: 13, stroke: 'currentColor',
           strokeWidth: 1, strokeLinecap: 'butt',
         }),
       )
@@ -3627,16 +3627,16 @@ window.__ModuleLoader__.load({
     /** Horizontal split icon: a square frame with two stacked panes. */
     function SplitDownIcon() {
       return h('svg', {
-        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-        width: 16, height: 16, shapeRendering: 'crispEdges',
-        style: { width: '16px', height: '16px' },
+        viewBox: '0 0 15 15', className: 'bpnd-icon', 'aria-hidden': true,
+        width: 15, height: 15, shapeRendering: 'crispEdges',
+        style: { width: '15px', height: '15px' },
       },
         h('rect', {
-          x: 1.5, y: 1.5, width: 13, height: 13,
+          x: 1.5, y: 1.5, width: 12, height: 12,
           fill: 'none', stroke: 'currentColor', strokeWidth: 1,
         }),
         h('line', {
-          x1: 2, y1: 8.5, x2: 14, y2: 8.5, stroke: 'currentColor',
+          x1: 2, y1: 7.5, x2: 13, y2: 7.5, stroke: 'currentColor',
           strokeWidth: 1, strokeLinecap: 'butt',
         }),
       )
