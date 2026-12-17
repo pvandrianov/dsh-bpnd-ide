@@ -15904,7 +15904,7 @@ window.__ModuleLoader__.load({
       .bpnd-rail { flex: 0 0 auto; display: flex; flex-direction: column; width: 2.2em; box-sizing: border-box; border-right: 1px solid rgba(127,127,127,.18); background: rgba(127,127,127,.04); }
       .bpnd-rail-actions { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: .25em; padding: .35em 0 .8em; }
       .bpnd-rail-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.8em; height: 1.8em; min-width: 0; padding: 0; box-sizing: border-box; }
-      .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
+      .bpnd-terminal-pane { flex: 0 0 auto; min-height: 100px; max-height: 72vh; display: flex; flex-direction: column; box-sizing: border-box; border: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.04); }
       .bpnd-terminal-pane.is-hidden { display: none; }
       .bpnd-terminal-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
       .bpnd-terminal-pane.is-collapsed .bpnd-terminal-layout { display: none; }
@@ -15914,7 +15914,7 @@ window.__ModuleLoader__.load({
       .bpnd-area-head { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-area-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; margin-left: auto; }
       .bpnd-terminal-empty { color: var(--bpnd-ink-3, #81858c); padding: .6em .7em; font-size: .85em; }
-      .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 72vh; display: flex; flex-direction: column; border-top: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
+      .bpnd-agent-pane { flex: 0 0 auto; height: 210px; min-height: 90px; max-height: 72vh; display: flex; flex-direction: column; box-sizing: border-box; border: 1px solid rgba(127,127,127,.28); background: rgba(127,127,127,.05); }
       .bpnd-agent-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
       .bpnd-agent-head, .bpnd-terminal-head { display: flex; align-items: center; gap: .5em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.2); min-width: 0; }
       .bpnd-agent-head.is-strip, .bpnd-terminal-head.is-strip { cursor: pointer; border-bottom: 0; }
