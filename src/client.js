@@ -3109,6 +3109,61 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Attached local folder: the active theme's folder artwork with a small
+     * link arrow overlaid inside it. The outer 21x17 box stays the same size
+     * as the regular folder glyph.
+     */
+    function AttachedFolderIcon({ theme, dark }) {
+      const plain = theme === ICON_THEME_VSCODE || isContrastTheme(theme)
+      const pastel = theme === ICON_THEME_PASTEL
+      const pastelEdge = dark ? 'rgba(255,255,255,.72)' : 'rgba(0,0,0,.6)'
+      const arrow = h('g', {
+        fill: 'none',
+        stroke: plain ? 'currentColor' : '#5A3908',
+        strokeWidth: plain ? 1.7 : 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      },
+        h('path', { d: 'M11.4 13.8 L16.6 8.6' }),
+        h('path', { d: 'M12.9 8.6 H16.6 V12.3' }),
+      )
+      return h('svg', {
+        viewBox: '0 0 21 17', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: pxEm(21), height: pxEm(17) },
+      },
+        plain
+          ? h('path', {
+            d: 'M0.9 3.4 V1 H9.5 L10.8 3.4 H20.1 V16 H0.9 Z',
+            fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+            strokeLinejoin: 'round', strokeLinecap: 'round',
+          })
+          : pastel
+            ? h(React.Fragment, null,
+              h('rect', { x: 0.6, y: 3.4, width: 19.8, height: 12.4, rx: 1.8, fill: dark ? '#D99E33' : '#D79A2A', stroke: pastelEdge, strokeWidth: 1 }),
+              h('rect', { x: 0.6, y: 0.9, width: 8.8, height: 4.5, rx: 1.2, fill: dark ? '#D99E33' : '#D79A2A', stroke: pastelEdge, strokeWidth: 1 }),
+              h('rect', { x: 0.6, y: 5.6, width: 19.8, height: 11, rx: 1.8, fill: dark ? '#F5C05A' : '#F2B440', stroke: pastelEdge, strokeWidth: 1 }),
+            )
+            : h(React.Fragment, null,
+              h('defs', null,
+                h('linearGradient', { id: 'bpnd-g-linked-folder-back', x1: 0, y1: 0, x2: 0, y2: 1 },
+                  h('stop', { offset: 0, stopColor: '#DFA43C' }),
+                  h('stop', { offset: 1, stopColor: '#BA7E1C' }),
+                ),
+                h('linearGradient', { id: 'bpnd-g-linked-folder-front', x1: 0, y1: 0, x2: 0, y2: 1 },
+                  h('stop', { offset: 0, stopColor: '#FACE70' }),
+                  h('stop', { offset: 1, stopColor: '#E4A42E' }),
+                ),
+              ),
+              h('rect', { x: 0.6, y: 3.4, width: 19.8, height: 12.4, rx: 1.8, fill: 'url(#bpnd-g-linked-folder-back)' }),
+              h('rect', { x: 0.6, y: 0.9, width: 8.8, height: 4.5, rx: 1.2, fill: 'url(#bpnd-g-linked-folder-back)' }),
+              h('rect', { x: 0.6, y: 5.6, width: 19.8, height: 11, rx: 1.8, fill: 'url(#bpnd-g-linked-folder-front)' }),
+              h('path', { d: 'M1.2 5.7 H19.8', stroke: 'rgba(150,96,12,0.5)', strokeWidth: 1 }),
+            ),
+        arrow,
+      )
+    }
+
     /** Disclosure chevron ("Pastel" theme): a thicker, scheme-tuned stroke. */
     function PastelChevron({ open, dark }) {
       return h('svg', {
@@ -4685,11 +4740,7 @@ window.__ModuleLoader__.load({
               onContextMenu: (event) => openAttachedMenu(event, root, root.path, true, displayNameOf(root.path), true),
             },
               h('span', { className: 'bpnd-att-icon' },
-                isContrastTheme(iconTheme) || iconTheme === ICON_THEME_VSCODE
-                  ? h(ContrastFolderIcon)
-                  : iconTheme === ICON_THEME_PASTEL
-                    ? h(PastelFolderIcon, { dark })
-                    : h(ColorFolderIcon)),
+                h(AttachedFolderIcon, { theme: iconTheme, dark })),
               h('span', { className: 'bpnd-att-name' }, displayNameOf(root.path)),
               h('span', {
                 className: 'bpnd-att-badge' + (root.writable ? ' is-writable' : ''),
