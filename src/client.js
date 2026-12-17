@@ -6999,10 +6999,17 @@ window.__ModuleLoader__.load({
             }
             if (char === '>') {
               const candidate = pending + char
-              output += isCompletePrompt(candidate)
-                ? (candidate.startsWith('PS ') ? PS_PROMPT_COLOR : CMD_PROMPT_COLOR)
-                  + candidate + RESET_COLOR
-                : candidate
+              if (isCompletePrompt(candidate)) {
+                const isPowerShell = candidate.startsWith('PS ')
+                output += (isPowerShell ? PS_PROMPT_COLOR : CMD_PROMPT_COLOR) + candidate + RESET_COLOR
+                // PowerShell's own prompt already ends with a space; cmd.exe's
+                // default prompt stops at `>`. Add the same one-cell gap after
+                // cmd's prompt (the remote line editor keeps its own cursor one
+                // cell behind, as the gap is only rendered here).
+                if (!isPowerShell) output += ' '
+              } else {
+                output += candidate
+              }
               pending = ''
               lineStart = false
               continue
