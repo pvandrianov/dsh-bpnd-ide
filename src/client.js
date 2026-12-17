@@ -3456,6 +3456,11 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Agent commands glyph shared by the unpressed rail button and pane header. */
+    function AgentCommandsIcon() {
+      return h('span', { className: 'bpnd-agent-commands-icon', 'aria-hidden': true }, '>_')
+    }
+
     /** Header icon: left moves the widget to chat, right returns it to the IDE. */
     function DockPlacementIcon({ inChat }) {
       return h('svg', {
@@ -9038,6 +9043,7 @@ window.__ModuleLoader__.load({
                 title: terminalPaneCollapsed ? t('paneExpand') : undefined,
                 onClick: terminalPaneCollapsed ? () => setTerminalPaneCollapsed(false) : undefined,
               },
+                h('span', { className: 'bpnd-pane-icon', 'aria-hidden': true }, h(TerminalWindowIcon)),
                 h('span', { className: 'bpnd-terminal-title' }, t('terminalWindowTitle')),
                 h('span', { className: 'bpnd-terminal-count' }, String(terminals.length)),
                 terminalPaneCollapsed && activeTerminalIndex >= 0
@@ -9153,6 +9159,7 @@ window.__ModuleLoader__.load({
                 title: agentPaneCollapsed ? t('paneExpand') : undefined,
                 onClick: agentPaneCollapsed ? () => setAgentPaneCollapsed(false) : undefined,
               },
+                h('span', { className: 'bpnd-pane-icon', 'aria-hidden': true }, h(AgentCommandsIcon)),
                 h('span', { className: 'bpnd-agent-title' }, t('agentLogTitle')),
                 h('span', { className: 'bpnd-agent-count' }, String(agentLog.length)),
                 agentPaneCollapsed && agentSessions.length > 1 && activeAgentSession !== undefined
@@ -11097,7 +11104,7 @@ window.__ModuleLoader__.load({
                 'aria-label': t('agentLogTitle'),
                 'aria-pressed': dockAgentLogOpen,
                 onClick: toggleDockAgents,
-              }, '>_'),
+              }, h(AgentCommandsIcon)),
             ),
           ),
           h('aside', {
@@ -15680,6 +15687,8 @@ window.__ModuleLoader__.load({
       .bpnd-agent-pane.is-collapsed { height: auto; min-height: 0; max-height: none; }
       .bpnd-agent-head, .bpnd-terminal-head { display: flex; align-items: center; gap: .5em; padding: .3em .6em; border-bottom: 1px solid rgba(127,127,127,.2); min-width: 0; }
       .bpnd-agent-head.is-strip, .bpnd-terminal-head.is-strip { cursor: pointer; border-bottom: 0; }
+      .bpnd-pane-icon { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: var(--bpnd-icon, #353638); font-size: 1.05em; line-height: 1; }
+      .bpnd-agent-commands-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
       .bpnd-agent-title, .bpnd-terminal-title { flex: 0 1 auto; min-width: 0; font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-agent-count, .bpnd-terminal-count { flex: 0 0 auto; font-size: .75em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-agent-strip-session, .bpnd-terminal-strip-session { flex: 0 1 auto; min-width: 0; font-size: .78em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
