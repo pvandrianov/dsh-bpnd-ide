@@ -3610,15 +3610,15 @@ window.__ModuleLoader__.load({
     function SplitIcon() {
       return h('svg', {
         viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.5em', height: '1.5em' },
+        style: { width: '1.15em', height: '1.15em' },
       },
         h('rect', {
-          x: 1.8, y: 1.8, width: 12.4, height: 12.4,
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          x: 1.6, y: 1.6, width: 12.8, height: 12.8, rx: 1,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.1,
         }),
         h('line', {
-          x1: 8, y1: 2.2, x2: 8, y2: 13.8, stroke: 'currentColor',
-          strokeWidth: 1.3, strokeLinecap: 'butt',
+          x1: 8, y1: 1.8, x2: 8, y2: 14.2, stroke: 'currentColor',
+          strokeWidth: 1.1, strokeLinecap: 'butt',
         }),
       )
     }
@@ -3627,15 +3627,15 @@ window.__ModuleLoader__.load({
     function SplitDownIcon() {
       return h('svg', {
         viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
-        style: { width: '1.5em', height: '1.5em' },
+        style: { width: '1.15em', height: '1.15em' },
       },
         h('rect', {
-          x: 1.8, y: 1.8, width: 12.4, height: 12.4,
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          x: 1.6, y: 1.6, width: 12.8, height: 12.8, rx: 1,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.1,
         }),
         h('line', {
-          x1: 2.2, y1: 8, x2: 13.8, y2: 8, stroke: 'currentColor',
-          strokeWidth: 1.3, strokeLinecap: 'butt',
+          x1: 1.8, y1: 8, x2: 14.2, y2: 8, stroke: 'currentColor',
+          strokeWidth: 1.1, strokeLinecap: 'butt',
         }),
       )
     }
@@ -15799,9 +15799,9 @@ window.__ModuleLoader__.load({
       .bpnd-group-tabs .bpnd-doc-tab { line-height: 1; height: 100%; }
       .bpnd-group-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 0 .15em; height: 100%; box-sizing: border-box; background: #f8f8f8; border-left: 1px solid rgba(127,127,127,.18); }
       [data-ds-dark-theme] .bpnd-group-actions { background: #181818; }
-      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 1px solid rgba(127,127,127,.25); color: var(--bpnd-icon, #353638); cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: 0; width: 2em; height: 2em; border-radius: 0; box-sizing: border-box; }
-      .bpnd-group-action:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
-      .bpnd-group-action:disabled { opacity: .25; cursor: default; }
+      .bpnd-group-action { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; color: var(--bpnd-ink-2, #61666b); cursor: pointer; font: inherit; font-size: 1em; line-height: 1; padding: .35em; width: 2em; height: 2em; border-radius: 4px; box-sizing: border-box; }
+      .bpnd-group-action:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-group-action:disabled { opacity: .4; cursor: default; }
       .bpnd-group-bodies { min-width: 0; }
       .bpnd-group-empty { padding: 1em .5em; }
       /* Tab strip of the reference editor: a #181818 bar, the active tab painted
