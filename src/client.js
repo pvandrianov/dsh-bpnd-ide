@@ -4745,6 +4745,7 @@ window.__ModuleLoader__.load({
               ),
             ),
             renderEntries(root, root.path, 0),
+            h('div', { className: 'bpnd-tail bpnd-att-tail' }),
           )
         }),
         attaching || error !== '' || hint !== '' ? h(React.Fragment, null,
