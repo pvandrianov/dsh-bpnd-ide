@@ -1940,7 +1940,98 @@ window.__ModuleLoader__.load({
 
     /** Basename of a workspace path. */
     function nameOf(path) {
-      return path.split('/').at(-1) ?? path
+      return String(path).split(/[\\/]/u).at(-1) ?? path
+    }
+
+    /** Normalize a native absolute path for client-side comparisons. */
+    function attachedPathKey(path) {
+      const value = String(path).replace(/\\/gu, '/').replace(/\/+$/u, '')
+      return /^[A-Za-z]:/u.test(value) ? value.toLowerCase() : value
+    }
+
+    /** Relative `/`-joined path below one attached root, or null when outside it. */
+    function attachedRelativeToRoot(path, rootPath) {
+      const value = String(path).replace(/\\/gu, '/').replace(/\/+$/u, '')
+      const base = String(rootPath).replace(/\\/gu, '/').replace(/\/+$/u, '')
+      const key = attachedPathKey(value)
+      const baseKey = attachedPathKey(base)
+      if (key === baseKey) return ''
+      if (!key.startsWith(`${baseKey}/`)) return null
+      return value.slice(base.length + 1)
+    }
+
+    let attachedRootsSnapshot = []
+    const attachedRootsListeners = new Set()
+
+    function publishAttachedRoots(roots) {
+      attachedRootsSnapshot = roots.map((root) => ({
+        id: root.id,
+        alias: root.alias,
+        path: root.path,
+        writable: root.writable === true,
+      }))
+      for (const listener of attachedRootsListeners) {
+        try { listener() } catch (error) { console.warn('[bpnd-ide] attached roots listener failed', error) }
+      }
+    }
+
+    function subscribeAttachedRoots(listener) {
+      attachedRootsListeners.add(listener)
+      return () => { attachedRootsListeners.delete(listener) }
+    }
+
+    function useAttachedRoots() {
+      return useSyncExternalStore(subscribeAttachedRoots, () => attachedRootsSnapshot)
+    }
+
+    function attachedRootForPath(path) {
+      let found
+      for (const root of attachedRootsSnapshot) {
+        const relative = attachedRelativeToRoot(path, root.path)
+        if (relative === null) continue
+        if (found === undefined || root.path.length > found.root.path.length) {
+          found = { root, relative }
+        }
+      }
+      return found
+    }
+
+    /** Absolute native path for one alias-relative attached reference. */
+    function attachedAbsolutePath(root, relative) {
+      const base = String(root.path).replace(/[\\/]+$/u, '')
+      const windows = String(root.path).includes('\\')
+        || /^[A-Za-z]:(?:[\\/]|$)/u.test(String(root.path))
+      const separator = windows ? '\\' : '/'
+      const parts = String(relative ?? '').split(/[\\/]+/u).filter((part) => part !== '')
+      if (parts.length === 0) return String(root.path)
+      return `${base}${separator}${parts.join(separator)}`
+    }
+
+    /** `ext/<alias>/<relative>` token path for one absolute attached path. */
+    function attachedReferencePath(path, folder) {
+      const found = attachedRootForPath(path)
+      if (found === undefined) return null
+      const relative = found.relative.replace(/\\/gu, '/')
+      const tokenPath = relative === ''
+        ? `ext/${found.root.alias}`
+        : `ext/${found.root.alias}/${relative}`
+      return folder ? `${tokenPath}/` : tokenPath
+    }
+
+    /** Full `@...` chat token of one attached path. */
+    function attachedReferenceToken(path, folder) {
+      const tokenPath = attachedReferencePath(path, folder)
+      return tokenPath === null ? null : referenceToken(tokenPath, false)
+    }
+
+    /** Resolve `ext/<alias>/...` (without the leading `@`) to an absolute path. */
+    function attachedPathFromToken(tokenPath) {
+      const match = /^ext\/([a-z0-9][a-z0-9_-]*)(?:\/([\s\S]*))?$/u.exec(String(tokenPath))
+      if (match === null) return null
+      const root = attachedRootsSnapshot.find((entry) => entry.alias === match[1])
+      if (root === undefined) return null
+      const relative = String(match[2] ?? '').replace(/\/+$/u, '')
+      return { path: attachedAbsolutePath(root, relative), root, relative }
     }
 
     /** Folder name of an absolute workspace root, either separator. */
@@ -2184,6 +2275,17 @@ window.__ModuleLoader__.load({
         }
       }
       const folder = item.kind === 'folder'
+      const attachedToken = attachedReferenceToken(item.path, folder)
+      if (attachedToken !== null) {
+        const name = nameOf(item.path)
+        return {
+          source: 'bpnd-ide',
+          ref: attachedToken,
+          label: folder ? `${name}/` : name,
+          appearance: folder ? 'folder' : 'file',
+          clipboardText: attachedToken,
+        }
+      }
       const token = referenceToken(item.path, folder)
       const name = nameOf(item.path)
       // An SSH reference travels as a resource address: DSH stores the chip's
@@ -2242,7 +2344,8 @@ window.__ModuleLoader__.load({
       const rangeLabel = fullStart && fullEnd
         ? (l1 === l2 ? `${l1}` : `${l1}–${l2}`)
         : `${l1}${fullStart ? '' : `:${c1}`}–${l2}${fullEnd ? '' : `:${c2}`}`
-      const target = /[\s"]/u.test(path) ? `@"${path}"` : `@${path}`
+      const referencePath = attachedReferencePath(path, false) ?? path
+      const target = /[\s"]/u.test(referencePath) ? `@"${referencePath}"` : `@${referencePath}`
       return {
         token: `${target}#${rangeToken}`,
         ref: target,
@@ -2571,6 +2674,11 @@ window.__ModuleLoader__.load({
       return paths.filter((path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)))
     }
 
+    /** Whether a document path is the entry or a descendant of it (both separators). */
+    function pathIsUnder(path, parent) {
+      return path === parent || path.startsWith(`${parent}/`) || path.startsWith(`${parent}\\`)
+    }
+
     /** Address prefix DSH uses for files of a session. */
     const FILE_ADDRESS_PREFIX = 'dsh-resource://file/'
 
@@ -2836,6 +2944,115 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Node id of one attached-local-folder reference inside user text. */
+    const ATTACHED_USER_TEXT_ID = 'bpnd-attached'
+
+    /** Parse one `@ext/<alias>/...` token from a user message. */
+    function parseAttachedReferenceText(text) {
+      const raw = String(text)
+      let body
+      let fragment = ''
+      if (raw.startsWith('@"ext/')) {
+        const close = raw.indexOf('"', 2)
+        if (close < 0) return null
+        body = raw.slice(2, close)
+        fragment = raw.slice(close + 1)
+      } else if (raw.startsWith('@ext/')) {
+        body = raw.slice(1)
+        const hash = body.indexOf('#')
+        if (hash >= 0) {
+          fragment = body.slice(hash)
+          body = body.slice(0, hash)
+        }
+      } else {
+        return null
+      }
+      const target = attachedPathFromToken(body)
+      if (target === null) return null
+      let line = 1
+      let column = 1
+      let endLine
+      const range = /^#L(\d+)(?::(\d+))?(?:-L?(\d+)(?::(\d+))?)?/u.exec(fragment)
+      if (range !== null) {
+        line = Number(range[1])
+        column = Number(range[2] ?? 1)
+        if (range[3] !== undefined) endLine = Number(range[3])
+      }
+      const isFolder = target.relative === '' || body.endsWith('/')
+      const name = nameOf(target.path)
+      const label = isFolder
+        ? `${name}/`
+        : fragment === ''
+          ? name
+          : (endLine === undefined ? `#L${line} · ${name}` : `#L${line}–${endLine} · ${name}`)
+      return { path: target.path, line, column, label, isFolder }
+    }
+
+    /** One user-text rule that turns attached-reference tokens into links. */
+    const ATTACHED_USER_TEXT_RULE = {
+      id: ATTACHED_USER_TEXT_ID,
+      // Before the SSH rule (25) and the core `@path` file rule (30).
+      order: 24,
+      match(text, from) {
+        for (let start = from; start < text.length; start += 1) {
+          if (text.startsWith('@"ext/', start)) {
+            const close = text.indexOf('"', start + 2)
+            if (close < 0) return undefined
+            let end = close + 1
+            if (text[end] === '#') {
+              while (end < text.length && !/[\s)\]}>"'`]/u.test(text[end])) end += 1
+            }
+            const data = parseAttachedReferenceText(text.slice(start, end))
+            if (data === null) {
+              start = end - 1
+              continue
+            }
+            return { id: ATTACHED_USER_TEXT_ID, start, end, data }
+          }
+          if (text.startsWith('@ext/', start)) {
+            let end = start + 1
+            while (end < text.length && !/[\s)\]}>"'`]/u.test(text[end])) end += 1
+            const data = parseAttachedReferenceText(text.slice(start, end))
+            if (data === null) {
+              start = end - 1
+              continue
+            }
+            return { id: ATTACHED_USER_TEXT_ID, start, end, data }
+          }
+        }
+        return undefined
+      },
+    }
+
+    /** Inline chip of one attached-local-folder reference in the transcript. */
+    function AttachedUserTextNode({ node, raw, interactive, sessionId }) {
+      const data = node.data
+      const open = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (interactive === false) return
+        const sidebar = pluginContext?.get?.('sidebarRight')
+        if (sidebar === undefined) return
+        if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
+        else if (typeof sidebar.openTab === 'function') sidebar.openTab(KIND)
+        else return
+        deliverLinkTarget(sessionId, {
+          path: data.path,
+          line: data.line,
+          column: data.column,
+        })
+      }
+      return h('button', {
+        type: 'button',
+        className: 'bpnd-user-ref',
+        title: raw,
+        onClick: open,
+      },
+        h('span', { className: 'bpnd-user-ref-icon', 'aria-hidden': 'true' }, '\u25a4'),
+        h('span', { className: 'bpnd-user-ref-label' }, data.label),
+      )
+    }
+
     /**
      * Split a composer reference token (`@path#L12:4-L14:8`, with optional
      * quotes around a path containing spaces) into a link target.
@@ -2863,6 +3080,8 @@ window.__ModuleLoader__.load({
         column = Number(match[2] ?? 1)
       }
       if (path === '') return null
+      const attached = attachedPathFromToken(path)
+      if (attached !== null) path = attached.path
       return { path, line, column }
     }
 
@@ -4180,7 +4399,7 @@ window.__ModuleLoader__.load({
      * `roots` setting; the Host validates it and mirrors the canonical paths,
      * so this component only renders and reads folders through the Host command.
      */
-    function AttachedFolders({ sessionId, remote, t, dark, iconTheme, attachSerial }) {
+    function AttachedFolders({ sessionId, remote, t, dark, iconTheme, attachSerial, onOpen, onReferenceDrag, renameDocs, forgetDocs }) {
       const [roots, setRoots] = useState([])
       const [expanded, setExpanded] = useState(() => new Set())
       const [children, setChildren] = useState(() => new Map())
@@ -4202,6 +4421,10 @@ window.__ModuleLoader__.load({
         alive.current = true
         return () => { alive.current = false }
       }, [])
+
+      useEffect(() => {
+        publishAttachedRoots(roots)
+      }, [roots])
 
       // The Host owns the list in a profile file, so a restart and a new port
       // keep the attached folders. This call also refreshes writable grants.
@@ -4463,6 +4686,16 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const startAttachedReferenceDrag = (event, path, isDir) => {
+        event.stopPropagation()
+        const token = attachedReferenceToken(path, isDir)
+        event.dataTransfer.effectAllowed = 'copy'
+        if (token !== null) event.dataTransfer.setData('text/plain', token)
+        if (typeof onReferenceDrag === 'function') {
+          onReferenceDrag([{ path, kind: isDir ? 'folder' : 'file' }])
+        }
+      }
+
       const startAttachedCreate = (root, kind, dir) => {
         setRootMenu(null)
         if (dir !== root.path) setExpanded((prev) => new Set(prev).add(dir))
@@ -4519,6 +4752,9 @@ window.__ModuleLoader__.load({
           return
         }
         setRenaming(null)
+        const cut = Math.max(current.path.lastIndexOf('/'), current.path.lastIndexOf('\\'))
+        const renamed = cut > 0 ? joinAttachedPath(current.path.slice(0, cut), nextName) : current.path
+        if (typeof renameDocs === 'function') renameDocs(current.path, renamed)
         const root = roots.find((entry) => entry.id === current.rootId)
         if (root !== undefined) refreshRoot(root)
       }
@@ -4548,6 +4784,7 @@ window.__ModuleLoader__.load({
           return
         }
         setDeleteDialog(null)
+        if (typeof forgetDocs === 'function') forgetDocs(current.path)
         const root = roots.find((entry) => entry.id === current.rootId)
         if (root !== undefined) refreshRoot(root)
       }
@@ -4692,7 +4929,9 @@ window.__ModuleLoader__.load({
               title: path,
               role: isDir ? 'treeitem' : undefined,
               'aria-expanded': isDir ? isOpen : undefined,
-              onClick: isDir ? () => toggle(path) : undefined,
+              draggable: true,
+              onDragStart: (event) => startAttachedReferenceDrag(event, path, isDir),
+              onClick: isDir ? () => toggle(path) : () => onOpen?.(path),
               onContextMenu: (event) => openAttachedMenu(event, root, path, isDir, entry.name, false),
             },
               iconTheme === ICON_THEME_VSCODE && depth > 0
@@ -4737,6 +4976,8 @@ window.__ModuleLoader__.load({
               title: root.path,
               role: 'treeitem',
               'aria-expanded': true,
+              draggable: true,
+              onDragStart: (event) => startAttachedReferenceDrag(event, root.path, true),
               onContextMenu: (event) => openAttachedMenu(event, root, root.path, true, displayNameOf(root.path), true),
             },
               h('span', { className: 'bpnd-att-icon' },
@@ -10962,7 +11203,7 @@ window.__ModuleLoader__.load({
       /** Drop document tabs for a deleted file, or for everything under a deleted folder. */
       const forgetDocs = useCallback((path) => {
         const prev = docsRef.current
-        const next = prev.filter((doc) => doc.path !== path && !doc.path.startsWith(`${path}/`))
+        const next = prev.filter((doc) => !pathIsUnder(doc.path, path))
         if (next.length === prev.length) return
         docsRef.current = next
         setDocs(next)
@@ -10986,7 +11227,7 @@ window.__ModuleLoader__.load({
       const openDocsUnder = useCallback((paths) => {
         const values = []
         for (const doc of docsRef.current) {
-          if (paths.some((path) => doc.path === path || doc.path.startsWith(`${path}/`))) {
+          if (paths.some((path) => pathIsUnder(doc.path, path))) {
             values.push({ path: doc.path, dirty: doc.dirty === true })
           }
         }
@@ -11002,7 +11243,7 @@ window.__ModuleLoader__.load({
             changed = true
             return { ...doc, path: newPath }
           }
-          if (doc.path.startsWith(`${oldPath}/`)) {
+          if (doc.path.startsWith(`${oldPath}/`) || doc.path.startsWith(`${oldPath}\\`)) {
             changed = true
             return { ...doc, path: `${newPath}${doc.path.slice(oldPath.length)}` }
           }
@@ -11018,7 +11259,7 @@ window.__ModuleLoader__.load({
           if (path === oldPath) {
             nextActive[groupId] = newPath
             activeChanged = true
-          } else if (path.startsWith(`${oldPath}/`)) {
+          } else if (path.startsWith(`${oldPath}/`) || path.startsWith(`${oldPath}\\`)) {
             nextActive[groupId] = `${newPath}${path.slice(oldPath.length)}`
             activeChanged = true
           }
@@ -12058,7 +12299,13 @@ window.__ModuleLoader__.load({
               treeZoom,
               dark,
               footer: h(React.Fragment, null,
-          h(AttachedFolders, { sessionId, remote, t, dark, iconTheme, attachSerial }),
+          h(AttachedFolders, {
+            sessionId, remote, t, dark, iconTheme, attachSerial,
+            onOpen: open,
+            onReferenceDrag: startReferenceDrag,
+            renameDocs,
+            forgetDocs,
+          }),
           h(SshFolders, {
             sessionId, remote, t, dark, iconTheme, sshAttachSerial,
             treeHidden,
@@ -12812,6 +13059,7 @@ window.__ModuleLoader__.load({
         case 'not-found': return 'fileDeleted'
         case 'too-large': return 'editorTooLarge'
         case 'not-text': return 'notText'
+        case 'read-only': return 'readOnly'
         case 'read-failed': return 'readFailed'
         case 'unavailable': return 'fileActionsUnavailable'
         case 'conflict': return 'saveConflictTitle'
@@ -14348,6 +14596,9 @@ window.__ModuleLoader__.load({
         }
       }, [editorMenu])
       const kind = viewKindOf(path)
+      useAttachedRoots()
+      const attachedAccess = attachedRootForPath(path)
+      const readOnly = attachedAccess !== undefined && attachedAccess.root.writable !== true
       const isCsv = CSV_EXTENSIONS.has(extensionOf(path))
       const canPreview = kind === 'markdown' || kind === 'html' || isCsv
       const [mode, setMode] = useState(kind === 'markdown' ? 'preview' : 'source')
@@ -14369,6 +14620,7 @@ window.__ModuleLoader__.load({
       const container = useRef(null)
       const cmWrap = useRef(null)
       const viewRef = useRef(null)
+      const readOnlyCompartment = useRef(new Compartment()).current
       const tRef = useRef(t)
       tRef.current = t
       const savedDocRef = useRef(undefined)
@@ -15208,6 +15460,9 @@ window.__ModuleLoader__.load({
               languageExtension(pathRef.current),
               ...lintExtensions(pathRef.current, (key) => tRef.current(key)),
               themeCompartment.of(themeExtensions()),
+              readOnlyCompartment.of(readOnly
+                ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+                : []),
               updateListener,
             ],
           }),
@@ -15253,6 +15508,18 @@ window.__ModuleLoader__.load({
           viewRef.current = null
         }
       }, [status, refreshSelection, scheduleReconcile, reconcileDirty, cacheDirtyBuffer])
+
+      // Toggling write access on the attached root immediately updates open
+      // documents: read-only roots cannot be edited, writable ones can.
+      useEffect(() => {
+        const view = viewRef.current
+        if (view === null) return
+        view.dispatch({
+          effects: readOnlyCompartment.reconfigure(readOnly
+            ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+            : []),
+        })
+      }, [readOnly, readOnlyCompartment])
 
       // Another area saved the same file: refresh clean copies in place; a dirty
       // copy keeps its buffer and offers an explicit reload.
@@ -15338,6 +15605,10 @@ window.__ModuleLoader__.load({
       const save = useCallback(async (force) => {
         const view = viewRef.current
         if (view === null || savingRef.current) return false
+        if (readOnly) {
+          setSaveError('readOnly')
+          return false
+        }
         const savedDoc = view.state.doc
         const savedText = savedDoc.toString()
         savingRef.current = true
@@ -15422,7 +15693,7 @@ window.__ModuleLoader__.load({
           savingRef.current = false
           if (alive.current) setSaving(false)
         }
-      }, [path, remote, sessionId, t, docId, onSaved])
+      }, [path, remote, sessionId, t, docId, onSaved, readOnly])
       saveRef.current = save
 
       /** Insert one selection reference as a native composer chip. */
@@ -15719,6 +15990,7 @@ window.__ModuleLoader__.load({
       if (dirty) meta.push(t('unsaved'))
       else if (justSaved) meta.push(t('saved'))
       if (saving) meta.push(t('saving'))
+      if (readOnly) meta.push(t('readOnly'))
       if (bytes !== undefined) meta.push(formatBytes(bytes))
 
       const findInvalid = findRegex && findQuery !== '' && !makeFindQuery().valid
@@ -17206,8 +17478,14 @@ window.__ModuleLoader__.load({
           key: SSH_USER_TEXT_ID,
           priority: 100,
         }, SshUserTextNode)), 'bpnd-ide: ssh user text node')
+        ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+          name: 'conversation.user.text.node',
+          key: ATTACHED_USER_TEXT_ID,
+          priority: 100,
+        }, AttachedUserTextNode)), 'bpnd-ide: attached user text node')
         ctx.inject(['uiConversation'], (child) => {
           child.effect(() => child.uiConversation.userText.register(SSH_USER_TEXT_RULE), 'bpnd-ide: ssh user text rule')
+          child.effect(() => child.uiConversation.userText.register(ATTACHED_USER_TEXT_RULE), 'bpnd-ide: attached user text rule')
         })
         ctx.effect(() => {
           if (typeof document === 'undefined') return undefined

@@ -123,6 +123,6 @@ export function rootsPrompt(roots) {
   return [
     'The BPND IDE panel can attach external folders as extra roots. Currently attached folders:',
     ...lines,
-    'In file tools use the absolute path of the folder. Chat tokens of the form `@ext/<alias>/<relative path>#L...` refer to these roots; resolve them with this list, never as workspace-relative paths. On Windows, shell commands cannot write to attached folders even when access is read-write; write files with `write`/`edit`. Line ranges keep their usual meaning.',
+    'In file tools use the absolute path of the folder. Chat tokens of the form `@ext/<alias>/<relative path>#L...` refer to these roots; resolve them with this list, never as workspace-relative paths. A token `@ext/<alias>` or `@ext/<alias>/` names the attached folder itself; `@ext/<alias>/<relative path>` names a file or folder below it. Read the referenced file or exact line range before acting. Never write, create, rename or delete anything under a read-only attached folder; tell the user it is read-only. The access mode is current and may change between turns. On Windows, shell commands cannot write to attached folders even when access is read-write; write files with `write`/`edit`. Line ranges keep their usual meaning.',
   ].join('\n')
 }
