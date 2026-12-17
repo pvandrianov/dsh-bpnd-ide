@@ -35,11 +35,16 @@ check('dropped contrast variants map to the remaining one', () => {
 })
 
 check('zoom values are clamped and rounded', () => {
-  const result = migrateSettings({ zoom: 5, treeZoom: 0.37, contentZoom: 'abc', menuZoom: 1.26 })
+  const result = migrateSettings({
+    zoom: 5, treeZoom: 0.37, contentZoom: 'abc', menuZoom: 1.26,
+    terminalContentZoom: 3, agentContentZoom: '0.74',
+  })
   assert.equal(result.config.zoom, 2)
   assert.equal(result.config.treeZoom, 0.5)
   assert.equal(result.config.contentZoom, 1)
   assert.equal(result.config.menuZoom, 1.3)
+  assert.equal(result.config.terminalContentZoom, 2)
+  assert.equal(result.config.agentContentZoom, 0.7)
 })
 
 check('unknown keys survive untouched', () => {

@@ -398,10 +398,12 @@ window.__ModuleLoader__.load({
         attachPickerFailed: 'The system folder dialog did not open; type the path below.',
         attachUnavailable: 'Folder actions are unavailable',
         appZoomTitle: 'App zoom',
-        contentZoomTitle: 'Content zoom',
-        menuZoomTitle: 'Menu zoom',
+        contentZoomTitle: 'Editor and preview content zoom',
+        terminalContentZoomTitle: 'Terminal content zoom',
+        agentContentZoomTitle: 'Agent commands content zoom',
+        menuZoomTitle: 'Context and pop-up menu zoom',
         resetZooms: 'Reset all zooms to 100%',
-        treeZoomTitle: 'Zoom',
+        treeZoomTitle: 'Local file tree zoom',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
         zoomReset: 'Reset to 100%',
@@ -778,10 +780,12 @@ window.__ModuleLoader__.load({
         attachPickerFailed: 'Системный диалог не открылся — введите путь ниже.',
         attachUnavailable: 'Файловые действия недоступны',
         appZoomTitle: 'Масштаб приложения',
-        contentZoomTitle: 'Масштаб содержимого',
-        menuZoomTitle: 'Масштаб меню',
+        contentZoomTitle: 'Масштаб содержимого редактора и превью',
+        terminalContentZoomTitle: 'Масштаб содержимого терминалов',
+        agentContentZoomTitle: 'Масштаб содержимого команд агента',
+        menuZoomTitle: 'Масштаб контекстного и всплывающего меню',
         resetZooms: 'Сбросить все масштабы до 100%',
-        treeZoomTitle: 'Масштаб',
+        treeZoomTitle: 'Масштаб локального дерева файлов',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
         zoomReset: 'Сбросить на 100%',
@@ -1314,11 +1318,13 @@ window.__ModuleLoader__.load({
       zoom: 1,
       treeZoom: 1,
       contentZoom: 1,
+      terminalContentZoom: 1,
+      agentContentZoom: 1,
       menuZoom: 1,
       showHidden: false,
       iconTheme: ICON_THEME_VSCODE,
     })
-    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom', 'showHidden', 'iconTheme']
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'terminalContentZoom', 'agentContentZoom', 'menuZoom', 'showHidden', 'iconTheme']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -1346,6 +1352,8 @@ window.__ModuleLoader__.load({
           if (Number.isFinite(raw.zoom) && raw.zoom >= ZOOM_MIN && raw.zoom <= ZOOM_MAX) local.zoom = raw.zoom
           if (Number.isFinite(raw.treeZoom) && raw.treeZoom >= ZOOM_MIN && raw.treeZoom <= ZOOM_MAX) local.treeZoom = raw.treeZoom
           if (Number.isFinite(raw.contentZoom) && raw.contentZoom >= ZOOM_MIN && raw.contentZoom <= ZOOM_MAX) local.contentZoom = raw.contentZoom
+          if (Number.isFinite(raw.terminalContentZoom) && raw.terminalContentZoom >= ZOOM_MIN && raw.terminalContentZoom <= ZOOM_MAX) local.terminalContentZoom = raw.terminalContentZoom
+          if (Number.isFinite(raw.agentContentZoom) && raw.agentContentZoom >= ZOOM_MIN && raw.agentContentZoom <= ZOOM_MAX) local.agentContentZoom = raw.agentContentZoom
           if (Number.isFinite(raw.menuZoom) && raw.menuZoom >= ZOOM_MIN && raw.menuZoom <= ZOOM_MAX) local.menuZoom = raw.menuZoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
           if (typeof raw.iconTheme === 'string') {
@@ -1806,6 +1814,12 @@ window.__ModuleLoader__.load({
         }
         if (!('contentZoom' in user) && settingsValues.contentZoom !== SETTINGS_DEFAULTS.contentZoom) {
           ops.push({ op: 'set', path: ['contentZoom'], value: settingsValues.contentZoom })
+        }
+        if (!('terminalContentZoom' in user) && settingsValues.terminalContentZoom !== SETTINGS_DEFAULTS.terminalContentZoom) {
+          ops.push({ op: 'set', path: ['terminalContentZoom'], value: settingsValues.terminalContentZoom })
+        }
+        if (!('agentContentZoom' in user) && settingsValues.agentContentZoom !== SETTINGS_DEFAULTS.agentContentZoom) {
+          ops.push({ op: 'set', path: ['agentContentZoom'], value: settingsValues.agentContentZoom })
         }
         if (!('menuZoom' in user) && settingsValues.menuZoom !== SETTINGS_DEFAULTS.menuZoom) {
           ops.push({ op: 'set', path: ['menuZoom'], value: settingsValues.menuZoom })
@@ -6765,6 +6779,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** One settings-menu row: the zoom name and its controls stay on one line. */
+    function ZoomMenuRow({ label, zoom, setZoom, t }) {
+      return h('div', { className: 'bpnd-menu-zoom-row' },
+        h('span', { className: 'bpnd-menu-zoom-label' }, label),
+        h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom, setZoom, t })),
+      )
+    }
+
     /** Resolve a split-node path (indices from the layout root). */
     function nodeAtPath(root, path) {
       let node = root
@@ -6870,7 +6892,7 @@ window.__ModuleLoader__.load({
      * the Host. Output is polled in small windows so the existing request bridge
      * works without a second streaming endpoint.
      */
-    function TerminalPane({ connectionId, initialTerminalId, onTerminalId, onGone, sessionId, t, dark, active }) {
+    function TerminalPane({ connectionId, initialTerminalId, onTerminalId, onGone, sessionId, t, dark, active, fontSize }) {
       const hostRef = useRef(null)
       const termRef = useRef(null)
       const fitRef = useRef(null)
@@ -6885,7 +6907,7 @@ window.__ModuleLoader__.load({
         const terminal = new Terminal({
           cursorBlink: true,
           fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
-          fontSize: 12,
+          fontSize,
           scrollback: 4000,
           theme: terminalTheme(dark),
         })
@@ -7054,6 +7076,18 @@ window.__ModuleLoader__.load({
       }, [dark])
 
       useEffect(() => {
+        const terminal = termRef.current
+        if (terminal === null) return undefined
+        terminal.options.fontSize = fontSize
+        const frame = requestAnimationFrame(() => {
+          const host = hostRef.current
+          if (host === null || host.clientWidth === 0 || host.clientHeight === 0) return
+          try { fitRef.current?.fit() } catch { /* hidden pane */ }
+        })
+        return () => cancelAnimationFrame(frame)
+      }, [fontSize])
+
+      useEffect(() => {
         if (!active) return
         const frame = requestAnimationFrame(() => {
           const host = hostRef.current
@@ -7211,7 +7245,10 @@ window.__ModuleLoader__.load({
       const dark = useDarkTheme()
       const zoom = useSettingsValue('zoom')
       const contentZoom = useSettingsValue('contentZoom')
+      const terminalContentZoom = useSettingsValue('terminalContentZoom')
+      const agentContentZoom = useSettingsValue('agentContentZoom')
       const menuZoom = useSettingsValue('menuZoom')
+      const terminalFontSize = Math.max(6, Math.round(12 * zoom * terminalContentZoom * 10) / 10)
       const workspaceKey = workspaceStorageKey(sessionId)
       const localSlots = useRef(null)
       if (localSlots.current === null) {
@@ -8701,6 +8738,7 @@ window.__ModuleLoader__.load({
                   t,
                   dark,
                   active: terminalsOpen && !terminalPaneCollapsed && term.key === groupActiveKey,
+                  fontSize: terminalFontSize,
                 }),
               )),
           ),
@@ -8903,6 +8941,7 @@ window.__ModuleLoader__.load({
               ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
               : undefined,
             className: 'bpnd-agent-list',
+            style: { fontSize: `${Math.round(0.78 * agentContentZoom * 1000) / 1000}em` },
             ref: (node) => {
               if (node === null) agentListRefs.current.delete(groupId)
               else agentListRefs.current.set(groupId, node)
@@ -9451,6 +9490,8 @@ window.__ModuleLoader__.load({
       const zoom = useSettingsValue('zoom')
       const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
+      const terminalContentZoom = useSettingsValue('terminalContentZoom')
+      const agentContentZoom = useSettingsValue('agentContentZoom')
       const menuZoom = useSettingsValue('menuZoom')
       // Kept only as the one-time seed for projects saved before the switch
       // became per-tree; displays no longer read the global setting.
@@ -9631,6 +9672,16 @@ window.__ModuleLoader__.load({
         settingsSet('contentZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
       }, [])
 
+      const setTerminalContentZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.terminalContentZoom) : next
+        settingsSet('terminalContentZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
+      const setAgentContentZoom = useCallback((next) => {
+        const requested = typeof next === 'function' ? next(settingsValues.agentContentZoom) : next
+        settingsSet('agentContentZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
+      }, [])
+
       const setMenuZoom = useCallback((next) => {
         const requested = typeof next === 'function' ? next(settingsValues.menuZoom) : next
         settingsSet('menuZoom', Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(requested * 10) / 10)))
@@ -9638,7 +9689,7 @@ window.__ModuleLoader__.load({
 
       /** The one reset: every zoom back to its 100%. */
       const resetZooms = useCallback(() => {
-        for (const key of ['zoom', 'treeZoom', 'contentZoom', 'menuZoom']) settingsSet(key, 1)
+        for (const key of ['zoom', 'treeZoom', 'contentZoom', 'terminalContentZoom', 'agentContentZoom', 'menuZoom']) settingsSet(key, 1)
         setMenuOpen(false)
       }, [])
 
@@ -11183,22 +11234,18 @@ window.__ModuleLoader__.load({
               className: 'bpnd-menu bpnd-head-menu',
               role: 'menu',
             },
-              h('div', { className: 'bpnd-menu-title' }, t('appZoomTitle')),
-              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom, setZoom, t })),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('contentZoomTitle')),
-              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: contentZoom, setZoom: setContentZoom, t })),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('menuZoomTitle')),
-              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: menuZoom, setZoom: setMenuZoom, t })),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('div', { className: 'bpnd-menu-title' }, t('treeZoomTitle')),
-              h('div', { className: 'bpnd-menu-zoom' }, h(ZoomControls, { zoom: treeZoom, setZoom: setTreeZoom, t })),
-              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
-              h('button', {
-                type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-                onClick: resetZooms,
-              }, t('resetZooms')),
+              h('div', { className: 'bpnd-menu-zoom-block' },
+                h(ZoomMenuRow, { label: t('appZoomTitle'), zoom, setZoom, t }),
+                h(ZoomMenuRow, { label: t('contentZoomTitle'), zoom: contentZoom, setZoom: setContentZoom, t }),
+                h(ZoomMenuRow, { label: t('terminalContentZoomTitle'), zoom: terminalContentZoom, setZoom: setTerminalContentZoom, t }),
+                h(ZoomMenuRow, { label: t('agentContentZoomTitle'), zoom: agentContentZoom, setZoom: setAgentContentZoom, t }),
+                h(ZoomMenuRow, { label: t('menuZoomTitle'), zoom: menuZoom, setZoom: setMenuZoom, t }),
+                h(ZoomMenuRow, { label: t('treeZoomTitle'), zoom: treeZoom, setZoom: setTreeZoom, t }),
+                h('button', {
+                  type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
+                  onClick: resetZooms,
+                }, t('resetZooms')),
+              ),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
@@ -15807,13 +15854,17 @@ window.__ModuleLoader__.load({
       .bpnd-menu-btn:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); border-color: rgba(127,127,127,.3); }
       .bpnd-menu-btn.is-open { background: var(--bpnd-active-fill, #ebeef2); border-color: var(--bpnd-active-border, #979da6); }
       .bpnd-menu { position: absolute; top: calc(100% + .35em); right: 0; z-index: 40; min-width: 17em; padding: .3em; border-radius: 6px; border: 1px solid var(--bpnd-pop-border, rgba(0,0,0,.12)); background: var(--bpnd-pop-bg, #fff); color: var(--bpnd-pop-fg, inherit); box-shadow: var(--bpnd-dialog-shadow, 0 10px 28px rgba(0,0,0,.18)); font-size: var(--bpnd-menu-zoom, 1em); }
-      .bpnd-head-menu { min-width: 19em; max-width: min(32em, calc(100vw - 1em)); max-height: min(80vh, 42em); overflow-y: auto; }
+      .bpnd-head-menu { min-width: 28em; max-width: min(44em, calc(100vw - 1em)); max-height: min(80vh, 42em); overflow-y: auto; }
       .bpnd-menu-item { display: flex; align-items: center; width: 100%; background: transparent; border: 0; color: inherit; font: inherit; line-height: 2.15em; text-align: left; padding: 0 .7em; border-radius: 4px; cursor: pointer; white-space: nowrap; }
       .bpnd-menu-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .bpnd-menu-item:hover, .bpnd-menu-item:focus-visible { background: var(--bpnd-hover, rgba(38,49,72,.06)); outline: none; }
       .bpnd-menu-sep { height: 1px; margin: .3em .4em; background: rgba(127,127,127,.2); }
       .bpnd-menu-title { padding: .15em .7em .3em; font-size: .82em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-menu-zoom { padding: .1em .45em .35em .7em; }
+      .bpnd-menu-zoom-block { padding: .05em 0 .15em; }
+      .bpnd-menu-zoom-row { display: flex; align-items: center; gap: .8em; min-height: 1.85em; padding: .05em .7em; }
+      .bpnd-menu-zoom-label { flex: 1 1 auto; min-width: 0; font-size: .84em; line-height: 1.3; color: var(--bpnd-ink-2, #61666b); white-space: nowrap; }
+      .bpnd-menu-zoom-row .bpnd-menu-zoom { flex: 0 0 auto; margin-left: auto; padding: 0; }
       .bpnd-menu-zoom .bpnd-zoom { margin-left: 0; }
       .bpnd-menu-check { flex: 0 0 auto; width: 1.2em; text-align: center; color: var(--bpnd-icon, #353638); }
       .bpnd-menu-check-after { width: auto; margin-left: auto; padding-left: 1em; }

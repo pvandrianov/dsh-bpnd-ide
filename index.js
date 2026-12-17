@@ -1790,6 +1790,10 @@ export const Config = schema === undefined ? undefined : schema.object({
   treeZoom: schema.number().min(0.5).max(2).default(1).volatile(),
   /** Document content zoom, 50%..200%, one decimal. */
   contentZoom: schema.number().min(0.5).max(2).default(1).volatile(),
+  /** Terminal text zoom, 50%..200%, one decimal. */
+  terminalContentZoom: schema.number().min(0.5).max(2).default(1).volatile(),
+  /** Agent command log text zoom, 50%..200%, one decimal. */
+  agentContentZoom: schema.number().min(0.5).max(2).default(1).volatile(),
   /** Context and floating menu zoom, 50%..200%, one decimal. */
   menuZoom: schema.number().min(0.5).max(2).default(1).volatile(),
   /** Show dotfiles and dot-directories in the workspace tree. */

@@ -14,10 +14,11 @@
  */
 
 /** Current schema version; bump it when the config shape changes. */
-export const SETTINGS_SCHEMA_VERSION = 1
+export const SETTINGS_SCHEMA_VERSION = 2
 
 /** Zoom fields, clamped to the range the panel supports. */
 const ZOOM_FIELDS = ['zoom', 'treeZoom', 'contentZoom', 'menuZoom']
+const DOCK_ZOOM_FIELDS = ['terminalContentZoom', 'agentContentZoom']
 
 /**
  * Theme ids that were renamed over time. Unknown ids are left alone: they may
@@ -54,6 +55,16 @@ const STEPS = [
       // empty config must not gain fields just by being migrated.
       if (next.showHidden !== undefined && typeof next.showHidden !== 'boolean') {
         next.showHidden = next.showHidden === true || next.showHidden === 'true'
+      }
+      return next
+    },
+  },
+  {
+    to: 2,
+    run(config) {
+      const next = { ...config }
+      for (const key of DOCK_ZOOM_FIELDS) {
+        if (next[key] !== undefined) next[key] = zoomValue(next[key])
       }
       return next
     },
