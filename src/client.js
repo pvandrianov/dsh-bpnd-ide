@@ -4819,9 +4819,10 @@ window.__ModuleLoader__.load({
                 className: 'bpnd-menu-item',
                 onClick: () => { void toggleWritable(rootMenu.id) },
               },
-                h('span', { className: 'bpnd-menu-check' }, writable ? '✓' : ''),
                 h('span', null, t('attachAllowWrite')),
+                h('span', { className: 'bpnd-menu-check bpnd-menu-check-after' }, writable ? '✓' : ''),
               ),
+              h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                 onClick: () => {
@@ -4830,9 +4831,7 @@ window.__ModuleLoader__.load({
                   else refreshRoot(menuRoot)
                 },
               },
-                h('span', { className: 'bpnd-menu-check' }),
-                h('span', null, t('refresh')),
-              ),
+                t('refresh')),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('button', {
                 type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
