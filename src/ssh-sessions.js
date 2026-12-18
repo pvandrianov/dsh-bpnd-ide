@@ -1239,6 +1239,10 @@ export function startSshSessions(ctx, translate) {
     deleteGoEl = shadow.querySelector('.del-go')
     deleteErrorEl = shadow.querySelector('.del-error')
 
+    // Modal dialogs never close on a backdrop click: selecting text in a field
+    // and releasing outside the dialog produces a click on the dialog itself.
+    // They dismiss through Escape (native dialog cancel), Cancel or their own
+    // explicit action buttons.
     if (headEl) {
       const toggle = () => {
         prefs.collapsed = prefs.collapsed !== true
@@ -1278,7 +1282,6 @@ export function startSshSessions(ctx, translate) {
     const saveButton = shadow.querySelector('.f-save')
     if (saveButton) saveButton.addEventListener('click', () => { void saveAddDialog() })
     if (addDialogEl) {
-      addDialogEl.addEventListener('click', (event) => { if (event.target === addDialogEl) closeAddDialog() })
       addDialogEl.addEventListener('change', (event) => {
         if (event.target && (event.target.name === 'auth' || event.target.name === 'key-mode')) syncAddKeyRows()
       })
@@ -1307,7 +1310,6 @@ export function startSshSessions(ctx, translate) {
       eye.addEventListener('click', () => togglePasswordVisibility(eye))
     }
     if (connectDialogEl) {
-      connectDialogEl.addEventListener('click', (event) => { if (event.target === connectDialogEl) closeConnectDialog() })
       connectDialogEl.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter') return
         const target = event.target
@@ -1327,7 +1329,6 @@ export function startSshSessions(ctx, translate) {
     const hostkeyGo = shadow.querySelector('.hk-go')
     if (hostkeyGo) hostkeyGo.addEventListener('click', () => { void trustHostKey() })
     if (hostkeyDialogEl) {
-      hostkeyDialogEl.addEventListener('click', (event) => { if (event.target === hostkeyDialogEl) closeHostKeyDialog() })
       hostkeyDialogEl.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter') return
         const target = event.target
@@ -1345,9 +1346,6 @@ export function startSshSessions(ctx, translate) {
       })
     }
     if (deleteGoEl) deleteGoEl.addEventListener('click', () => { void confirmDelete() })
-    if (deleteDialogEl) {
-      deleteDialogEl.addEventListener('click', (event) => { if (event.target === deleteDialogEl) closeDeleteDialog() })
-    }
 
     applyLayout()
     render()

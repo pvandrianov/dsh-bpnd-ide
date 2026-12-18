@@ -1948,13 +1948,15 @@ window.__ModuleLoader__.load({
      * Every confirmation/input dialog belongs to the whole plugin, not to the
      * pane or tree section that opened it. Render it above the page in a fixed
      * layer so narrow sidebars and chat-docked panes cannot clip it.
+     *
+     * A click outside the dialog is not a dismissal gesture: a drag-selection
+     * started in a field and released over the backdrop must not close the
+     * dialog. Dismiss only with Escape or an explicit dialog button.
      */
-    function DialogLayer(props) {
-      const { children, ...rest } = props
+    function DialogLayer({ children }) {
       const zoom = useSettingsValue('zoom')
       const menuZoom = useSettingsValue('menuZoom')
       const backdrop = h('div', {
-        ...rest,
         className: 'bpnd-dialog-backdrop',
       }, children)
       if (typeof document === 'undefined') return backdrop
@@ -5022,6 +5024,17 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('keydown', onKeyDown) }
       }, [detachDialog])
 
+      useEffect(() => {
+        if (deleteDialog === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') {
+            setDeleteDialog((dialog) => dialog === null || dialog.busy ? dialog : null)
+          }
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => { document.removeEventListener('keydown', onKeyDown) }
+      }, [deleteDialog])
+
       // The workspace tree owns the theme rules: VS Code draws files with Seti
       // glyphs and folders without a glyph, the other themes draw both.
       // Attached rows follow the same rules so the two lists never diverge.
@@ -5375,11 +5388,7 @@ window.__ModuleLoader__.load({
             ) : null,
           )
         })(),
-        detachDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setDetachDialog(null)
-          },
-        },
+        detachDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('detachTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, detachDialog.name),
@@ -5400,11 +5409,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        deleteDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget && !deleteDialog.busy) setDeleteDialog(null)
-          },
-        },
+        deleteDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('deleteTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, deleteDialog.path),
@@ -5614,6 +5619,21 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [menu])
+
+      useEffect(() => {
+        if (removeTargets === null) return undefined
+        const onKey = (event) => { if (event.key === 'Escape') setRemoveTargets(null) }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [removeTargets])
+
+      useEffect(() => {
+        if (!detachOpen) return undefined
+        const onKey = (event) => { if (event.key === 'Escape') setDetachOpen(false) }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [detachOpen])
+
       useLayoutEffect(() => {
         if (menu === null) return
         const node = sshMenuRef.current
@@ -6696,11 +6716,7 @@ window.__ModuleLoader__.load({
             }, t('delete')) : null,
           ),
         ),
-        removeTargets === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setRemoveTargets(null)
-          },
-        },
+        removeTargets === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, removeTargets.length > 1
               ? `${t('sshEntryDeleteTitle')} (${removeTargets.length})`
@@ -6726,11 +6742,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        detachOpen ? h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setDetachOpen(false)
-          },
-        },
+        detachOpen ? h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('sshDetachTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, t('sshDetachText')),
@@ -9164,6 +9176,25 @@ window.__ModuleLoader__.load({
         setSudoBusy(false)
         void sshBridge('exec-sudo-cancel', { entryId }, sessionId)
       }
+
+      useEffect(() => {
+        if (sudoPrompt === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape' && !sudoBusy) cancelSudo()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [sudoPrompt, sudoBusy])
+
+      useEffect(() => {
+        if (agentLogPrompt === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setAgentLogPrompt(null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [agentLogPrompt])
+
       // Placement and pane visibility belong to the project and to the dock's
       // owner component. Restore them before paint; the persistence below
       // stores the placement separately from the terminal/agent UI state.
@@ -10512,8 +10543,7 @@ window.__ModuleLoader__.load({
             h('span', null, t('agentLogSafeMode')),
           ),
         )),
-        sudoPrompt === null ? null : h(DialogLayer, {
-        },
+        sudoPrompt === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('sudoTitle')),
             h('div', { className: 'bpnd-dialog-sub' },
@@ -10567,8 +10597,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        agentLogPrompt === null ? null : h(DialogLayer, {
-        },
+        agentLogPrompt === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportTitle')),
             h('div', { className: 'bpnd-dialog-sub' },
@@ -10592,8 +10621,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        agentLogImport === null ? null : h(DialogLayer, {
-        },
+        agentLogImport === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-busy': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportProgress')),
             h('div', {
@@ -12082,6 +12110,24 @@ window.__ModuleLoader__.load({
       }, [copyNotice])
 
       useEffect(() => {
+        if (copyConfirm === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setCopyConfirm(null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [copyConfirm])
+
+      useEffect(() => {
+        if (sshAttach === null) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setSshAttach(null)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [sshAttach])
+
+      useEffect(() => {
         if (deleteDialog === null) return undefined
         const onKey = (event) => {
           if (event.key === 'Escape') closeDeleteDialog()
@@ -12579,11 +12625,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
 
-        copyConfirm === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setCopyConfirm(null)
-          },
-        },
+        copyConfirm === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('copyTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, `${t('copySource')}: ${copyNames.slice(0, 5).join(', ')}`
@@ -12642,8 +12684,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        copyProgress === null ? null : h(DialogLayer, {
-        },
+        copyProgress === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' },
               copyProgress.phase === 'done' ? t('copyDone')
@@ -12696,11 +12737,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        sshAttach === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setSshAttach(null)
-          },
-        },
+        sshAttach === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('sshAttachTitle')),
             sshAttach.loading ? h('div', { className: 'bpnd-dialog-sub' }, t('loading')) : null,
@@ -12905,11 +12942,7 @@ window.__ModuleLoader__.load({
             },
           }, t('closeTabMenu')),
         ),
-        deleteDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) closeDeleteDialog()
-          },
-        },
+        deleteDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, deleteDialog.targets.length > 1
               ? `${t('deleteTitle')} (${deleteDialog.targets.length})`
@@ -12941,11 +12974,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        pasteDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) closePasteDialog()
-          },
-        },
+        pasteDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('pasteConflictTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, pasteDialog.destPath),
@@ -12986,11 +13015,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        closeDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget && !closeDialog.busy) setCloseDialog(null)
-          },
-        },
+        closeDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('closeDirtyTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, closeDialog.path),
@@ -13012,11 +13037,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        referenceDialog === null ? null : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget && !referenceDialog.busy) setReferenceDialog(null)
-          },
-        },
+        referenceDialog === null ? null : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('unsavedReferenceTitle')),
             h('div', { className: 'bpnd-dialog-sub', title: referenceDialog.title }, referenceDialog.label),
@@ -15917,6 +15938,15 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('keydown', onKey) }
       }, [addDialog])
 
+      useEffect(() => {
+        if (!conflict) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setConflict(false)
+        }
+        document.addEventListener('keydown', onKey)
+        return () => { document.removeEventListener('keydown', onKey) }
+      }, [conflict])
+
       // Diagnostics are produced with the dictionary of the active language:
       // re-run the linter after a language switch so messages follow the UI.
       useEffect(() => {
@@ -16085,11 +16115,7 @@ window.__ModuleLoader__.load({
         : null
 
       const conflictDialog = conflict
-        ? h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget) setConflict(false)
-          },
-        },
+        ? h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('saveConflictTitle')),
             h('div', { className: 'bpnd-dialog-sub' }, path),
@@ -16114,11 +16140,7 @@ window.__ModuleLoader__.load({
 
       const addDialogView = addDialog === null
         ? null
-        : h(DialogLayer, {
-          onMouseDown: (event) => {
-            if (event.target === event.currentTarget && !addDialog.busy) setAddDialog(null)
-          },
-        },
+        : h(DialogLayer, null,
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('unsavedReferenceTitle')),
             h('div', { className: 'bpnd-dialog-sub', title: addDialog.path }, addDialog.label),
