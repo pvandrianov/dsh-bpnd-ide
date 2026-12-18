@@ -1910,6 +1910,35 @@ window.__ModuleLoader__.load({
       return value
     }
 
+    /**
+     * Every confirmation/input dialog belongs to the whole plugin, not to the
+     * pane or tree section that opened it. Render it above the page in a fixed
+     * layer so narrow sidebars and chat-docked panes cannot clip it.
+     */
+    function DialogLayer(props) {
+      const { children, ...rest } = props
+      const zoom = useSettingsValue('zoom')
+      const menuZoom = useSettingsValue('menuZoom')
+      const backdrop = h('div', {
+        ...rest,
+        className: 'bpnd-dialog-backdrop',
+      }, children)
+      if (typeof document === 'undefined') return backdrop
+      return createPortal(h('div', {
+        className: 'bpnd-panel bpnd-dialog-layer',
+        style: {
+          position: 'fixed',
+          inset: 0,
+          zIndex: 10010,
+          height: 'auto',
+          minHeight: 0,
+          width: 'auto',
+          fontSize: `${BASE_PX * zoom * BASE_SCALE}px`,
+          '--bpnd-menu-zoom': `${menuZoom}em`,
+        },
+      }, backdrop), document.body)
+    }
+
     /** Tree column width in the split view: px, persisted, clamped. */
     const TREE_WIDTH_KEY = 'bpnd-ide.tree-width.v1'
     const TREE_MIN = 200
@@ -5242,8 +5271,7 @@ window.__ModuleLoader__.load({
             ) : null,
           )
         })(),
-        detachDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        detachDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setDetachDialog(null)
           },
@@ -5268,8 +5296,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        deleteDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        deleteDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget && !deleteDialog.busy) setDeleteDialog(null)
           },
@@ -6554,8 +6581,7 @@ window.__ModuleLoader__.load({
             }, t('delete')) : null,
           ),
         ),
-        removeTargets === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        removeTargets === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setRemoveTargets(null)
           },
@@ -6585,8 +6611,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        detachOpen ? h('div', {
-          className: 'bpnd-dialog-backdrop',
+        detachOpen ? h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setDetachOpen(false)
           },
@@ -10372,8 +10397,7 @@ window.__ModuleLoader__.load({
             h('span', null, t('agentLogSafeMode')),
           ),
         )),
-        sudoPrompt === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        sudoPrompt === null ? null : h(DialogLayer, {
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('sudoTitle')),
@@ -10428,8 +10452,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        agentLogPrompt === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        agentLogPrompt === null ? null : h(DialogLayer, {
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportTitle')),
@@ -10454,8 +10477,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        agentLogImport === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        agentLogImport === null ? null : h(DialogLayer, {
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-busy': 'true' },
             h('div', { className: 'bpnd-dialog-title' }, t('agentLogImportProgress')),
@@ -12430,8 +12452,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-drop-hint',
         }, t('dropToChat')) : null,
 
-        copyConfirm === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        copyConfirm === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setCopyConfirm(null)
           },
@@ -12494,8 +12515,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        copyProgress === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        copyProgress === null ? null : h(DialogLayer, {
         },
           h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
             h('div', { className: 'bpnd-dialog-title' },
@@ -12549,8 +12569,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        sshAttach === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        sshAttach === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setSshAttach(null)
           },
@@ -12762,8 +12781,7 @@ window.__ModuleLoader__.load({
             },
           }, t('closeTabMenu')),
         ),
-        deleteDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        deleteDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) closeDeleteDialog()
           },
@@ -12799,8 +12817,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        pasteDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        pasteDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) closePasteDialog()
           },
@@ -12845,8 +12862,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        closeDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        closeDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget && !closeDialog.busy) setCloseDialog(null)
           },
@@ -12872,8 +12888,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        referenceDialog === null ? null : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        referenceDialog === null ? null : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget && !referenceDialog.busy) setReferenceDialog(null)
           },
@@ -15926,8 +15941,7 @@ window.__ModuleLoader__.load({
         : null
 
       const conflictDialog = conflict
-        ? h('div', {
-          className: 'bpnd-dialog-backdrop',
+        ? h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget) setConflict(false)
           },
@@ -15956,8 +15970,7 @@ window.__ModuleLoader__.load({
 
       const addDialogView = addDialog === null
         ? null
-        : h('div', {
-          className: 'bpnd-dialog-backdrop',
+        : h(DialogLayer, {
           onMouseDown: (event) => {
             if (event.target === event.currentTarget && !addDialog.busy) setAddDialog(null)
           },
