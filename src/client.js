@@ -3057,6 +3057,73 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /** Node id of a workspace file reference that carries a line range. */
+    const WORKSPACE_USER_TEXT_ID = 'bpnd-workspace'
+
+    /**
+     * One user-text rule for local workspace references with a `#L…` range.
+     * The core `file` rule checks its literal path through pathPresence, so a
+     * range token such as `@script.py#L4` never matches an existing path and
+     * falls back to raw text. Our rule claims only ranged tokens and leaves
+     * plain `@path` mentions to the core renderer.
+     */
+    const WORKSPACE_USER_TEXT_RULE = {
+      id: WORKSPACE_USER_TEXT_ID,
+      // After attached (24) and SSH (25), before the core file rule (30).
+      order: 26,
+      match(text, from) {
+        for (let start = from; start < text.length; start += 1) {
+          if (text[start] !== '@') continue
+          // The core file rule only recognises a mention at a word boundary.
+          if (start > 0 && !/\s/u.test(text[start - 1])) continue
+          let end
+          if (text[start + 1] === '"') {
+            const close = text.indexOf('"', start + 2)
+            if (close < 0) continue
+            end = close + 1
+            if (text[end] === '#') {
+              while (end < text.length && !/[\s)\]}>"'`]/u.test(text[end])) end += 1
+            }
+          } else {
+            end = start + 1
+            while (end < text.length && !/[\s)\]}>"'`]/u.test(text[end])) end += 1
+          }
+          const raw = text.slice(start, end).replace(/[.,;:!?，。；：！？]+$/u, '')
+          if (raw.startsWith('@"ext/') || raw.startsWith('@ext/') || raw.startsWith('@ssh://')) continue
+          let rest = raw.slice(1)
+          let pathText
+          let fragment
+          if (rest.startsWith('"')) {
+            const close = rest.indexOf('"', 1)
+            if (close < 0) continue
+            pathText = rest.slice(1, close)
+            fragment = rest.slice(close + 1)
+          } else {
+            const hash = rest.indexOf('#')
+            if (hash < 0) continue
+            pathText = rest.slice(0, hash)
+            fragment = rest.slice(hash)
+          }
+          if (pathText === '' || !/^#L\d+/u.test(fragment)) continue
+          const target = referenceTargetOf(raw)
+          if (target === null) continue
+          return {
+            id: WORKSPACE_USER_TEXT_ID,
+            start,
+            end: start + raw.length,
+            data: {
+              path: target.path,
+              line: target.line,
+              column: target.column,
+              label: `${fragment} · ${nameOf(target.path)}`,
+              isFolder: false,
+            },
+          }
+        }
+        return undefined
+      },
+    }
+
     /** Inline chip of one attached-local-folder reference in the transcript. */
     function AttachedUserTextNode({ node, raw, interactive, sessionId }) {
       const data = node.data
@@ -17294,9 +17361,15 @@ window.__ModuleLoader__.load({
           key: ATTACHED_USER_TEXT_ID,
           priority: 100,
         }, AttachedUserTextNode)), 'bpnd-ide: attached user text node')
+        ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+          name: 'conversation.user.text.node',
+          key: WORKSPACE_USER_TEXT_ID,
+          priority: 100,
+        }, AttachedUserTextNode)), 'bpnd-ide: workspace user text node')
         ctx.inject(['uiConversation'], (child) => {
           child.effect(() => child.uiConversation.userText.register(SSH_USER_TEXT_RULE), 'bpnd-ide: ssh user text rule')
           child.effect(() => child.uiConversation.userText.register(ATTACHED_USER_TEXT_RULE), 'bpnd-ide: attached user text rule')
+          child.effect(() => child.uiConversation.userText.register(WORKSPACE_USER_TEXT_RULE), 'bpnd-ide: workspace user text rule')
         })
         ctx.effect(() => {
           if (typeof document === 'undefined') return undefined
