@@ -35,12 +35,14 @@ import { xml as xmlLanguage } from '@codemirror/lang-xml'
 import { markdown as markdownLanguage } from '@codemirror/lang-markdown'
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { php as phpLanguage } from '@codemirror/lang-php'
+import { python as pythonLanguage } from '@codemirror/lang-python'
+import { rust as rustLanguage } from '@codemirror/lang-rust'
+import { go as goLanguage } from '@codemirror/lang-go'
+import { java as javaLanguage } from '@codemirror/lang-java'
+import { C_FAMILY_EXTENSIONS, ENFORCE_MARKER, LINT_DELAY_MS, lintEnabledFor, syntaxDiagnostics } from './syntax-diagnostics.js'
 import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { python } from '@codemirror/legacy-modes/mode/python'
-import { go } from '@codemirror/legacy-modes/mode/go'
-import { rust } from '@codemirror/legacy-modes/mode/rust'
-import { csharp, java as legacyJava, kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
+import { csharp, kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
 import { swift } from '@codemirror/legacy-modes/mode/swift'
 import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { perl } from '@codemirror/legacy-modes/mode/perl'
@@ -13465,7 +13467,7 @@ window.__ModuleLoader__.load({
         case 'hh':
         case 'hxx': return cppLanguage()
         case 'cs': return streamLanguage(csharp)
-        case 'java': return streamLanguage(legacyJava)
+        case 'java': return javaLanguage()
         case 'sqf': return cppLanguage()
         case 'kt':
         case 'kts': return streamLanguage(kotlin)
@@ -13501,9 +13503,9 @@ window.__ModuleLoader__.load({
         case 'ksh': return streamLanguage(shell)
         case 'py':
         case 'pyw':
-        case 'pyi': return streamLanguage(python)
-        case 'go': return streamLanguage(go)
-        case 'rs': return streamLanguage(rust)
+        case 'pyi': return pythonLanguage()
+        case 'go': return goLanguage()
+        case 'rs': return rustLanguage()
         case 'lua': return streamLanguage(lua)
         case 'pl':
         case 'pm': return streamLanguage(perl)
@@ -13543,280 +13545,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Extensions whose CodeMirror language is a real Lezer parser. Legacy stream
-     * modes only highlight: they build no syntax tree, so there is nothing to
-     * report. SCSS/Less share the CSS parser and would be flagged on nesting and
-     * variables; Markdown is permissive; JSONC would be flagged on comments.
-     */
-    const LINT_EXTENSIONS = new Set([
-      'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx',
-      'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
-      'json',
-      'xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd',
-      'html', 'htm',
-      'css',
-      'yaml', 'yml',
-      'php', 'phtml',
-    ])
-
-    /** Extensions shared by C/C++ and Enforce Script, where the C++ grammar lies. */
-    const C_FAMILY_EXTENSIONS = new Set(['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx'])
-
-    /** Strong Enforce Script markers; ordinary C++ never uses them. */
-    const ENFORCE_MARKER = /\b(?:modded\s+class|proto\s+native|autoptr\s+[A-Za-z_]|class\s+[A-Za-z_]\w*\s+extends\b|override\s+(?:void|bool|int|float|string|vector|array)\b)/
-
-    const LINT_MAX_CHARS = 400000
-    const LINT_MAX_DIAGNOSTICS = 200
-    const LINT_PARSE_BUDGET_MS = 400
-    const LINT_DELAY_MS = 500
-
-    /** Opening characters of constructs whose unclosed form confuses a parser. */
-    const OPENING_CHARS = new Set(['{', '(', '[', '"', "'", '`', '<'])
-
-    /**
-     * Lezer's C++ grammar has no list-initialization after a declarator: it reads
-     * `std::vector<int> numbers{5, 3, 8, 1};` as a function definition whose body
-     * is the braced list, and then reports a missing token right before `}`.
-     * That recovery point is a grammar artefact, not a syntax error, so it is
-     * dropped. A real function body is never mistaken for it: a real body holds
-     * statements (`;`, nested blocks), while this mis-parse holds a bare comma
-     * list with no statement terminator.
-     */
-    function braceInitArtefact(state, node, path) {
-      if (!C_FAMILY_EXTENSIONS.has(extensionOf(path))) return false
-      if (node.to > node.from) return false
-      const expression = node.node.parent
-      if (expression === null || expression.name !== 'ExpressionStatement') return false
-      const body = expression.parent
-      if (body === null || body.name !== 'CompoundStatement') return false
-      if (state.doc.sliceString(body.from, body.from + 1) !== '{') return false
-      const declaration = body.parent
-      if (declaration === null || declaration.name !== 'FunctionDefinition') return false
-      // The recovery point sits on the closing brace of the braced list.
-      if (node.from !== body.to - 1) return false
-      return !state.doc.sliceString(body.from + 1, body.to - 1).includes(';')
-    }
-
-    /**
-     * A missing closing token is often reported at the end of the enclosing
-     * construct (when the parser gives up), not where the opening token is.
-     * Find the innermost construct that ends exactly at the error position and
-     * starts with an opening bracket or quote; that is the likely culprit.
-     */
-    function unclosedConstruct(state, tree, pos) {
-      let node = tree.resolveInner(pos, -1)
-      for (let depth = 0; node !== null && depth < 20; depth += 1) {
-        if (node.from < pos && node.to === pos && node.to - node.from > 1) {
-          // The whole document starts with `<` or `{` too; never blame it.
-          if (node.name !== 'Document' && node.name !== 'Program') {
-            const first = state.doc.sliceString(node.from, node.from + 1)
-            if (OPENING_CHARS.has(first)) return { from: node.from, to: node.from + 1 }
-          }
-        }
-        node = node.parent
-      }
-      return null
-    }
-
-    /**
-     * A parser reports a missing token where it noticed the absence — usually
-     * the start of the next token — while the typo sits after the previous
-     * token. Point the underline at that previous token: the marker then stays
-     * on the line that needs the fix, and the tooltip says what happened.
-     */
-    function missingTokenRange(state, from) {
-      const doc = state.doc
-      let point = from
-      while (point > 0 && /\s/u.test(doc.sliceString(point - 1, point))) point -= 1
-      if (point === 0) return doc.length === 0 ? null : { from: 0, to: Math.min(1, doc.length) }
-      let start = point
-      while (start > 0 && !/\s/u.test(doc.sliceString(start - 1, start))) start -= 1
-      // A minified or very long token is not worth underlining whole.
-      if (point - start > 60) return { from: point - 1, to: point }
-      return { from: start, to: point }
-    }
-
-    /**
-     * JSON parsers often flag the value after a missing comma instead of the
-     * comma itself. When the error starts a new line and the previous line ends
-     * with a value (not `,`, `[`, `{` or `:`), the intended fix is at the end of
-     * the previous line.
-     */
-    function jsonMissingCommaRange(state, from) {
-      const doc = state.doc
-      const line = doc.lineAt(from)
-      if (line.number <= 1) return null
-      // Only when the error token is the first thing on its line.
-      if (doc.sliceString(line.from, from).trim() !== '') return null
-      const previous = doc.line(line.number - 1)
-      let end = previous.to
-      while (end > previous.from && /\s/u.test(doc.sliceString(end - 1, end))) end -= 1
-      if (end === previous.from) return null
-      const last = doc.sliceString(end - 1, end)
-      if (last === ',' || last === '[' || last === '{' || last === ':') return null
-      let start = end
-      while (start > previous.from && !/\s/u.test(doc.sliceString(start - 1, start))) start -= 1
-      if (end - start > 60) return { from: end - 1, to: end }
-      return { from: start, to: end }
-    }
-
-    /** Extensions whose CSS braces are checked separately from the parser. */
-    const CSS_EXTENSIONS = new Set(['css'])
-    const STYLE_BLOCK_EXTENSIONS = new Set(['html', 'htm', 'svg', 'php', 'phtml'])
-
-    /** The whole `.css` document, or every `<style>` body of an HTML-like one. */
-    function cssRegionsOf(doc, extension) {
-      if (!CSS_EXTENSIONS.has(extension) && !STYLE_BLOCK_EXTENSIONS.has(extension)) return []
-      const text = doc.toString()
-      if (CSS_EXTENSIONS.has(extension)) return [{ from: 0, to: text.length }]
-      const lower = text.toLowerCase()
-      const regions = []
-      let index = 0
-      for (;;) {
-        const open = lower.indexOf('<style', index)
-        if (open < 0) break
-        const after = lower[open + 6]
-        if (after !== '>' && after !== ' ' && after !== '\n' && after !== '\r' && after !== '\t') {
-          index = open + 6
-          continue
-        }
-        const openEnd = lower.indexOf('>', open)
-        if (openEnd < 0) break
-        const start = openEnd + 1
-        const close = lower.indexOf('</style>', start)
-        const end = close < 0 ? text.length : close
-        regions.push({ from: start, to: end })
-        if (close < 0) break
-        index = close + 8
-      }
-      return regions
-    }
-
-    /**
-     * The parser reports one recovery point for several missing closing braces
-     * and may skip the outer ones. A plain balance scan over the CSS region
-     * finds every unclosed `{`, while comments and strings are skipped.
-     */
-    function unclosedCssBraces(doc, extension) {
-      const positions = []
-      for (const region of cssRegionsOf(doc, extension)) {
-        const text = doc.sliceString(region.from, region.to)
-        const stack = []
-        let index = 0
-        while (index < text.length) {
-          const char = text[index]
-          if (char === '/' && text[index + 1] === '*') {
-            const end = text.indexOf('*/', index + 2)
-            if (end < 0) break
-            index = end + 2
-            continue
-          }
-          if (char === '"' || char === "'") {
-            const quote = char
-            index += 1
-            while (index < text.length) {
-              if (text[index] === '\\') { index += 2; continue }
-              if (text[index] === quote) { index += 1; break }
-              index += 1
-            }
-            continue
-          }
-          if (char === '{') stack.push(region.from + index)
-          else if (char === '}' && stack.length > 0) stack.pop()
-          index += 1
-        }
-        positions.push(...stack)
-      }
-      return positions
-    }
-
-    /**
-     * Syntax diagnostics of the active document, read from the Lezer tree that
-     * already backs highlighting. A zero-length or whitespace-only error node is
-     * a missing token; it is shown at the end of the preceding token.
-     */
-    function syntaxDiagnostics(view, t, path) {
-      const state = view.state
-      const length = state.doc.length
-      if (length === 0 || length > LINT_MAX_CHARS) return []
-      const extension = extensionOf(path)
-      let tree
-      try {
-        tree = ensureSyntaxTree(state, length, LINT_PARSE_BUDGET_MS) ?? syntaxTree(state)
-      } catch {
-        return []
-      }
-      if (tree === null || tree === undefined) return []
-      const found = []
-      const seen = new Set()
-      tree.iterate({
-        enter(node) {
-          if (!node.type.isError || found.length >= LINT_MAX_DIAGNOSTICS) return
-          let from = node.from
-          let to = node.to
-          const blank = to <= from || /^\s*$/u.test(state.doc.sliceString(from, to))
-          // `Type name{a, b}` parses as a function definition in Lezer's C++
-          // grammar and leaves a phantom missing token before `}`.
-          if (blank && braceInitArtefact(state, node, path)) return
-          let missing = false
-          let unclosed = false
-          if (!blank && extension === 'json') {
-            const range = jsonMissingCommaRange(state, from)
-            if (range !== null) {
-              from = range.from
-              to = range.to
-              missing = true
-            }
-          }
-          if (blank) {
-            const opening = unclosedConstruct(state, tree, from)
-            if (opening !== null) {
-              from = opening.from
-              to = opening.to
-              unclosed = true
-            } else {
-              const range = missingTokenRange(state, from)
-              if (range === null) return
-              from = range.from
-              to = range.to
-              missing = true
-            }
-          }
-          const key = `${from}:${to}`
-          if (seen.has(key)) return
-          seen.add(key)
-          found.push({
-            from,
-            to,
-            severity: 'error',
-            message: t(unclosed ? 'syntaxErrorUnclosed' : missing ? 'syntaxErrorMissing' : 'syntaxError'),
-          })
-        },
-      })
-      // The tree reports one recovery point even when two blocks lost their
-      // closing brace; the CSS balance scan recovers the outer one as well.
-      for (const from of unclosedCssBraces(state.doc, extension)) {
-        if (found.length >= LINT_MAX_DIAGNOSTICS) break
-        const key = `${from}:${from + 1}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        found.push({
-          from,
-          to: from + 1,
-          severity: 'error',
-          message: t('syntaxErrorUnclosed'),
-        })
-      }
-      found.sort((left, right) => left.from - right.from || left.to - right.to)
-      return found
-    }
-
-    /** Whether this path gets syntax diagnostics at all. */
-    function lintEnabledFor(path) {
-      return LINT_EXTENSIONS.has(extensionOf(path))
-    }
-
-    /**
      * The lint extension pair for one document: the debounced source and the
      * marker column. Enforce Script shares `.c`/`.h` with C/C++ and the C++
      * grammar rejects its `modded class` and `override void` forms, so such a
@@ -13830,7 +13558,7 @@ window.__ModuleLoader__.load({
           const text = view.state.doc.sliceString(0, view.state.doc.length)
           if (ENFORCE_MARKER.test(text)) return []
         }
-        return syntaxDiagnostics(view, t, path)
+        return syntaxDiagnostics(view.state, t, path)
       }
       return [
         linter(source, { delay: LINT_DELAY_MS }),

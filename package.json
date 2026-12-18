@@ -1,11 +1,11 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.97.20",
+  "version": "0.97.21",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ui-state.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-terminal.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-agent.mjs && node scripts/test-ssh-text.mjs && node scripts/test-secret-redaction.mjs && node scripts/test-agent-log.mjs && node scripts/test-copy.mjs && node scripts/test-ssh-update.mjs && node scripts/test-ssh-bootstrap.mjs && node scripts/test-ssh-disconnect.mjs && node scripts/test-ssh-session-enter.mjs && node scripts/test-i18n.mjs && node scripts/test-consent.mjs"
+    "test": "node scripts/test-migrations.mjs && node scripts/test-roots.mjs && node scripts/test-roots-host.mjs && node scripts/test-ui-state.mjs && node scripts/test-ssh-unload.mjs && node scripts/test-ssh-terminal.mjs && node scripts/test-ssh-paths.mjs && node scripts/test-ssh-binding.mjs && node scripts/test-ssh-agent.mjs && node scripts/test-ssh-text.mjs && node scripts/test-secret-redaction.mjs && node scripts/test-agent-log.mjs && node scripts/test-copy.mjs && node scripts/test-ssh-update.mjs && node scripts/test-ssh-bootstrap.mjs && node scripts/test-ssh-disconnect.mjs && node scripts/test-ssh-session-enter.mjs && node scripts/test-i18n.mjs && node scripts/test-syntax-diagnostics.mjs && node scripts/test-consent.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -52,11 +52,15 @@
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-cpp": "^6.0.3",
     "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-go": "^6.0.1",
     "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-java": "^6.0.3",
     "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/lang-php": "^6.0.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
     "@codemirror/lang-xml": "^6.1.0",
     "@codemirror/lang-yaml": "^6.1.3",
     "@codemirror/language": "^6.13.1",
@@ -66,7 +70,11 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@esbuild/win32-x64": "0.25.12",
+    "@lezer/go": "^1.0.3",
     "@lezer/highlight": "^1.2.5",
+    "@lezer/java": "^1.2.4",
+    "@lezer/python": "^1.1.22",
+    "@lezer/rust": "^1.0.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "dompurify": "^3.5.1",
