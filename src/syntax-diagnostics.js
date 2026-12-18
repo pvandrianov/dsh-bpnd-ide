@@ -6,6 +6,7 @@
  */
 
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { parse as parseJsonc } from 'jsonc-parser'
 
 /** Extension of a name, lowercase, without dots. */
 function extensionOf(name) {
@@ -17,12 +18,12 @@ function extensionOf(name) {
  * Extensions whose CodeMirror language is a real Lezer parser. Legacy stream
  * modes only highlight: they build no syntax tree, so there is nothing to
  * report. SCSS/Less share the CSS parser and would be flagged on nesting and
- * variables; Markdown is permissive; JSONC would be flagged on comments.
+ * variables; Markdown is permissive.
  */
 export const LINT_EXTENSIONS = new Set([
   'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx',
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
-  'json',
+  'json', 'jsonc',
   'xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd',
   'html', 'htm',
   'css',
@@ -424,6 +425,89 @@ export function pythonIndentationErrors(state, inlineHeaders) {
 }
 
 /**
+ * Strict JSON diagnostics from the parser that understands comments and
+ * trailing commas. `JSON.parse` remains the validity authority for `.json`;
+ * jsonc-parser supplies the offsets and the offending ranges. JSONC permits
+ * comments and trailing commas like the files VS Code calls JSON with
+ * comments, while `.json` stays strict.
+ */
+function jsonDiagnostics(state, tree, t, extension) {
+  const doc = state.doc
+  const text = doc.toString()
+  if (text.trim() === '') return []
+  const jsonc = extension === 'jsonc'
+
+  let invalidJson = false
+  if (!jsonc) {
+    try {
+      JSON.parse(text)
+    } catch {
+      invalidJson = true
+    }
+    // The platform parser is the last word for strict JSON.
+    if (!invalidJson) return []
+  }
+
+  const errors = []
+  try {
+    parseJsonc(text, errors, {
+      allowTrailingComma: jsonc,
+      disallowComments: !jsonc,
+      allowEmptyContent: true,
+    })
+  } catch {
+    // Fall through to the validity fallback below.
+  }
+
+  if (errors.length === 0) {
+    if (jsonc || !invalidJson) return []
+    // JSON.parse rejected the text but the locator found nothing (a parser
+    // difference or a future V8 diagnostic). Still report an error.
+    const first = text.search(/\S/u)
+    const from = first < 0 ? 0 : first
+    return [{ from, to: Math.min(doc.length, from + 1), severity: 'error', message: t('syntaxError') }]
+  }
+
+  const found = []
+  const seen = new Set()
+  for (const error of errors) {
+    if (found.length >= LINT_MAX_DIAGNOSTICS) break
+    let from = Math.max(0, Math.min(error.offset, doc.length))
+    let to = Math.max(from, Math.min(error.offset + error.length, doc.length))
+    let message = 'syntaxError'
+    const blank = to <= from || /^\s*$/u.test(doc.sliceString(from, to))
+    if (!blank) {
+      const range = jsonMissingCommaRange(state, from)
+      if (range !== null) {
+        from = range.from
+        to = range.to
+        message = 'syntaxErrorMissing'
+      }
+    } else {
+      const opening = unclosedConstruct(state, tree, from)
+      if (opening !== null) {
+        from = opening.from
+        to = opening.to
+        message = 'syntaxErrorUnclosed'
+      } else {
+        const range = missingTokenRange(state, from)
+        if (range === null) continue
+        from = range.from
+        to = range.to
+        message = 'syntaxErrorMissing'
+      }
+    }
+    if (to <= from) continue
+    const key = `${from}:${to}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push({ from, to, severity: 'error', message: t(message) })
+  }
+  found.sort((left, right) => left.from - right.from || left.to - right.to)
+  return found
+}
+
+/**
  * Syntax diagnostics of the active document, read from the Lezer tree that
  * already backs highlighting. A zero-length or whitespace-only error node is
  * a missing token; it is shown at the end of the preceding token.
@@ -439,6 +523,9 @@ export function syntaxDiagnostics(state, t, path) {
     return []
   }
   if (tree === null || tree === undefined) return []
+  if (extension === 'json' || extension === 'jsonc') {
+    return jsonDiagnostics(state, tree, t, extension)
+  }
   const found = []
   const seen = new Set()
   tree.iterate({
@@ -452,14 +539,6 @@ export function syntaxDiagnostics(state, t, path) {
       if (blank && braceInitArtefact(state, node, path)) return
       let missing = false
       let unclosed = false
-      if (!blank && extension === 'json') {
-        const range = jsonMissingCommaRange(state, from)
-        if (range !== null) {
-          from = range.from
-          to = range.to
-          missing = true
-        }
-      }
       if (blank) {
         const opening = unclosedConstruct(state, tree, from)
         if (opening !== null) {

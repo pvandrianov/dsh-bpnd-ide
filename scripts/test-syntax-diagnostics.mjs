@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 import { EditorState } from '@codemirror/state'
+import { json as jsonLanguage } from '@codemirror/lang-json'
 import { python } from '@codemirror/lang-python'
 import { rust } from '@codemirror/lang-rust'
 import { go } from '@codemirror/lang-go'
@@ -178,6 +179,48 @@ check('Python indentation: dedent to a non-matching level is reported', () => {
 check('Python indentation: missing block after a colon is reported', () => {
   const diagnostics = diagnosePython('if True:\nx = 1\n')
   assert.ok(diagnostics.some((item) => item.message === 'syntaxErrorExpectedBlock'))
+})
+
+const diagnoseJson = (text, extension = 'json') => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [jsonLanguage()] }),
+  t,
+  `sample.${extension}`,
+)
+
+check('JSON: .jsonc is lint-enabled', () => {
+  assert.equal(lintEnabledFor('settings.jsonc'), true)
+})
+
+check('JSON and JSONC: valid documents have no diagnostics', () => {
+  assert.deepEqual(diagnoseJson('{"a": [1, 2]}\n'), [])
+  assert.deepEqual(diagnoseJson('{\n  // comment\n  "a": 1,\n}\n', 'jsonc'), [])
+})
+
+check('JSON: a missing comma is moved to the end of the previous value', () => {
+  const text = '{\n  "a": 1\n  "b": 2\n}\n'
+  const diagnostics = diagnoseJson(text)
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxErrorMissing')
+  const state = EditorState.create({ doc: text })
+  assert.equal(state.doc.lineAt(diagnostics[0].from).number, 2)
+  assert.equal(text.slice(diagnostics[0].from, diagnostics[0].to), '1')
+})
+
+check('JSON: a missing closing brace is reported', () => {
+  const diagnostics = diagnoseJson('{\n  "a": 1\n')
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxErrorUnclosed')
+})
+
+check('JSON: comments and a trailing comma are errors in .json', () => {
+  assert.ok(diagnoseJson('{\n  // comment\n  "a": 1\n}\n').some((item) => item.message === 'syntaxError'))
+  assert.ok(diagnoseJson('{\n  "a": 1,\n}\n').some((item) => item.message === 'syntaxError'))
+})
+
+check('JSONC: an invalid value is reported', () => {
+  const diagnostics = diagnoseJson('{"a": true x}\n', 'jsonc')
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxError')
 })
 
 console.log(`syntax diagnostics: ${checks} checks passed`)
