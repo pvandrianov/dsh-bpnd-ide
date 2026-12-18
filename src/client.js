@@ -7807,7 +7807,7 @@ window.__ModuleLoader__.load({
         : {
           background: '#ffffff', foreground: '#333333', cursor: '#333333',
           green: '#166b2d', brightGreen: '#1a7f37',
-          yellow: '#70a51e', brightYellow: '#70a51e',
+          yellow: '#3fb950', brightYellow: '#3fb950',
           extendedAnsi,
         }
     }
