@@ -6731,14 +6731,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
-                className: 'bpnd-dialog-btn',
-                onClick: () => setRemoveTargets(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
                 className: 'bpnd-dialog-btn is-danger',
                 onClick: () => { void deleteTargets() },
               }, removeDocs.length > 0 ? t('deleteCloseTabs') : t('delete')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setRemoveTargets(null),
+              }, t('cancel')),
             ),
           ),
         ),
@@ -6749,14 +6749,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
-                className: 'bpnd-dialog-btn',
-                onClick: () => setDetachOpen(false),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
                 className: 'bpnd-dialog-btn is-danger',
                 onClick: () => { void detach() },
               }, t('sshDetachConfirm')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setDetachOpen(false),
+              }, t('cancel')),
             ),
           ),
         ) : null,
@@ -10584,16 +10584,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
-                className: 'bpnd-dialog-btn',
-                disabled: sudoBusy,
-                onClick: cancelSudo,
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
                 className: 'bpnd-dialog-btn is-primary',
                 disabled: sudoBusy,
                 onClick: () => { void submitSudo() },
               }, sudoBusy ? t('sudoSubmitting') : t('sudoSubmit')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                disabled: sudoBusy,
+                onClick: cancelSudo,
+              }, t('cancel')),
             ),
           ),
         ),
@@ -10606,11 +10606,6 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'bpnd-dialog-btn',
-                onClick: () => setAgentLogPrompt(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
-                className: 'bpnd-dialog-btn',
                 onClick: () => { void confirmAgentLogImport(false) },
               }, t('agentLogImportNew')),
               h('button', {
@@ -10618,6 +10613,11 @@ window.__ModuleLoader__.load({
                 className: 'bpnd-dialog-btn is-primary',
                 onClick: () => { void confirmAgentLogImport(true) },
               }, t('agentLogImportAll')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setAgentLogPrompt(null),
+              }, t('cancel')),
             ),
           ),
         ),
@@ -12673,14 +12673,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button',
-                className: 'bpnd-dialog-btn',
-                onClick: () => setCopyConfirm(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button',
                 className: 'bpnd-dialog-btn is-primary',
                 onClick: () => { void startCopyConfirmed() },
               }, t('copyStart')),
+              h('button', {
+                type: 'button',
+                className: 'bpnd-dialog-btn',
+                onClick: () => setCopyConfirm(null),
+              }, t('cancel')),
             ),
           ),
         ),
@@ -12961,16 +12961,16 @@ window.__ModuleLoader__.load({
       deleteDialog.error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, uiText(t, deleteDialog.error)),
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
-                type: 'button', className: 'bpnd-dialog-btn', disabled: deleteDialog.busy,
-                onClick: closeDeleteDialog,
-              }, t('cancel')),
-              h('button', {
                 type: 'button', className: 'bpnd-dialog-btn is-danger',
                 disabled: deleteDialog.busy,
                 onClick: () => { void submitDelete() },
               }, deleteDialog.busy
                 ? t('deleting')
                 : (deleteDialog.openDocs !== undefined && deleteDialog.openDocs.length > 0 ? t('deleteCloseTabs') : t('delete'))),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: deleteDialog.busy,
+                onClick: closeDeleteDialog,
+              }, t('cancel')),
             ),
           ),
         ),
@@ -12997,10 +12997,6 @@ window.__ModuleLoader__.load({
               : null,
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
-                type: 'button', className: 'bpnd-dialog-btn', disabled: pasteDialog.busy,
-                onClick: closePasteDialog,
-              }, t('cancel')),
-              h('button', {
                 type: 'button', className: 'bpnd-dialog-btn is-primary',
                 disabled: pasteDialog.busy,
                 onClick: () => { void resolvePaste('rename') },
@@ -13012,6 +13008,10 @@ window.__ModuleLoader__.load({
                   onClick: () => { void resolvePaste('replace') },
                 }, t('replace'))
                 : null,
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: pasteDialog.busy,
+                onClick: closePasteDialog,
+              }, t('cancel')),
             ),
           ),
         ),
@@ -13024,16 +13024,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
-                onClick: () => setCloseDialog(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
                 onClick: closeDiscard,
               }, t('discard')),
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: closeDialog.busy,
                 onClick: () => { void closeSave() },
               }, closeDialog.busy ? t('saving') : t('save')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: closeDialog.busy,
+                onClick: () => setCloseDialog(null),
+              }, t('cancel')),
             ),
           ),
         ),
@@ -13043,10 +13043,6 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-sub', title: referenceDialog.title }, referenceDialog.label),
             h('div', { className: 'bpnd-dialog-warning' }, t('unsavedReferenceBody')),
             h('div', { className: 'bpnd-dialog-actions' },
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn', disabled: referenceDialog.busy,
-                onClick: () => setReferenceDialog(null),
-              }, t('cancel')),
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn', disabled: referenceDialog.busy,
                 onClick: () => {
@@ -13059,6 +13055,10 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: referenceDialog.busy,
                 onClick: () => { void saveReferenceAndAdd() },
               }, referenceDialog.busy ? t('saving') : t('saveAndAdd')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: referenceDialog.busy,
+                onClick: () => setReferenceDialog(null),
+              }, t('cancel')),
             ),
           ),
         ),
@@ -16123,16 +16123,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn',
-                onClick: () => setConflict(false),
-              }, t('cancel')),
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn',
                 onClick: () => { void reload() },
               }, t('reloadFromDisk')),
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn is-danger',
                 onClick: () => { setConflict(false); void save(true) },
               }, t('overwrite')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => setConflict(false),
+              }, t('cancel')),
             ),
           ),
         )
@@ -16148,16 +16148,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-dialog-actions' },
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn', disabled: addDialog.busy,
-                onClick: () => setAddDialog(null),
-              }, t('cancel')),
-              h('button', {
-                type: 'button', className: 'bpnd-dialog-btn', disabled: addDialog.busy,
                 onClick: () => pushReference(addDialog),
               }, t('addWithoutSaving')),
               h('button', {
                 type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: addDialog.busy,
                 onClick: () => { void saveAndAdd() },
               }, addDialog.busy ? t('saving') : t('saveAndAdd')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn', disabled: addDialog.busy,
+                onClick: () => setAddDialog(null),
+              }, t('cancel')),
             ),
           ),
         )
