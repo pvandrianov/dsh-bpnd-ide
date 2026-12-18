@@ -2439,7 +2439,7 @@ window.__ModuleLoader__.load({
 
     /** One SSH reference in a user message reads as a compact blue link. */
     const USER_REF_CSS = `
-      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; margin-inline: .18em; padding: 0 4px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
+      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; padding: 0 4px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
       .bpnd-user-ref:hover { background: var(--dsw-alias-state-business-tertiary, rgba(112,168,255,.12)); text-decoration: none; }
       .bpnd-user-ref-icon { flex: none; opacity: .85; font-size: .95em; }
       .bpnd-user-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
