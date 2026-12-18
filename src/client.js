@@ -7785,12 +7785,11 @@ window.__ModuleLoader__.load({
      * (`01;32`), which xterm maps to the neon bright green (#8ae234) — too loud
      * on white. PowerShell paints command names with ANSI yellow; its stock
      * bright yellow is even harder to read on a white canvas, so both yellow
-     * slots use a deeper, brighter salad green there.
+     * slots use the sampled green #3fb950 there.
      *
-     * The dark scheme uses the same salad hue without darkening it: ANSI yellow
-     * stays a lighter green against the dark background. The last two extended
-     * ANSI slots (254/255) are reserved for the Windows cmd/PowerShell prompts;
-     * the rest of the palette stays stock.
+     * The dark scheme uses the same #3fb950 for both ANSI yellow slots. The last
+     * two extended ANSI slots (254/255) are reserved for the Windows
+     * cmd/PowerShell prompts; the rest of the palette stays stock.
      */
     function terminalTheme(dark) {
       const extendedAnsi = new Array(240)
@@ -7801,7 +7800,7 @@ window.__ModuleLoader__.load({
       return dark
         ? {
           background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4',
-          yellow: '#a8d85a', brightYellow: '#b6e36b',
+          yellow: '#3fb950', brightYellow: '#3fb950',
           extendedAnsi,
         }
         : {
