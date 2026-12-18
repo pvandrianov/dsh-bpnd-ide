@@ -7787,9 +7787,9 @@ window.__ModuleLoader__.load({
      * bright yellow is even harder to read on a white canvas, so both yellow
      * slots use the sampled green #3fb950 there.
      *
-     * The dark scheme uses the same #3fb950 for both ANSI yellow slots. The last
-     * two extended ANSI slots (254/255) are reserved for the Windows
-     * cmd/PowerShell prompts; the rest of the palette stays stock.
+     * The dark scheme uses a slightly lighter green (#52c062) for both ANSI
+     * yellow slots. The last two extended ANSI slots (254/255) are reserved for
+     * the Windows cmd/PowerShell prompts; the rest of the palette stays stock.
      */
     function terminalTheme(dark) {
       const extendedAnsi = new Array(240)
@@ -7800,7 +7800,7 @@ window.__ModuleLoader__.load({
       return dark
         ? {
           background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4',
-          yellow: '#3fb950', brightYellow: '#3fb950',
+          yellow: '#52c062', brightYellow: '#52c062',
           extendedAnsi,
         }
         : {
