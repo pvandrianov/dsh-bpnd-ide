@@ -1,6 +1,6 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.97.36",
+  "version": "0.97.37",
   "private": true,
   "type": "module",
   "scripts": {

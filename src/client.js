@@ -133,6 +133,25 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Keep a fixed-position menu inside the visible part of the IDE panel and
+     * the window. Measure the actual menu: a fixed row-count estimate pulled
+     * small menus far above the pointer near the bottom edge.
+     */
+    function clampPopupToPanel(node, x, y, edge = 4) {
+      const box = node.getBoundingClientRect()
+      const panel = node.closest('[data-bpnd-ide="panel"]')
+      const panelBox = panel === null ? null : panel.getBoundingClientRect()
+      const left = Math.max(edge, panelBox === null ? 0 : panelBox.left)
+      const top = Math.max(edge, panelBox === null ? 0 : panelBox.top)
+      const right = Math.min(window.innerWidth, panelBox === null ? window.innerWidth : panelBox.right) - edge
+      const bottom = Math.min(window.innerHeight, panelBox === null ? window.innerHeight : panelBox.bottom) - edge
+      return {
+        x: Math.max(left, Math.min(x, right - box.width)),
+        y: Math.max(top, Math.min(y, bottom - box.height)),
+      }
+    }
+
+    /**
      * Drag ceiling for one of the two bottom panes: the editor column's real
      * height minus the other visible pane, the splitter bars and a minimum
      * editor area. Reading the DOM covers a hidden or empty terminal pane and
@@ -4989,6 +5008,15 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKeyDown)
         }
       }, [rootMenu])
+      useLayoutEffect(() => {
+        if (rootMenu === null) return
+        const node = rootMenuRef.current
+        if (node === null) return
+        const next = clampPopupToPanel(node, rootMenu.x, rootMenu.y)
+        if (next.x !== rootMenu.x || next.y !== rootMenu.y) {
+          setRootMenu((current) => current === null ? current : { ...current, ...next })
+        }
+      }, [rootMenu])
 
       // Detaching is confirmed first: the folder can be restored only by
       // attaching it again, so a stray click must not do it.
@@ -5432,6 +5460,7 @@ window.__ModuleLoader__.load({
       const [detachOpen, setDetachOpen] = useState(false)
       const [dropTarget, setDropTarget] = useState(null)
       const [menu, setMenu] = useState(null)
+      const sshMenuRef = useRef(null)
       const [edit, setEdit] = useState(null)
       const [removeTargets, setRemoveTargets] = useState(null)
       const [selected, setSelected] = useState(() => new Set())
@@ -5590,6 +5619,15 @@ window.__ModuleLoader__.load({
         return () => {
           document.removeEventListener('click', close)
           document.removeEventListener('keydown', onKey)
+        }
+      }, [menu])
+      useLayoutEffect(() => {
+        if (menu === null) return
+        const node = sshMenuRef.current
+        if (node === null) return
+        const next = clampPopupToPanel(node, menu.x, menu.y)
+        if (next.x !== menu.x || next.y !== menu.y) {
+          setMenu((current) => current === null ? current : { ...current, ...next })
         }
       }, [menu])
 
@@ -6506,6 +6544,7 @@ window.__ModuleLoader__.load({
           className: 'bpnd-tail bpnd-att-tail' + (dropTarget === rootTarget ? ' is-drop-copy' : ''),
         }) : null,
         menu === null ? null : h('div', {
+          ref: sshMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu bpnd-ssh-ctx',
           role: 'menu',
           style: { position: 'fixed', left: `${menu.x}px`, top: `${menu.y}px`, zIndex: 10000 },
@@ -10751,6 +10790,7 @@ window.__ModuleLoader__.load({
       const [workspaceHeaderMenu, setWorkspaceHeaderMenu] = useState(null)
       const workspaceHeaderMenuRef = useRef(null)
       const [tabMenu, setTabMenu] = useState(null)
+      const tabMenuRef = useRef(null)
       const [deleteDialog, setDeleteDialog] = useState(null)
       const [renaming, setRenaming] = useState(null)
       const [creating, setCreating] = useState(null)
@@ -11128,6 +11168,15 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [treeMenu])
+      useLayoutEffect(() => {
+        if (treeMenu === null) return
+        const node = treeMenuRef.current
+        if (node === null) return
+        const next = clampPopupToPanel(node, treeMenu.x, treeMenu.y)
+        if (next.x !== treeMenu.x || next.y !== treeMenu.y) {
+          setTreeMenu((current) => current === null ? current : { ...current, ...next })
+        }
+      }, [treeMenu, zoom, menuZoom])
 
       // Right-click menu of the local workspace title: hidden entries only.
       useEffect(() => {
@@ -11147,6 +11196,15 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [workspaceHeaderMenu])
+      useLayoutEffect(() => {
+        if (workspaceHeaderMenu === null) return
+        const node = workspaceHeaderMenuRef.current
+        if (node === null) return
+        const next = clampPopupToPanel(node, workspaceHeaderMenu.x, workspaceHeaderMenu.y)
+        if (next.x !== workspaceHeaderMenu.x || next.y !== workspaceHeaderMenu.y) {
+          setWorkspaceHeaderMenu((current) => current === null ? current : { ...current, ...next })
+        }
+      }, [workspaceHeaderMenu, zoom, menuZoom])
 
       // A tab/body menu for every document: binary, image, PDF or an unreadable
       // file has no editor menu, but still needs a way to close its tab.
@@ -11166,6 +11224,15 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [tabMenu])
+      useLayoutEffect(() => {
+        if (tabMenu === null) return
+        const node = tabMenuRef.current
+        if (node === null) return
+        const next = clampPopupToPanel(node, tabMenu.x, tabMenu.y)
+        if (next.x !== tabMenu.x || next.y !== tabMenu.y) {
+          setTabMenu((current) => current === null ? current : { ...current, ...next })
+        }
+      }, [tabMenu, zoom, menuZoom])
 
       // One drag gesture from the splitter, clamped; persisted on release.
       useEffect(() => {
@@ -11584,15 +11651,8 @@ window.__ModuleLoader__.load({
 
       const showTreeMenu = useCallback((event, target) => {
         event.preventDefault()
-        const fontSize = BASE_PX * zoom * BASE_SCALE * menuZoom
-        const width = Math.ceil(17 * fontSize + 8)
-        const height = Math.ceil(24 * fontSize + 16)
-        setTreeMenu({
-          x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
-          y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
-          target,
-        })
-      }, [zoom, menuZoom])
+        setTreeMenu({ x: event.clientX, y: event.clientY, target })
+      }, [])
 
       const openTreeMenu = useCallback((event) => {
         const target = event.target
@@ -11600,18 +11660,12 @@ window.__ModuleLoader__.load({
         if (target instanceof Element && target.closest('.bpnd-toolbar') !== null) {
           event.preventDefault()
           event.stopPropagation()
-          const fontSize = BASE_PX * zoom * BASE_SCALE * menuZoom
-          const width = Math.ceil(17 * fontSize + 8)
-          const height = Math.ceil(2 * fontSize + 16)
           setTreeMenu(null)
-          setWorkspaceHeaderMenu({
-            x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
-            y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
-          })
+          setWorkspaceHeaderMenu({ x: event.clientX, y: event.clientY })
           return
         }
         showTreeMenu(event, null)
-      }, [showTreeMenu, zoom, menuZoom])
+      }, [showTreeMenu])
 
       const startCreate = useCallback((kind, dir) => {
         setRenaming(null)
@@ -12848,12 +12902,10 @@ window.__ModuleLoader__.load({
             ),
         ),
         tabMenu === null ? null : h('div', {
+          ref: tabMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu bpnd-tab-menu',
           role: 'menu',
-          style: {
-            left: `${Math.min(tabMenu.x, window.innerWidth - 210)}px`,
-            top: `${Math.min(tabMenu.y, window.innerHeight - 56)}px`,
-          },
+          style: { left: `${tabMenu.x}px`, top: `${tabMenu.y}px` },
         },
           h('button', {
             type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
