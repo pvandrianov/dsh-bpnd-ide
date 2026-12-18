@@ -33,6 +33,7 @@ export const LINT_EXTENSIONS = new Set([
   'py', 'pyw', 'pyi',
   'rs', 'go', 'java',
   'cs',
+  'sql', 'toml',
   'ps1', 'psm1', 'psd1', 'bat', 'cmd',
 ])
 

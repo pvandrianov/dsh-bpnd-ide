@@ -15,7 +15,7 @@
 import { Compartment, EditorState, RangeSetBuilder } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor, rectangularSelection, highlightSpecialChars, ViewPlugin, Decoration } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, selectAll, undoDepth, redoDepth } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService } from '@codemirror/language'
+import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage, syntaxTree, ensureSyntaxTree, codeFolding, foldGutter, foldKeymap, foldService, LRLanguage } from '@codemirror/language'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { search, SearchQuery, setSearchQuery, replaceNext, replaceAll, highlightSelectionMatches } from '@codemirror/search'
 import { forceLinting, linter, lintGutter, forEachDiagnostic, setDiagnosticsEffect } from '@codemirror/lint'
@@ -43,6 +43,8 @@ import { sass as sassLanguage } from '@codemirror/lang-sass'
 import { powershell as powershellLanguage } from '@exercism/codemirror-lang-powershell'
 import { batch as batchLanguage } from '@exercism/codemirror-lang-batch'
 import { csharp as csharpLanguage } from '@exercism/codemirror-lang-csharp'
+import { sql as sqlLanguage } from '@codemirror/lang-sql'
+import { parser as tomlParser } from 'lezer-toml'
 import { C_FAMILY_EXTENSIONS, ENFORCE_MARKER, LINT_DELAY_MS, lintEnabledFor, syntaxDiagnostics } from './syntax-diagnostics.js'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
@@ -52,8 +54,6 @@ import { perl } from '@codemirror/legacy-modes/mode/perl'
 import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { clojure } from '@codemirror/legacy-modes/mode/clojure'
 import { groovy } from '@codemirror/legacy-modes/mode/groovy'
-import { standardSQL } from '@codemirror/legacy-modes/mode/sql'
-import { toml } from '@codemirror/legacy-modes/mode/toml'
 import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
 import { cmake } from '@codemirror/legacy-modes/mode/cmake'
 import { diff } from '@codemirror/legacy-modes/mode/diff'
@@ -70,6 +70,9 @@ import DOMPurify from 'dompurify'
 import * as pdfjs from 'pdfjs-dist'
 import { PDF_WORKER_BASE64 } from './pdf-worker.data.js'
 import { requestSshConnect, startSshSessions } from './ssh-sessions.js'
+
+/** The TOML parser ships its own highlighting tags but no CodeMirror wrapper. */
+const tomlLanguage = LRLanguage.define({ parser: tomlParser })
 
 window.__ModuleLoader__.load({
   id: 'dsh-bpnd-ide',
@@ -13613,8 +13616,8 @@ window.__ModuleLoader__.load({
         case 'edn': return streamLanguage(clojure)
         case 'groovy':
         case 'gradle': return streamLanguage(groovy)
-        case 'sql': return streamLanguage(standardSQL)
-        case 'toml': return streamLanguage(toml)
+        case 'sql': return sqlLanguage()
+        case 'toml': return tomlLanguage
         case 'ini':
         case 'cfg':
         case 'conf':

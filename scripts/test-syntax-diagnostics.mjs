@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 import { EditorState } from '@codemirror/state'
+import { LRLanguage } from '@codemirror/language'
 import { json as jsonLanguage } from '@codemirror/lang-json'
 import { python } from '@codemirror/lang-python'
 import { rust } from '@codemirror/lang-rust'
@@ -19,10 +20,13 @@ import { sass } from '@codemirror/lang-sass'
 import { powershell } from '@exercism/codemirror-lang-powershell'
 import { batch } from '@exercism/codemirror-lang-batch'
 import { csharp } from '@exercism/codemirror-lang-csharp'
+import { sql } from '@codemirror/lang-sql'
+import { parser as tomlParser } from 'lezer-toml'
 
 import { lintEnabledFor, syntaxDiagnostics } from '../src/syntax-diagnostics.js'
 
 const t = (key) => key
+const tomlLanguage = LRLanguage.define({ parser: tomlParser })
 
 // The Python sample in tmp/code_examples is intentionally edited by hand
 // during manual testing (e.g. to try an indentation error), so keep the
@@ -236,6 +240,8 @@ const diagnoseWith = (language, text, file) => syntaxDiagnostics(
 for (const [name, file, language, extensions] of [
   ['PowerShell', 'script.ps1', powershell(), ['ps1', 'psm1', 'psd1']],
   ['C#', 'Program.cs', csharp(), ['cs']],
+  ['SQL', 'query.sql', sql(), ['sql']],
+  ['TOML', 'config.toml', tomlLanguage, ['toml']],
   ['SCSS', 'styles.scss', sass(), ['scss']],
   ['Sass', 'styles.sass', sass({ indented: true }), ['sass']],
 ]) {
@@ -266,6 +272,15 @@ check('C#: a missing closing brace is reported', () => {
   const text = 'using System;\nclass Program {\n    static void Main() { }\n}\n'
   const broken = text.replace(/\}\n$/u, '\n')
   assert.ok(diagnoseWith(csharp(), broken, 'sample.cs').length > 0)
+})
+
+check('SQL: a missing closing parenthesis is reported', () => {
+  const text = 'select (1 + 2\n'
+  assert.ok(diagnoseWith(sql(), text, 'sample.sql').length > 0)
+})
+
+check('TOML: a missing equals sign is reported', () => {
+  assert.ok(diagnoseWith(tomlLanguage, 'name "demo"\n', 'sample.toml').length > 0)
 })
 
 check('Sass: a missing closing parenthesis is reported', () => {
