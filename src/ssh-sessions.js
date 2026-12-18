@@ -77,6 +77,28 @@ export function isAddDialogSubmitKey(event) {
   return true
 }
 
+/**
+ * A connect attempt can end because the user cancelled or replaced it, not
+ * because the server refused. Such a result must not open the credentials
+ * dialog with a misleading "request failed" error: the user already asked to
+ * stop.
+ */
+export function isCancelledConnectResult(result) {
+  return result !== null && typeof result === 'object' && result.error === 'cancelled'
+}
+
+/**
+ * Keep the automatic-prompt mark until the connection has actually connected
+ * again (or disappeared). Transient error/reconnecting snapshots must not
+ * re-arm the prompt after its dialog was cancelled.
+ */
+export function prunePromptedConnections(prompted, connections) {
+  for (const id of [...prompted]) {
+    const known = connections.find((item) => item.id === id)
+    if (known === undefined || known.state === 'connected') prompted.delete(id)
+  }
+}
+
 export function startSshSessions(ctx, translate) {
   if (typeof document === 'undefined' || !document.body) return undefined
   const t = typeof translate === 'function' ? translate : (key) => key
@@ -332,11 +354,9 @@ export function startSshSessions(ctx, translate) {
     else if (consentEl !== null) closeConsent()
     render()
     // A password session cannot reconnect on its own: ask for the password
-    // again, once per drop.
-    for (const id of [...state.prompted]) {
-      const known = state.connections.find((item) => item.id === id)
-      if (known === undefined || known.state !== 'auth-required') state.prompted.delete(id)
-    }
+    // again, once per drop. Do not re-arm the prompt on transient
+    // reconnecting/error snapshots after its dialog was cancelled.
+    prunePromptedConnections(state.prompted, state.connections)
     if (pendingConnect === null) {
       const dropped = state.connections.find((item) => item.state === 'auth-required' && !state.prompted.has(item.id))
       if (dropped !== undefined) {
@@ -402,6 +422,14 @@ export function startSshSessions(ctx, translate) {
     else connectDialogEl.removeAttribute('open')
   }
 
+  function cancelConnectDialog() {
+    const connection = pendingConnect && pendingConnect.connection
+    if (connection && typeof connection.id === 'string') state.prompted.add(connection.id)
+    pendingConnect = null
+    pendingHostKey = null
+    closeConnectDialog()
+  }
+
   function hideBootstrap() {
     if (connectBootstrapEl) connectBootstrapEl.hidden = true
     if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = ''
@@ -458,6 +486,7 @@ export function startSshSessions(ctx, translate) {
       }
       const result = await connect(connection, credentials)
       if (result && result.ok === true) {
+        state.prompted.delete(connection.id)
         pendingConnect = null
         closeConnectDialog()
         await refresh()
@@ -467,6 +496,13 @@ export function startSshSessions(ctx, translate) {
         pendingConnect = { connection, ...credentials }
         closeConnectDialog()
         openHostKeyDialog(connection, result)
+        return
+      }
+      if (isCancelledConnectResult(result)) {
+        pendingConnect = null
+        pendingHostKey = null
+        closeConnectDialog()
+        await refresh()
         return
       }
       connectErrorEl.textContent = errorText(result)
@@ -527,6 +563,7 @@ export function startSshSessions(ctx, translate) {
         passphrase,
       })
       if (result && result.ok === true) {
+        state.prompted.delete(connection.id)
         pendingConnect = null
         closeConnectDialog()
         await refresh()
@@ -577,6 +614,7 @@ export function startSshSessions(ctx, translate) {
       connectBusy = false
     }
     if (result && result.ok === true) {
+      state.prompted.delete(connection.id)
       pendingConnect = null
       await refresh()
       return true
@@ -585,6 +623,12 @@ export function startSshSessions(ctx, translate) {
       // pendingConnect stays: trusting the host key retries with these credentials.
       openHostKeyDialog(connection, result)
       return true
+    }
+    if ((result && result.error === 'cancelled') || (result && result.error === 'busy')) {
+      pendingConnect = null
+      pendingHostKey = null
+      await refresh()
+      return false
     }
     pendingConnect = null
     openConnectDialog(connection)
@@ -659,6 +703,7 @@ export function startSshSessions(ctx, translate) {
     }
     const retry = await connect(connection, credentials)
     if (retry && retry.ok === true) {
+      state.prompted.delete(connection.id)
       pendingConnect = null
       pendingHostKey = null
       await refresh()
@@ -666,6 +711,12 @@ export function startSshSessions(ctx, translate) {
     }
     if (retry && retry.needsHostKey) {
       openHostKeyDialog(connection, retry)
+      return
+    }
+    if ((retry && retry.error === 'cancelled') || (retry && retry.error === 'busy')) {
+      pendingConnect = null
+      pendingHostKey = null
+      await refresh()
       return
     }
     pendingConnect = null
@@ -1293,7 +1344,7 @@ export function startSshSessions(ctx, translate) {
     }
 
     const connectCancel = shadow.querySelector('.c-cancel')
-    if (connectCancel) connectCancel.addEventListener('click', closeConnectDialog)
+    if (connectCancel) connectCancel.addEventListener('click', cancelConnectDialog)
     const connectGo = shadow.querySelector('.c-go')
     if (connectGo) connectGo.addEventListener('click', () => { void submitConnect() })
     if (connectFileBtnEl) {
@@ -1310,6 +1361,10 @@ export function startSshSessions(ctx, translate) {
       eye.addEventListener('click', () => togglePasswordVisibility(eye))
     }
     if (connectDialogEl) {
+      connectDialogEl.addEventListener('cancel', (event) => {
+        event.preventDefault()
+        cancelConnectDialog()
+      })
       connectDialogEl.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter') return
         const target = event.target

@@ -6537,11 +6537,11 @@ window.__ModuleLoader__.load({
           onContextMenu: connected
             ? (event) => openMenu(event, { path: rootTarget, isDir: true, isRoot: true })
             : undefined,
+          // A disconnected root is not a reconnect button: only the explicit
+          // plug button in the header may start a connection.
           onClick: connected
             ? () => { setActivePath(''); setSelected(new Set()); setSelectAnchor(''); toggle(id, rootTarget) }
-            : canConnect
-              ? () => { connectNow() }
-              : undefined,
+            : undefined,
         },
           connected ? chevronFor(true, isOpen) : h('span', { className: 'bpnd-att-chev is-empty' }),
           iconFor(rootLabel, true),
@@ -6567,14 +6567,6 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bpnd-menu-title' }, t('sshRootDrives')),
             ...renderWindowsRootOptions()
           ) : menu.header ? h(React.Fragment, null,
-            canConnect ? h('button', {
-              type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
-              onClick: () => {
-                setMenu(null)
-                connectNow()
-              },
-            }, t('sshConnect')) : null,
-            canConnect ? h('div', { className: 'bpnd-menu-sep', role: 'separator' }) : null,
             connected && homePlatform === 'windows'
               ? h(React.Fragment, null, ...renderWindowsRootOptions())
               : connected && homePlatform === 'posix' ? h('button', {
