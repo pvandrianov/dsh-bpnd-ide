@@ -9,6 +9,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { parse as parseJsonc } from 'jsonc-parser'
 import { SaxesParser } from 'saxes'
 import { parseDocument as parseYaml } from 'yaml'
+import less from 'less'
 
 /** Extension of a name, lowercase, without dots. */
 function extensionOf(name) {
@@ -28,13 +29,13 @@ export const LINT_EXTENSIONS = new Set([
   'json', 'jsonc',
   'xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd',
   'html', 'htm',
-  'css',
+  'css', 'less',
   'scss', 'sass',
   'yaml', 'yml',
   'php', 'phtml',
   'py', 'pyw', 'pyi',
   'rs', 'go', 'java',
-  'cs',
+  'cs', 'kt', 'kts', 'swift', 'scala', 'dart', 'groovy', 'gradle',
   'sql', 'toml',
   'ps1', 'psm1', 'psd1', 'bat', 'cmd',
 ])
@@ -609,6 +610,32 @@ function yamlDiagnostics(state, t) {
 }
 
 /**
+ * Less is validated with the actual Less parser because the Lezer grammar
+ * rejects valid parent-selector suffixes such as `&__title`. The parser's
+ * callback API runs synchronously; it reports the first error with a
+ * zero-based index in the source.
+ */
+function lessDiagnostics(state, t) {
+  const doc = state.doc
+  const text = doc.toString()
+  if (text.trim() === '') return []
+  let failure
+  try {
+    less.parse(text, {}, (error) => {
+      if (error) failure = error
+    })
+  } catch (error) {
+    failure = error
+  }
+  if (!failure) return []
+  let from = Number.isFinite(failure.index) ? failure.index : 0
+  from = Math.max(0, Math.min(from, doc.length))
+  if (from >= doc.length) from = Math.max(0, doc.length - 1)
+  const to = Math.min(doc.length, from + 1)
+  return [{ from, to, severity: 'error', message: t('syntaxError') }]
+}
+
+/**
  * Syntax diagnostics of the active document, read from the Lezer tree that
  * already backs highlighting. A zero-length or whitespace-only error node is
  * a missing token; it is shown at the end of the preceding token.
@@ -643,6 +670,9 @@ export function syntaxDiagnostics(state, t, path) {
   }
   if (extension === 'yaml' || extension === 'yml') {
     return yamlDiagnostics(state, t)
+  }
+  if (extension === 'less') {
+    return lessDiagnostics(state, t)
   }
   const found = []
   const seen = new Set()

@@ -43,17 +43,19 @@ import { sass as sassLanguage } from '@codemirror/lang-sass'
 import { powershell as powershellLanguage } from '@exercism/codemirror-lang-powershell'
 import { batch as batchLanguage } from '@exercism/codemirror-lang-batch'
 import { csharp as csharpLanguage } from '@exercism/codemirror-lang-csharp'
+import { kotlin as kotlinLanguage } from '@codincod/codemirror-lang-kotlin'
+import { swift as swiftLanguage } from '@codincod/codemirror-lang-swift'
+import { scala as scalaLanguage } from '@codincod/codemirror-lang-scala'
+import { dart as dartLanguage } from '@codincod/codemirror-lang-dart'
+import { groovy as groovyLanguage } from 'codemirror-lang-groovy'
 import { sql as sqlLanguage } from '@codemirror/lang-sql'
 import { parser as tomlParser } from 'lezer-toml'
 import { C_FAMILY_EXTENSIONS, ENFORCE_MARKER, LINT_DELAY_MS, lintEnabledFor, syntaxDiagnostics } from './syntax-diagnostics.js'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
-import { swift } from '@codemirror/legacy-modes/mode/swift'
 import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { perl } from '@codemirror/legacy-modes/mode/perl'
 import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { clojure } from '@codemirror/legacy-modes/mode/clojure'
-import { groovy } from '@codemirror/legacy-modes/mode/groovy'
 import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
 import { cmake } from '@codemirror/legacy-modes/mode/cmake'
 import { diff } from '@codemirror/legacy-modes/mode/diff'
@@ -13566,10 +13568,10 @@ window.__ModuleLoader__.load({
         case 'java': return javaLanguage()
         case 'sqf': return cppLanguage()
         case 'kt':
-        case 'kts': return streamLanguage(kotlin)
-        case 'scala': return streamLanguage(scala)
-        case 'dart': return streamLanguage(dart)
-        case 'swift': return streamLanguage(swift)
+        case 'kts': return kotlinLanguage()
+        case 'scala': return scalaLanguage()
+        case 'dart': return dartLanguage()
+        case 'swift': return swiftLanguage()
         case 'json':
         case 'jsonc': return jsonLanguage()
         case 'xml':
@@ -13615,7 +13617,7 @@ window.__ModuleLoader__.load({
         case 'cljc':
         case 'edn': return streamLanguage(clojure)
         case 'groovy':
-        case 'gradle': return streamLanguage(groovy)
+        case 'gradle': return groovyLanguage()
         case 'sql': return sqlLanguage()
         case 'toml': return tomlLanguage
         case 'ini':

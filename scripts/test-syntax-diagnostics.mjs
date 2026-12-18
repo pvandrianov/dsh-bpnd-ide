@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises'
 import { EditorState } from '@codemirror/state'
 import { LRLanguage } from '@codemirror/language'
 import { json as jsonLanguage } from '@codemirror/lang-json'
+import { css as cssLanguage } from '@codemirror/lang-css'
 import { xml as xmlLanguage } from '@codemirror/lang-xml'
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { python } from '@codemirror/lang-python'
@@ -22,6 +23,11 @@ import { sass } from '@codemirror/lang-sass'
 import { powershell } from '@exercism/codemirror-lang-powershell'
 import { batch } from '@exercism/codemirror-lang-batch'
 import { csharp } from '@exercism/codemirror-lang-csharp'
+import { kotlin } from '@codincod/codemirror-lang-kotlin'
+import { swift } from '@codincod/codemirror-lang-swift'
+import { scala } from '@codincod/codemirror-lang-scala'
+import { dart } from '@codincod/codemirror-lang-dart'
+import { groovy } from 'codemirror-lang-groovy'
 import { sql } from '@codemirror/lang-sql'
 import { parser as tomlParser } from 'lezer-toml'
 
@@ -54,6 +60,11 @@ const languages = [
   { name: 'Rust', file: 'lib.rs', extensions: ['rs'], language: rust() },
   { name: 'Go', file: 'main.go', extensions: ['go'], language: go() },
   { name: 'Java', file: 'Main.java', extensions: ['java'], language: java() },
+  { name: 'Kotlin', file: 'app.kt', extensions: ['kt', 'kts'], language: kotlin() },
+  { name: 'Swift', file: 'app.swift', extensions: ['swift'], language: swift() },
+  { name: 'Scala', file: 'app.scala', extensions: ['scala'], language: scala() },
+  { name: 'Dart', file: 'app.dart', extensions: ['dart'], language: dart() },
+  { name: 'Groovy', file: 'app.groovy', extensions: ['groovy', 'gradle'], language: groovy() },
 ]
 
 const mutations = [
@@ -307,14 +318,20 @@ check('Batch: valid sample has no diagnostics', () => {
   assert.deepEqual(diagnoseWith(batch(), '@echo off\nset NAME=world\necho Hello %NAME%\n', 'sample.cmd'), [])
 })
 
-check('Less stays off until its grammar handles parent-selector suffixes', () => {
-  assert.equal(lintEnabledFor('styles.less'), false)
+const diagnoseLess = (text) => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [cssLanguage()] }),
+  t,
+  'sample.less',
+)
+
+const lessSample = await readFile(new URL('../../tmp/code_examples/styles.less', import.meta.url), 'utf8')
+check('Less: valid sample with a parent-selector suffix has no diagnostics', () => {
+  assert.equal(lintEnabledFor('styles.less'), true)
+  assert.deepEqual(diagnoseLess(lessSample), [])
 })
 
-check('Kotlin, Swift and Scala stay off until their grammars stop flagging valid code', () => {
-  for (const extension of ['kt', 'kts', 'swift', 'scala']) {
-    assert.equal(lintEnabledFor(`sample.${extension}`), false)
-  }
+check('Less: an invalid declaration is reported', () => {
+  assert.ok(diagnoseLess('.card {\n  color red;\n}\n').length > 0)
 })
 
 const diagnoseXml = (text) => syntaxDiagnostics(
