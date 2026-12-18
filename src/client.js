@@ -7785,7 +7785,7 @@ window.__ModuleLoader__.load({
      * (`01;32`), which xterm maps to the neon bright green (#8ae234) — too loud
      * on white. PowerShell paints command names with ANSI yellow; its stock
      * bright yellow is even harder to read on a white canvas, so both yellow
-     * slots use a darker salad green there.
+     * slots use a deeper, brighter salad green there.
      *
      * The dark scheme uses the same salad hue without darkening it: ANSI yellow
      * stays a lighter green against the dark background. The last two extended
@@ -7807,7 +7807,7 @@ window.__ModuleLoader__.load({
         : {
           background: '#ffffff', foreground: '#333333', cursor: '#333333',
           green: '#166b2d', brightGreen: '#1a7f37',
-          yellow: '#5a7d16', brightYellow: '#5a7d16',
+          yellow: '#70a51e', brightYellow: '#70a51e',
           extendedAnsi,
         }
     }
