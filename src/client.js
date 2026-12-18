@@ -2420,8 +2420,9 @@ window.__ModuleLoader__.load({
       .bpnd-chip-remove svg { display: block; pointer-events: none; }
     `
 
-    /** SSH chip chrome for the composer; the core chip keeps its own spacing. */
+    /** Composer chip chrome: no horizontal spacing; SSH chip icon override. */
     const COMPOSER_CHIP_CSS = `
+      [data-composer-chip] span { margin-inline: 0 !important; padding-inline: 0 !important; }
       [data-composer-chip="bpnd-ssh"] svg { display: none; }
       [data-composer-chip="bpnd-ssh"]::before {
         content: 'SSH'; display: inline-flex; align-items: center; flex: none;
@@ -2438,7 +2439,8 @@ window.__ModuleLoader__.load({
 
     /** One SSH reference in a user message reads as a compact blue link. */
     const USER_REF_CSS = `
-      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; padding: 0 4px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
+      [data-ref-chip] { margin-inline: 0 !important; }
+      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
       .bpnd-user-ref:hover { background: var(--dsw-alias-state-business-tertiary, rgba(112,168,255,.12)); text-decoration: none; }
       .bpnd-user-ref-icon { flex: none; opacity: .85; font-size: .95em; }
       .bpnd-user-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

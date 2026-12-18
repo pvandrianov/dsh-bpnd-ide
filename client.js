@@ -566,6 +566,7 @@ In order to be iterable, non-array objects must have a [Symbol.iterator]() metho
       body[data-ds-dark-theme] .bpnd-chip-remove:hover, body[data-ds-dark-theme] .bpnd-chip-remove:focus-visible { background: rgba(229,83,75,.3); color: rgb(255,160,150); }
       .bpnd-chip-remove svg { display: block; pointer-events: none; }
     `,HF=`
+      [data-composer-chip] span { margin-inline: 0 !important; padding-inline: 0 !important; }
       [data-composer-chip="bpnd-ssh"] svg { display: none; }
       [data-composer-chip="bpnd-ssh"]::before {
         content: 'SSH'; display: inline-flex; align-items: center; flex: none;
@@ -579,7 +580,8 @@ In order to be iterable, non-array objects must have a [Symbol.iterator]() metho
         background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMCAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODJiNGZmIiBzdHJva2Utd2lkdGg9IjEuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIxLjUiIHk9IjIuNSIgd2lkdGg9IjE3IiBoZWlnaHQ9IjE1IiByeD0iMyIvPjxwYXRoIGQ9Ik01LjUgNy41bDMgMi41LTMgMi41Ii8+PHBhdGggZD0iTTEwLjUgMTIuNWg0Ii8+PC9zdmc+");
       }
     `,$F=`
-      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; padding: 0 4px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
+      [data-ref-chip] { margin-inline: 0 !important; }
+      .bpnd-user-ref { display: inline-flex; align-items: baseline; gap: 3px; max-width: 240px; border: 0; border-radius: var(--dsw-radius-sm, 4px); background: transparent; color: var(--dsw-alias-state-business-primary, rgb(9,105,218)); font: inherit; font-size: inherit; line-height: inherit; cursor: pointer; text-align: left; vertical-align: baseline; }
       .bpnd-user-ref:hover { background: var(--dsw-alias-state-business-tertiary, rgba(112,168,255,.12)); text-decoration: none; }
       .bpnd-user-ref-icon { flex: none; opacity: .85; font-size: .95em; }
       .bpnd-user-ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
