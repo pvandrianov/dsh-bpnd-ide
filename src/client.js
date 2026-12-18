@@ -7781,10 +7781,16 @@ window.__ModuleLoader__.load({
 
     /**
      * xterm palette per scheme. The light theme keeps the stock Tango colours
-     * except for ANSI green: remote prompts commonly emit bold green (`01;32`),
-     * which xterm maps to the neon bright green (#8ae234) — too loud on a white
-     * canvas. The last two extended ANSI slots (254/255) are reserved for the
-     * Windows cmd/PowerShell prompts; the rest of the palette stays stock.
+     * except for ANSI green and yellow. Remote prompts commonly emit bold green
+     * (`01;32`), which xterm maps to the neon bright green (#8ae234) — too loud
+     * on white. PowerShell paints command names with ANSI yellow; its stock
+     * bright yellow is even harder to read on a white canvas, so both yellow
+     * slots use a darker salad green there.
+     *
+     * The dark scheme uses the same salad hue without darkening it: ANSI yellow
+     * stays a lighter green against the dark background. The last two extended
+     * ANSI slots (254/255) are reserved for the Windows cmd/PowerShell prompts;
+     * the rest of the palette stays stock.
      */
     function terminalTheme(dark) {
       const extendedAnsi = new Array(240)
@@ -7793,10 +7799,15 @@ window.__ModuleLoader__.load({
       extendedAnsi[238] = dark ? '#f9fafb' : '#0f1115'
       extendedAnsi[239] = dark ? '#7aaaff' : '#4176e6'
       return dark
-        ? { background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4', extendedAnsi }
+        ? {
+          background: '#1f1f1f', foreground: '#d4d4d4', cursor: '#d4d4d4',
+          yellow: '#a8d85a', brightYellow: '#b6e36b',
+          extendedAnsi,
+        }
         : {
           background: '#ffffff', foreground: '#333333', cursor: '#333333',
           green: '#166b2d', brightGreen: '#1a7f37',
+          yellow: '#5a7d16', brightYellow: '#5a7d16',
           extendedAnsi,
         }
     }
