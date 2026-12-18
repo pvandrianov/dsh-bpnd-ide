@@ -84,6 +84,9 @@ importers:
       '@exercism/codemirror-lang-batch':
         specifier: ^1.0.1
         version: 1.0.1
+      '@exercism/codemirror-lang-csharp':
+        specifier: ^1.0.2
+        version: 1.0.2
       '@exercism/codemirror-lang-powershell':
         specifier: ^1.0.2
         version: 1.0.2
@@ -203,6 +206,9 @@ packages:
 
   '@exercism/codemirror-lang-batch@1.0.1':
     resolution: {integrity: sha512-XYkV4JUZ7rxTH9SBMkTU2V5miyC2KwAxt0Jn5JIZxpazoBNYyuSElXtvzikrlk6YcqdYwCqkZ3BD2mgvMP5QJA==}
+
+  '@exercism/codemirror-lang-csharp@1.0.2':
+    resolution: {integrity: sha512-/RlkosuwHqO++nGvoVuPsyLP0kmaj2rRAvtnDep3XVZ7Ph2T0P3FJAqbfLC5gJrm9wdD4vpEKo7qBMD3FshkQQ==}
 
   '@exercism/codemirror-lang-powershell@1.0.2':
     resolution: {integrity: sha512-lKSFprqOGDK4ZgO6MNUO5iJo8fjDkynNIyK9ZodxWjE54epV8GZ80kq27/uKJgCRaKoODn3neuItvm8U3SjYlw==}
@@ -569,6 +575,14 @@ snapshots:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/language': 6.13.1
       '@codemirror/state': 6.7.6
+      '@lezer/common': 1.5.7
+      '@lezer/highlight': 1.2.5
+      '@lezer/lr': 1.4.13
+
+  '@exercism/codemirror-lang-csharp@1.0.2':
+    dependencies:
+      '@codemirror/autocomplete': 6.20.4
+      '@codemirror/language': 6.13.1
       '@lezer/common': 1.5.7
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.13

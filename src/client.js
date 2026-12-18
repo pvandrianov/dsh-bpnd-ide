@@ -42,9 +42,10 @@ import { java as javaLanguage } from '@codemirror/lang-java'
 import { sass as sassLanguage } from '@codemirror/lang-sass'
 import { powershell as powershellLanguage } from '@exercism/codemirror-lang-powershell'
 import { batch as batchLanguage } from '@exercism/codemirror-lang-batch'
+import { csharp as csharpLanguage } from '@exercism/codemirror-lang-csharp'
 import { C_FAMILY_EXTENSIONS, ENFORCE_MARKER, LINT_DELAY_MS, lintEnabledFor, syntaxDiagnostics } from './syntax-diagnostics.js'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { csharp, kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
+import { kotlin, scala, dart } from '@codemirror/legacy-modes/mode/clike'
 import { swift } from '@codemirror/legacy-modes/mode/swift'
 import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { perl } from '@codemirror/legacy-modes/mode/perl'
@@ -13558,7 +13559,7 @@ window.__ModuleLoader__.load({
         case 'hpp':
         case 'hh':
         case 'hxx': return cppLanguage()
-        case 'cs': return streamLanguage(csharp)
+        case 'cs': return csharpLanguage()
         case 'java': return javaLanguage()
         case 'sqf': return cppLanguage()
         case 'kt':

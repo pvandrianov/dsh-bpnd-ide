@@ -1,6 +1,6 @@
 {
   "name": "dsh-bpnd-ide",
-  "version": "0.97.31",
+  "version": "0.97.32",
   "private": true,
   "type": "module",
   "scripts": {
@@ -72,6 +72,7 @@
     "@codemirror/view": "^6.44.2",
     "@esbuild/win32-x64": "0.25.12",
     "@exercism/codemirror-lang-batch": "^1.0.1",
+    "@exercism/codemirror-lang-csharp": "^1.0.2",
     "@exercism/codemirror-lang-powershell": "^1.0.2",
     "@lezer/go": "^1.0.3",
     "@lezer/highlight": "^1.2.5",

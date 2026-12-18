@@ -18,6 +18,7 @@ import { java } from '@codemirror/lang-java'
 import { sass } from '@codemirror/lang-sass'
 import { powershell } from '@exercism/codemirror-lang-powershell'
 import { batch } from '@exercism/codemirror-lang-batch'
+import { csharp } from '@exercism/codemirror-lang-csharp'
 
 import { lintEnabledFor, syntaxDiagnostics } from '../src/syntax-diagnostics.js'
 
@@ -234,6 +235,7 @@ const diagnoseWith = (language, text, file) => syntaxDiagnostics(
 
 for (const [name, file, language, extensions] of [
   ['PowerShell', 'script.ps1', powershell(), ['ps1', 'psm1', 'psd1']],
+  ['C#', 'Program.cs', csharp(), ['cs']],
   ['SCSS', 'styles.scss', sass(), ['scss']],
   ['Sass', 'styles.sass', sass({ indented: true }), ['sass']],
 ]) {
@@ -260,6 +262,12 @@ check('SCSS: a missing closing brace is reported', () => {
   assert.ok(diagnoseWith(sass(), broken, 'sample.scss').length > 0)
 })
 
+check('C#: a missing closing brace is reported', () => {
+  const text = 'using System;\nclass Program {\n    static void Main() { }\n}\n'
+  const broken = text.replace(/\}\n$/u, '\n')
+  assert.ok(diagnoseWith(csharp(), broken, 'sample.cs').length > 0)
+})
+
 check('Sass: a missing closing parenthesis is reported', () => {
   const text = '@media (max-width: 600px)\n  .card\n    color: red\n'
   const broken = text.replace(')', '')
@@ -284,6 +292,12 @@ check('Batch: valid sample has no diagnostics', () => {
 
 check('Less stays off until its grammar handles parent-selector suffixes', () => {
   assert.equal(lintEnabledFor('styles.less'), false)
+})
+
+check('Kotlin, Swift and Scala stay off until their grammars stop flagging valid code', () => {
+  for (const extension of ['kt', 'kts', 'swift', 'scala']) {
+    assert.equal(lintEnabledFor(`sample.${extension}`), false)
+  }
 })
 
 console.log(`syntax diagnostics: ${checks} checks passed`)
