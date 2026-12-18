@@ -12,6 +12,8 @@ import { readFile } from 'node:fs/promises'
 import { EditorState } from '@codemirror/state'
 import { LRLanguage } from '@codemirror/language'
 import { json as jsonLanguage } from '@codemirror/lang-json'
+import { xml as xmlLanguage } from '@codemirror/lang-xml'
+import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { python } from '@codemirror/lang-python'
 import { rust } from '@codemirror/lang-rust'
 import { go } from '@codemirror/lang-go'
@@ -314,5 +316,57 @@ check('Kotlin, Swift and Scala stay off until their grammars stop flagging valid
     assert.equal(lintEnabledFor(`sample.${extension}`), false)
   }
 })
+
+const diagnoseXml = (text) => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [xmlLanguage()] }),
+  t,
+  'sample.xml',
+)
+
+const xmlFeed = await readFile(new URL('../../tmp/code_examples/feed.xml', import.meta.url), 'utf8')
+check('XML: the feed sample is valid, including the allowed > in text', () => {
+  assert.deepEqual(diagnoseXml(xmlFeed), [])
+})
+
+check('XML: valid prolog, CDATA and comment are accepted', () => {
+  const text = '<?xml version="1.0"?>\n<root x="1"><a>ok</a><![CDATA[ <raw> ]]><!-- c --></root>'
+  assert.deepEqual(diagnoseXml(text), [])
+})
+
+for (const [name, text] of [
+  ['mismatched tags', '<root><a></root></a>'],
+  ['unclosed root', '<root><a></root>'],
+  ['multiple roots', '<a></a><b></b>'],
+  ['duplicate attribute', '<root x="1" x="2"></root>'],
+  ['undefined entity', '<root>&nope;</root>'],
+  ['malformed comment', '<root><!-- a -- b --></root>'],
+]) {
+  check(`XML: ${name} is reported`, () => {
+    assert.ok(diagnoseXml(text).length > 0)
+  })
+}
+
+const diagnoseYaml = (text) => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [yamlLanguage()] }),
+  t,
+  'sample.yaml',
+)
+
+const yamlConfig = await readFile(new URL('../../tmp/code_examples/config.yaml', import.meta.url), 'utf8')
+check('YAML: the config sample is valid', () => {
+  assert.deepEqual(diagnoseYaml(yamlConfig), [])
+})
+
+for (const [name, text] of [
+  ['bad indentation', 'a:\n  b: 1\n c: 2\n'],
+  ['tab indentation', 'a:\n\tb: 1\n'],
+  ['unclosed flow sequence', 'a: [1, 2\n'],
+  ['duplicate key', 'a: 1\na: 2\n'],
+  ['unclosed quote', 'a: "x\n'],
+]) {
+  check(`YAML: ${name} is reported`, () => {
+    assert.ok(diagnoseYaml(text).length > 0)
+  })
+}
 
 console.log(`syntax diagnostics: ${checks} checks passed`)

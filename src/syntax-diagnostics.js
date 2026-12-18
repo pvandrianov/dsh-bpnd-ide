@@ -7,6 +7,8 @@
 
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { parse as parseJsonc } from 'jsonc-parser'
+import { SaxesParser } from 'saxes'
+import { parseDocument as parseYaml } from 'yaml'
 
 /** Extension of a name, lowercase, without dots. */
 function extensionOf(name) {
@@ -47,6 +49,9 @@ export const LINT_MAX_CHARS = 400000
 export const LINT_MAX_DIAGNOSTICS = 200
 export const LINT_PARSE_BUDGET_MS = 400
 export const LINT_DELAY_MS = 500
+
+/** Extensions whose whole document is XML. */
+const XML_EXTENSIONS = new Set(['xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd'])
 
 /** Opening characters of constructs whose unclosed form confuses a parser. */
 const OPENING_CHARS = new Set(['{', '(', '[', '"', "'", '`', '<'])
@@ -512,6 +517,98 @@ function jsonDiagnostics(state, tree, t, extension) {
 }
 
 /**
+ * XML well-formedness via saxes. The Lezer grammar used for highlighting is
+ * deliberately forgiving and accepts mismatched tags, unused roots and
+ * duplicate attributes; the SAX parser reports those as errors with a
+ * line:column prefix. The user-facing wording stays generic and localized.
+ */
+function xmlDiagnostics(state, t) {
+  const doc = state.doc
+  const text = doc.toString()
+  if (text.trim() === '') return []
+  const parser = new SaxesParser({ xmlns: false })
+  const errors = []
+  parser.on('error', (error) => {
+    errors.push(error)
+    try {
+      parser.resume()
+    } catch {
+      // A resume may still fail for some fatal parser states; the collected
+      // error is enough.
+    }
+  })
+  try {
+    parser.write(text)
+    parser.close()
+  } catch (error) {
+    if (errors.length === 0) errors.push(error)
+  }
+
+  const found = []
+  const seen = new Set()
+  for (const error of errors) {
+    if (found.length >= LINT_MAX_DIAGNOSTICS) break
+    const match = /^(\d+):(\d+):/u.exec(String(error?.message ?? ''))
+    let from = 0
+    if (match !== null) {
+      const lineNumber = Number(match[1])
+      if (lineNumber >= 1 && lineNumber <= doc.lines) {
+        const line = doc.line(lineNumber)
+        const column = Math.max(1, Number(match[2]))
+        from = Math.min(line.to, line.from + column - 1)
+      }
+    }
+    if (from >= doc.length) from = Math.max(0, doc.length - 1)
+    const to = Math.min(doc.length, from + 1)
+    if (to <= from) continue
+    const key = `${from}:${to}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push({ from, to, severity: 'error', message: t('syntaxError') })
+  }
+  found.sort((left, right) => left.from - right.from || left.to - right.to)
+  return found
+}
+
+/**
+ * YAML structure errors from the yaml package: bad indentation, tabs used
+ * for indentation, duplicate keys, unterminated flow collections and quotes.
+ */
+function yamlDiagnostics(state, t) {
+  const doc = state.doc
+  const text = doc.toString()
+  if (text.trim() === '') return []
+  let parsed
+  try {
+    parsed = parseYaml(text, { prettyErrors: false, uniqueKeys: true, strict: true })
+  } catch (error) {
+    return [{ from: 0, to: Math.min(1, doc.length), severity: 'error', message: t('syntaxError') }]
+  }
+  const errors = Array.isArray(parsed?.errors) ? parsed.errors : []
+  const found = []
+  const seen = new Set()
+  for (const error of errors) {
+    if (found.length >= LINT_MAX_DIAGNOSTICS) break
+    const pos = Array.isArray(error?.pos) ? error.pos : null
+    let from = pos ? Math.max(0, Math.min(Number(pos[0]), doc.length)) : 0
+    let to = pos ? Math.max(0, Math.min(Number(pos[1]), doc.length)) : Math.min(1, doc.length)
+    if (!Number.isFinite(from)) from = 0
+    if (!Number.isFinite(to) || to <= from) to = Math.min(doc.length, from + 1)
+    if (from >= doc.length) {
+      from = Math.max(0, doc.length - 1)
+      to = doc.length
+    }
+    if (to <= from) continue
+    const key = `${from}:${to}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push({ from, to, severity: 'error', message: t('syntaxError') })
+  }
+  found.sort((left, right) => left.from - right.from || left.to - right.to)
+  return found
+}
+
+/**
  * Syntax diagnostics of the active document, read from the Lezer tree that
  * already backs highlighting. A zero-length or whitespace-only error node is
  * a missing token; it is shown at the end of the preceding token.
@@ -529,6 +626,23 @@ export function syntaxDiagnostics(state, t, path) {
   if (tree === null || tree === undefined) return []
   if (extension === 'json' || extension === 'jsonc') {
     return jsonDiagnostics(state, tree, t, extension)
+  }
+  if (XML_EXTENSIONS.has(extension)) {
+    const found = xmlDiagnostics(state, t)
+    // SVG may carry a stylesheet; keep the CSS balance check for it.
+    if (extension === 'svg') {
+      for (const from of unclosedCssBraces(state.doc, extension)) {
+        if (found.length >= LINT_MAX_DIAGNOSTICS) break
+        const key = `${from}:${from + 1}`
+        if (found.some((item) => item.from === from && item.to === from + 1)) continue
+        found.push({ from, to: from + 1, severity: 'error', message: t('syntaxErrorUnclosed') })
+      }
+    }
+    found.sort((left, right) => left.from - right.from || left.to - right.to)
+    return found
+  }
+  if (extension === 'yaml' || extension === 'yml') {
+    return yamlDiagnostics(state, t)
   }
   const found = []
   const seen = new Set()
