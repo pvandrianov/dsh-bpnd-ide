@@ -3,9 +3,10 @@
  *
  * The panel and the model must call the same implementation, so uploads and
  * downloads reuse the copy providers of `src/copy.js`, text writes reuse the
- * SFTP actions of `src/ssh-host.js`, and the project binding is read through
- * `src/ssh-binding.js`. The tool only sees sessions attached to the calling
- * Session's workspace: a connection that is merely connected stays invisible.
+ * SFTP actions of `src/ssh-host.js`, and the same host-managed attachment list
+ * authorizes the project. The tool only sees sessions attached to the calling
+ * Session's workspace: a connection that is merely connected stays invisible,
+ * while the same connection may also be attached to another project.
  *
  * Local paths follow the local user's own permissions; nothing extra is
  * restricted. Remote paths are absolute or start with `~/`.
@@ -14,8 +15,8 @@ import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './copy.js'
-import { CONNECTION_ID_RE, readBinding } from './ssh-binding.js'
-import { execAction, fsAction, getConnection, listConnections, sameWorkspace, withRemote } from './ssh-host.js'
+import { CONNECTION_ID_RE } from './ssh-binding.js'
+import { execAction, fsAction, listWorkspaceConnections, withRemote } from './ssh-host.js'
 
 export const TOOL_NAME = 'bpnd_ssh'
 
@@ -71,27 +72,14 @@ export function resolveRemoteTarget(home, value) {
 
 /** Profiles attached to one workspace, with their live state. */
 export async function attachedConnections(workspaceBase) {
-  const binding = await readBinding(workspaceBase)
-  if (binding.ssh.length === 0) return []
-  const ids = new Set(binding.ssh.map((item) => item.connectionId))
-  const values = []
-  for (const profile of await listConnections()) {
-    if (!ids.has(profile.id)) continue
-    if (profile.attachedWorkspace !== '' && !sameWorkspace(profile.attachedWorkspace, workspaceBase)) continue
-    values.push(profile)
-  }
-  return values
+  return await listWorkspaceConnections(workspaceBase)
 }
 
 /** Whether one profile is attached to this workspace. */
 export async function isAttached(workspaceBase, connectionId) {
   if (typeof connectionId !== 'string' || !CONNECTION_ID_RE.test(connectionId)) return false
-  const connection = await getConnection(connectionId)
-  if (connection === undefined) return false
-  if (connection.attachedWorkspace === '') return false
-  if (!sameWorkspace(connection.attachedWorkspace, workspaceBase)) return false
-  const binding = await readBinding(workspaceBase)
-  return binding.ssh.some((item) => item.connectionId === connectionId)
+  const attached = await attachedConnections(workspaceBase)
+  return attached.some((profile) => profile.id === connectionId)
 }
 
 /**

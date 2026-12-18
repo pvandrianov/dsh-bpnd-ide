@@ -1,10 +1,11 @@
 /**
- * Project-local SSH binding: `<workspace>/.bpnd-ide/workspace.json`.
+ * Project-local SSH binding mirror: `<workspace>/.bpnd-ide/workspace.json`.
  *
  * The file holds only connection ids, the chosen roots and timestamps: the
  * profiles and keys stay in `~/.dsh/bpnd-ide/ssh`. Version 1 stored one object
  * under `ssh`; version 2 stores a list, and a v1 file is read as a one-entry
- * list.
+ * list. Project access is authorized by the host-managed attachment list in
+ * `connections.json`, not by this mirror alone.
  */
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'

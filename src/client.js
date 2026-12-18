@@ -723,7 +723,8 @@ window.__ModuleLoader__.load({
         sshAttach: 'Attach SSH session…',
         sshAttachTitle: 'Attach an SSH session',
         sshAttachEmpty: 'No active SSH sessions. Connect one in the SSH sessions block first.',
-        sshAttachAllAttached: 'Every connected SSH session is already attached to a project.',
+        sshAttachAllAttached: 'Every connected SSH session is already attached to this project.',
+        sshUsedInOtherWorkspaces: 'also used by other workspaces: {count}',
         sshAttachFailed: 'Could not attach the SSH session',
         copyTitle: 'Copy to another tree',
         copySource: 'From',
@@ -763,10 +764,9 @@ window.__ModuleLoader__.load({
         sshActionFailed: 'SSH action failed',
         sshDetach: 'Detach SSH session',
         sshDetachTitle: 'Detach the SSH session?',
-        sshDetachText: 'The session is removed from this project. The SSH connection stays active and can be attached to another workspace.',
+        sshDetachText: 'The session is detached from this project only. The SSH connection stays active for other workspaces.',
         sshDetachConfirm: 'Detach',
         sshDetachFailed: 'Could not detach the SSH session',
-        sshAttachedElsewhere: 'attached to another workspace',
         sshMissingConnection: 'SSH connection not found',
       },
       ru: {
@@ -1109,7 +1109,8 @@ window.__ModuleLoader__.load({
         sshAttach: 'Добавить SSH-сессию…',
         sshAttachTitle: 'Добавить SSH-сессию',
         sshAttachEmpty: 'Нет активных SSH-сессий. Сначала подключитесь в блоке SSH-сессий.',
-        sshAttachAllAttached: 'Все подключённые SSH-сессии уже привязаны к проектам.',
+        sshAttachAllAttached: 'Все подключённые SSH-сессии уже привязаны к этому проекту.',
+        sshUsedInOtherWorkspaces: 'также используется в других workspace: {count}',
         sshAttachFailed: 'Не удалось прикрепить SSH-сессию',
         copyTitle: 'Копирование в другое дерево',
         copySource: 'Откуда',
@@ -1149,10 +1150,9 @@ window.__ModuleLoader__.load({
         sshActionFailed: 'Не удалось выполнить действие',
         sshDetach: 'Отсоединить SSH-сессию',
         sshDetachTitle: 'Отсоединить SSH-сессию?',
-        sshDetachText: 'Сессия будет откреплена от этого проекта. SSH-соединение останется активным, и её можно будет прикрепить к другому workspace.',
+        sshDetachText: 'Сессия будет откреплена только от этого проекта. SSH-соединение останется активным для других workspace.',
         sshDetachConfirm: 'Отсоединить',
         sshDetachFailed: 'Не удалось отсоединить SSH-сессию',
-        sshAttachedElsewhere: 'привязана к другому workspace',
         sshMissingConnection: 'SSH-подключение не найдено',
       },
     }
@@ -4484,13 +4484,6 @@ window.__ModuleLoader__.load({
         writable: item.writable === true,
         available: item.available !== false,
       }
-    }
-
-    /** Compare a workspace path, case-insensitively only for Windows drives. */
-    function sameWorkspacePath(left, right) {
-      const a = String(left).replace(/\\/gu, '/').replace(/\/+$/u, '')
-      const b = String(right).replace(/\\/gu, '/').replace(/\/+$/u, '')
-      return /^[A-Za-z]:\//u.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b
     }
 
     /** Native drag payload used to copy between the local and SSH trees. */
@@ -10933,9 +10926,8 @@ window.__ModuleLoader__.load({
       }, [treeHidden, treeHiddenStorageKey, remote, sessionId])
 
       /**
-       * Open the attach dialog: only free active SSH sessions are listed.
-       * A session that is already bound to a project stays bound, so it cannot
-       * be attached again and is left out of the list.
+       * Open the attach dialog: connected sessions not yet attached to this
+       * workspace are offered. A session used by other workspaces stays usable.
        */
       const openSshAttach = useCallback(async () => {
         setMenuOpen(false)
@@ -10952,7 +10944,7 @@ window.__ModuleLoader__.load({
         const active = Array.isArray(result.connections)
           ? result.connections.filter((item) => item.state === 'connected')
           : []
-        const sessions = active.filter((item) => item.attachedWorkspace === '')
+        const sessions = active.filter((item) => item.attachedHere !== true)
         setSshAttach({
           loading: false,
           sessions,
@@ -10963,8 +10955,7 @@ window.__ModuleLoader__.load({
 
       /** Persist the chosen session in the workspace binding. */
       const attachSshSession = useCallback(async (connection) => {
-        if (connection.attachedWorkspace !== ''
-          && !sameWorkspacePath(connection.attachedWorkspace, workspacePath)) return
+        if (connection.attachedHere === true) return
         const result = await runFileAction(remote, sessionId, {
           action: 'ssh-binding',
           op: 'set',
@@ -10972,13 +10963,12 @@ window.__ModuleLoader__.load({
           root: '',
         }, 10000)
         if (!result?.ok) {
-          const message = result?.code === 'attached-elsewhere' ? 'sshAttachedElsewhere' : 'sshAttachFailed'
-          setSshAttach((current) => current === null ? current : { ...current, error: message })
+          setSshAttach((current) => current === null ? current : { ...current, error: 'sshAttachFailed' })
           return
         }
         setSshAttach(null)
         setSshAttachSerial((value) => value + 1)
-      }, [remote, sessionId, t, workspacePath])
+      }, [remote, sessionId])
 
       const updateSelection = useCallback((paths, anchor) => {
         setSelected(new Set(paths))
@@ -12723,17 +12713,16 @@ window.__ModuleLoader__.load({
               style: { display: 'flex', flexDirection: 'column', gap: '6px', margin: '10px 0' },
             },
               sshAttach.sessions.map((connection) => {
-                const elsewhere = connection.attachedWorkspace !== ''
-                  && !sameWorkspacePath(connection.attachedWorkspace, workspacePath)
+                const otherCount = Number(connection.attachedCount ?? 0)
                 return h('button', {
                   key: connection.id,
                   type: 'button',
                   className: 'bpnd-dialog-btn',
-                  disabled: elsewhere,
-                  style: elsewhere ? { opacity: 0.55, cursor: 'default' } : undefined,
-                  onClick: elsewhere ? undefined : () => { void attachSshSession(connection) },
+                  onClick: () => { void attachSshSession(connection) },
                 }, connection.title + ' · ' + connection.user + '@' + connection.host
-                  + (elsewhere ? ' · ' + t('sshAttachedElsewhere') : ''))
+                  + (otherCount > 0
+                    ? ' · ' + t('sshUsedInOtherWorkspaces').replace('{count}', String(otherCount))
+                    : ''))
               }),
             ),
             h('div', { className: 'bpnd-dialog-actions' },

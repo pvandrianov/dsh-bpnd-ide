@@ -33,12 +33,15 @@ import {
   uniqueAlias,
 } from './src/roots.js'
 import {
+  attachedConnectionIds,
   bindConnectionToWorkspace,
   closeAllSshSessions,
   createSshHost,
   getConnection,
+  isConnectionAttachedToWorkspace,
   sameWorkspace,
   unbindConnectionFromWorkspace,
+  unbindWorkspaceFromConnections,
   withRemote,
 } from './src/ssh-host.js'
 import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './src/copy.js'
@@ -136,45 +139,59 @@ async function resolveParent(baseReal, dir) {
 /**
  * Read or write the SSH binding of the receiving Session's workspace. The file
  * holds only the connection id, the chosen root and a timestamp: profiles and
- * keys stay in the user's `~/.dsh/bpnd-ide/ssh`.
+ * keys stay in the user's `~/.dsh/bpnd-ide/ssh`. Membership is authorized by
+ * the host-managed attachment list; this file mirrors the list and keeps each
+ * project's chosen root.
  */
+let sshBindingLock = Promise.resolve()
+function withSshBindingLock(task) {
+  const run = sshBindingLock.then(task, task)
+  sshBindingLock = run.then(() => undefined, () => undefined)
+  return run
+}
+
 async function sshBinding(ctx, invocation, request) {
   const workspace = await workspaceOf(ctx, invocation)
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
   const read = () => readBinding(workspace.baseReal)
   const write = (ssh) => writeBinding(workspace.baseReal, ssh)
 
-  if (request?.op === 'get') {
+  const visibleBindings = async () => {
     const value = await read()
-    const visible = []
-    for (const item of value.ssh) {
-      const connection = await getConnection(item.connectionId)
-      if (connection && (connection.attachedWorkspace === ''
-        || !sameWorkspace(connection.attachedWorkspace, workspace.baseReal))) {
-        // The project file is stale: the session is unbound or belongs to
-        // another workspace, so it must not get a tree in this project.
-        continue
-      }
-      visible.push(item)
+    const attached = await attachedConnectionIds(workspace.baseReal)
+    const visible = value.ssh.filter((item) => attached.has(item.connectionId))
+    const seen = new Set(visible.map((item) => item.connectionId))
+    for (const id of attached) {
+      if (seen.has(id)) continue
+      let attachedAt = ''
+      try {
+        const connection = await getConnection(id)
+        attachedAt = connection?.attachments
+          .find((item) => sameWorkspace(item.workspace, workspace.baseReal))?.attachedAt ?? ''
+      } catch { /* timestamp is optional metadata */ }
+      visible.push({ connectionId: id, root: '', attachedAt })
     }
-    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: visible }) }
+    return visible
+  }
+
+  if (request?.op === 'get') {
+    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: await visibleBindings() }) }
   }
 
   if (request?.op === 'clear') {
-    const current = await read()
-    const requested = typeof request.connectionId === 'string' ? request.connectionId : ''
-    const next = requested === ''
-      ? []
-      : current.ssh.filter((item) => item.connectionId !== requested)
-    if (requested === '') {
-      for (const item of current.ssh) {
-        await unbindConnectionFromWorkspace(item.connectionId, workspace.baseReal)
+    return await withSshBindingLock(async () => {
+      const current = await read()
+      const requested = typeof request.connectionId === 'string' ? request.connectionId : ''
+      if (requested === '') {
+        await unbindWorkspaceFromConnections(workspace.baseReal)
+        await write([])
+        return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: [] }) }
       }
-    } else if (requested !== '' && next.length !== current.ssh.length) {
       await unbindConnectionFromWorkspace(requested, workspace.baseReal)
-    }
-    await write(next)
-    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: next }) }
+      const next = current.ssh.filter((item) => item.connectionId !== requested)
+      await write(next)
+      return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: await visibleBindings() }) }
+    })
   }
 
   if (request?.op === 'set') {
@@ -182,28 +199,37 @@ async function sshBinding(ctx, invocation, request) {
       ? request.connectionId
       : ''
     if (connectionId === '') return { kind: 'error', text: 'invalid-connection' }
-    const current = await read()
-    const existing = current.ssh.find((item) => item.connectionId === connectionId)
-    const root = typeof request.root === 'string' ? request.root.slice(0, 1024) : (existing?.root ?? '')
-    const entry = {
-      connectionId,
-      root,
-      attachedAt: new Date().toISOString(),
-    }
-    const next = existing === undefined
-      ? [...current.ssh, entry]
-      : current.ssh.map((item) => item.connectionId === connectionId ? entry : item)
-    const bound = await bindConnectionToWorkspace(connectionId, workspace.baseReal)
-    if (!bound.ok) return { kind: 'error', text: bound.error === 'attached-elsewhere' ? 'attached-elsewhere' : bound.error }
-    try {
-      await write(next)
-    } catch (error) {
-      if (existing === undefined) {
-        await unbindConnectionFromWorkspace(connectionId, workspace.baseReal).catch(() => {})
+    return await withSshBindingLock(async () => {
+      const current = await read()
+      const existing = current.ssh.find((item) => item.connectionId === connectionId)
+      const root = typeof request.root === 'string' ? request.root.slice(0, 1024) : (existing?.root ?? '')
+      const entry = {
+        connectionId,
+        root,
+        attachedAt: new Date().toISOString(),
       }
-      throw error
-    }
-    return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: next }) }
+      const bound = await bindConnectionToWorkspace(connectionId, workspace.baseReal)
+      if (!bound.ok) return { kind: 'error', text: bound.error }
+      try {
+        const attached = await attachedConnectionIds(workspace.baseReal)
+        let replaced = false
+        const next = current.ssh.flatMap((item) => {
+          if (item.connectionId === connectionId) {
+            replaced = true
+            return [entry]
+          }
+          return attached.has(item.connectionId) ? [item] : []
+        })
+        if (!replaced) next.push(entry)
+        await write(next)
+      } catch (error) {
+        if (bound.added === true) {
+          await unbindConnectionFromWorkspace(connectionId, workspace.baseReal).catch(() => {})
+        }
+        throw error
+      }
+      return { kind: 'ok', text: JSON.stringify({ version: 2, ssh: await visibleBindings() }) }
+    })
   }
 
   return { kind: 'error', text: 'invalid-request' }
@@ -1359,8 +1385,8 @@ async function copyEndpointError(descriptor, workspace) {
   if (descriptor.kind !== 'ssh') return undefined
   const connection = await getConnection(descriptor.connectionId)
   if (connection === undefined) return 'not-found'
-  if (connection.attachedWorkspace === '') return 'not-attached'
-  if (!sameWorkspace(connection.attachedWorkspace, workspace.baseReal)) return 'attached-elsewhere'
+  if (connection.attachments.length === 0) return 'not-attached'
+  if (!isConnectionAttachedToWorkspace(connection, workspace.baseReal)) return 'attached-elsewhere'
   return undefined
 }
 

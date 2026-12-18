@@ -35,6 +35,8 @@ const CONSENT = join(ROOT, 'consent.json')
 const README = join(ROOT, 'README.txt')
 const CONSENT_VERSION = 2
 const CONSENT_PROFILE_LIMIT = 16
+/** Version 2 stores an attachment list instead of one exclusive workspace. */
+const CONNECTIONS_VERSION = 2
 const OWN_PACKAGE = fileURLToPath(new URL('../package.json', import.meta.url))
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/u
 const MAX_BODY = 4 * 1024 * 1024
@@ -200,18 +202,45 @@ function sanitizeConnection(value) {
     user: user.slice(0, 255),
     auth,
     encrypted: value.encrypted === true,
-    attachedWorkspace: typeof value.attachedWorkspace === 'string' ? value.attachedWorkspace : '',
-    attachedAt: typeof value.attachedAt === 'string' ? value.attachedAt : '',
+    attachments: sanitizeAttachments(value),
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
   }
 }
 
+/**
+ * One connection may belong to many workspaces. Version 1 stored one
+ * `attachedWorkspace`; it is read as the first entry and disappears on the next
+ * save. Only the host-managed profile list authorizes a project binding.
+ */
+function sanitizeAttachments(value) {
+  const attachments = []
+  const seen = new Set()
+  const add = (workspace, attachedAt) => {
+    if (typeof workspace !== 'string' || workspace.trim() === '') return
+    const key = workspaceKey(workspace)
+    if (key === '' || seen.has(key)) return
+    seen.add(key)
+    attachments.push({
+      workspace,
+      attachedAt: typeof attachedAt === 'string' ? attachedAt : '',
+    })
+  }
+  if (Array.isArray(value?.attachments)) {
+    for (const item of value.attachments) {
+      if (item === null || typeof item !== 'object') continue
+      add(item.workspace, item.attachedAt)
+    }
+  }
+  add(value?.attachedWorkspace, value?.attachedAt)
+  return attachments
+}
+
 async function loadConnections() {
-  const doc = await readJson(CONNECTIONS, { version: 1, connections: [] })
+  const doc = await readJson(CONNECTIONS, { version: CONNECTIONS_VERSION, connections: [] })
   const list = Array.isArray(doc?.connections) ? doc.connections : []
   return {
-    version: 1,
+    version: CONNECTIONS_VERSION,
     connections: list.map(sanitizeConnection).filter(Boolean).slice(0, 200),
   }
 }
@@ -219,8 +248,36 @@ async function loadConnections() {
 async function saveConnections(doc) {
   await ensureRoot()
   const temporary = CONNECTIONS + '.' + randomUUID().slice(0, 8) + '.tmp'
-  await writeFile(temporary, JSON.stringify(doc, null, 2) + '\n', 'utf8')
+  await writeFile(temporary, JSON.stringify({
+    version: CONNECTIONS_VERSION,
+    connections: Array.isArray(doc?.connections) ? doc.connections : [],
+  }, null, 2) + '\n', 'utf8')
   await rename(temporary, CONNECTIONS)
+}
+
+/**
+ * Serialize read-modify-write operations on connections.json inside this Host
+ * process. Attaching the same connection from two workspaces at once must not
+ * lose either workspace.
+ */
+let connectionsLock = Promise.resolve()
+function withConnectionsLock(task) {
+  const run = connectionsLock.then(task, task)
+  connectionsLock = run.then(() => undefined, () => undefined)
+  return run
+}
+
+/** The attachment record of one connection for a canonical workspace. */
+function attachmentOf(connection, workspace) {
+  if (connection === null || connection === undefined || typeof workspace !== 'string' || workspace === '') {
+    return undefined
+  }
+  return connection.attachments.find((item) => sameWorkspace(item.workspace, workspace))
+}
+
+/** Whether this host-managed connection profile authorizes the workspace. */
+export function isConnectionAttachedToWorkspace(connection, workspace) {
+  return attachmentOf(connection, workspace) !== undefined
 }
 
 export function sameWorkspace(left, right) {
@@ -258,8 +315,9 @@ async function canonicalWorkspace(value) {
 
 /**
  * Project gate for every connection-scoped action of the panel: the connection
- * must be attached to the requesting project right now. Returns the canonical
- * attached workspace on success, or a fail-closed error result.
+ * must be attached to the requesting project right now. A connection may also
+ * be attached to other projects; only this pair grants access. Returns the
+ * canonical workspace on success, or a fail-closed error result.
  */
 async function checkAttached(id, rawWorkspace) {
   const workspace = await canonicalWorkspace(rawWorkspace)
@@ -270,13 +328,13 @@ async function checkAttached(id, rawWorkspace) {
   if (connection === undefined) {
     return { ok: false, code: 'not-found', message: 'SSH-подключение не найдено' }
   }
-  if (connection.attachedWorkspace === '') {
+  if (connection.attachments.length === 0) {
     return { ok: false, code: 'not-attached', message: 'SSH-сессия не привязана к этому проекту' }
   }
-  if (!sameWorkspace(connection.attachedWorkspace, workspace)) {
+  if (!isConnectionAttachedToWorkspace(connection, workspace)) {
     return { ok: false, code: 'attached-elsewhere', message: 'SSH-сессия привязана к другому проекту' }
   }
-  return { ok: true, workspace: connection.attachedWorkspace }
+  return { ok: true, workspace }
 }
 
 /** Read one connection profile without exposing secrets. */
@@ -286,42 +344,74 @@ export async function getConnection(id) {
   return doc.connections.find((item) => item.id === id)
 }
 
-/**
- * Claim a connection for one workspace. A connection can be attached to only
- * one workspace at a time; the UI removes the previous binding before moving.
- */
+/** Attach one connection to a workspace without touching its other projects. */
 export async function bindConnectionToWorkspace(id, workspace) {
   if (!validId(id)) return { ok: false, error: 'invalid' }
-  const doc = await loadConnections()
-  const connection = doc.connections.find((item) => item.id === id)
-  if (connection === undefined) return { ok: false, error: 'not-found' }
-  if (connection.attachedWorkspace !== '' && !sameWorkspace(connection.attachedWorkspace, workspace)) {
-    return { ok: false, error: 'attached-elsewhere', workspace: connection.attachedWorkspace }
-  }
-  connection.attachedWorkspace = workspace
-  connection.attachedAt = new Date().toISOString()
-  connection.updatedAt = connection.attachedAt
-  await saveConnections(doc)
-  return { ok: true, connection }
+  const target = await canonicalWorkspace(workspace)
+  if (target === '') return { ok: false, error: 'invalid' }
+  return await withConnectionsLock(async () => {
+    const doc = await loadConnections()
+    const connection = doc.connections.find((item) => item.id === id)
+    if (connection === undefined) return { ok: false, error: 'not-found' }
+    const now = new Date().toISOString()
+    const existing = attachmentOf(connection, target)
+    const added = existing === undefined
+    if (existing === undefined) connection.attachments.push({ workspace: target, attachedAt: now })
+    else existing.attachedAt = now
+    connection.updatedAt = now
+    await saveConnections(doc)
+    return { ok: true, added, attachedAt: now, connection }
+  })
 }
 
 /** Release a connection from one workspace; other workspaces are left alone. */
 export async function unbindConnectionFromWorkspace(id, workspace) {
   if (!validId(id)) return { ok: false, error: 'invalid' }
-  const doc = await loadConnections()
-  const connection = doc.connections.find((item) => item.id === id)
-  if (connection === undefined) return { ok: true }
-  if (connection.attachedWorkspace !== '' && sameWorkspace(connection.attachedWorkspace, workspace)) {
-    connection.attachedWorkspace = ''
-    connection.attachedAt = ''
+  const target = await canonicalWorkspace(workspace)
+  if (target === '') return { ok: false, error: 'invalid' }
+  const removed = await withConnectionsLock(async () => {
+    const doc = await loadConnections()
+    const connection = doc.connections.find((item) => item.id === id)
+    if (connection === undefined) return false
+    const before = connection.attachments.length
+    connection.attachments = connection.attachments.filter((item) => !sameWorkspace(item.workspace, target))
+    if (connection.attachments.length === before) return false
     connection.updatedAt = new Date().toISOString()
     await saveConnections(doc)
-    // A detached session leaves the project: its shells and any waiting sudo
-    // prompt belong to the project it was attached to, not to the host at large.
-    closeTerminalsOf(id)
-    cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта')
-  }
-  return { ok: true }
+    // Only this project's shells and sudo prompts leave. Other workspaces keep
+    // using the same live SSH client and their own channels.
+    closeTerminalsOf(id, target)
+    cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
+    return true
+  })
+  return { ok: true, removed }
+}
+
+/** Detach every connection from one workspace, leaving other projects alone. */
+export async function unbindWorkspaceFromConnections(workspace) {
+  const target = await canonicalWorkspace(workspace)
+  if (target === '') return { ok: false, error: 'invalid' }
+  const ids = await withConnectionsLock(async () => {
+    const doc = await loadConnections()
+    const changed = []
+    const now = new Date().toISOString()
+    for (const connection of doc.connections) {
+      const before = connection.attachments.length
+      connection.attachments = connection.attachments.filter((item) => !sameWorkspace(item.workspace, target))
+      if (connection.attachments.length === before) continue
+      connection.updatedAt = now
+      changed.push(connection.id)
+    }
+    if (changed.length > 0) {
+      await saveConnections(doc)
+      for (const id of changed) {
+        closeTerminalsOf(id, target)
+        cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
+      }
+    }
+    return changed
+  })
+  return { ok: true, connectionIds: ids }
 }
 
 async function hasKey(id) {
@@ -495,8 +585,9 @@ async function importKey(id, connection, body) {
   return { ok: true, publicKey, encrypted }
 }
 
-async function publicConnection(connection) {
+async function publicConnection(connection, workspace = '') {
   const record = records.get(connection.id)
+  const attachment = attachmentOf(connection, workspace)
   return {
     id: connection.id,
     title: connection.title,
@@ -507,8 +598,9 @@ async function publicConnection(connection) {
     encrypted: connection.encrypted === true,
     hasKey: await hasKey(connection.id),
     publicKey: await readPublicKey(connection.id),
-    attachedWorkspace: connection.attachedWorkspace || '',
-    attachedAt: connection.attachedAt || '',
+    attachedHere: attachment !== undefined,
+    attachedCount: connection.attachments.length,
+    attachedAt: attachment?.attachedAt ?? '',
     state: record ? record.state : 'idle',
     message: record ? record.message : '',
     reason: record ? record.reason : '',
@@ -753,6 +845,22 @@ function scheduleReconnect(record) {
   }, delay)
 }
 
+/** Save a successfully used login without overwriting concurrent attachments. */
+async function persistLogin(id, login) {
+  try {
+    await withConnectionsLock(async () => {
+      const latest = await loadConnections()
+      const connection = latest.connections.find((item) => item.id === id)
+      if (connection === undefined || connection.user === login) return
+      connection.user = login
+      connection.updatedAt = new Date().toISOString()
+      await saveConnections(latest)
+    })
+  } catch (error) {
+    console.warn('[bpnd-ide] could not save the SSH login', error)
+  }
+}
+
 async function connect(id, body) {
   const doc = await loadConnections()
   const connection = doc.connections.find((item) => item.id === id)
@@ -790,11 +898,7 @@ async function connect(id, body) {
     if (login !== connection.user) {
       connection.user = login
       connection.updatedAt = new Date().toISOString()
-      try {
-        await saveConnections(doc)
-      } catch (error) {
-        console.warn('[bpnd-ide] could not save the SSH login', error)
-      }
+      await persistLogin(id, login)
     }
   }
   return result
@@ -1077,11 +1181,7 @@ async function bootstrapKey(id, body) {
   if (login !== connection.user) {
     connection.user = login
     connection.updatedAt = new Date().toISOString()
-    try {
-      await saveConnections(doc)
-    } catch (error) {
-      console.warn('[bpnd-ide] could not save the SSH login', error)
-    }
+    await persistLogin(id, login)
   }
 
   // The real session must be a key login: this also verifies that the server
@@ -1122,9 +1222,11 @@ async function bootstrapKey(id, body) {
   }
 }
 
-function closeTerminalsOf(id) {
+/** Close every channel of a connection, or only the channels of one project. */
+function closeTerminalsOf(id, workspace) {
   for (const terminal of [...terminals.values()]) {
     if (terminal.connectionId !== id) continue
+    if (workspace !== undefined && !terminalBelongsTo(terminal, workspace)) continue
     terminals.delete(terminal.id)
     try { terminal.stream.close() } catch { /* already closed */ }
   }
@@ -1750,9 +1852,9 @@ async function acceptConsent() {
 /**
  * Connection profiles for a request. Without a `workspace` field the global
  * SSH sessions block gets every profile (it manages connections, not project
- * tabs). With `workspace` the IDE panel gets only what it may show: sessions
- * attached to this project plus unbound sessions for the attach dialog; a
- * session attached to another project never leaves the host.
+ * tabs). A project-scoped request receives the same profiles plus `attachedHere`
+ * for its own attachments: the attach dialog must still offer a connected
+ * profile that already belongs to another project.
  */
 async function list(body) {
   await ensureRoot()
@@ -1762,10 +1864,7 @@ async function list(body) {
   const workspace = scoped ? await canonicalWorkspace(body.workspace) : ''
   const connections = []
   for (const connection of doc.connections) {
-    const attached = connection.attachedWorkspace || ''
-    if (scoped && attached !== ''
-      && (workspace === '' || !sameWorkspace(attached, workspace))) continue
-    connections.push(await publicConnection(connection))
+    connections.push(await publicConnection(connection, scoped ? workspace : ''))
   }
   return { ok: true, connections, consent: await readConsent() }
 }
@@ -1781,7 +1880,24 @@ export async function listConnections() {
   return connections
 }
 
+/** Live public profiles attached to one workspace, without exposing other paths. */
+export async function listWorkspaceConnections(workspace) {
+  const target = await canonicalWorkspace(workspace)
+  if (target === '') return []
+  const doc = await loadConnections()
+  const connections = []
+  for (const connection of doc.connections) {
+    if (!isConnectionAttachedToWorkspace(connection, target)) continue
+    connections.push(await publicConnection(connection, target))
+  }
+  return connections
+}
+
 async function create(body) {
+  return await withConnectionsLock(() => createLocked(body))
+}
+
+async function createLocked(body) {
   const host = typeof body.host === 'string' ? body.host.trim() : ''
   const user = typeof body.user === 'string' ? body.user.trim() : ''
   if (host === '' || user === '') return { ok: false, error: 'invalid', message: 'Укажите хост и пользователя' }
@@ -1834,6 +1950,10 @@ async function create(body) {
  * accepted server fingerprint, so the next connect confirms the new server.
  */
 async function update(body) {
+  return await withConnectionsLock(() => updateLocked(body))
+}
+
+async function updateLocked(body) {
   const id = typeof body.id === 'string' ? body.id : ''
   if (!validId(id)) return { ok: false, error: 'invalid', message: 'Некорректный id' }
   const doc = await loadConnections()
@@ -1909,6 +2029,10 @@ async function update(body) {
 }
 
 async function removeConnection(id, confirm) {
+  return await withConnectionsLock(() => removeConnectionLocked(id, confirm))
+}
+
+async function removeConnectionLocked(id, confirm) {
   if (confirm !== true) return { ok: false, error: 'confirm-required', message: 'Нужно подтверждение удаления' }
   const doc = await loadConnections()
   const index = doc.connections.findIndex((item) => item.id === id)
@@ -2441,12 +2565,12 @@ async function agentLogAction(body) {
 }
 
 /** Connection ids currently attached to one canonical workspace. */
-async function attachedConnectionIds(workspace) {
-  if (workspace === '') return new Set()
+export async function attachedConnectionIds(workspace) {
+  const target = await canonicalWorkspace(workspace)
+  if (target === '') return new Set()
   const doc = await loadConnections()
   return new Set(doc.connections
-    .filter((connection) => connection.attachedWorkspace !== ''
-      && sameWorkspace(connection.attachedWorkspace, workspace))
+    .filter((connection) => isConnectionAttachedToWorkspace(connection, target))
     .map((connection) => connection.id))
 }
 
@@ -2690,9 +2814,10 @@ export async function cancelSudoPassword(entryId, workspace) {
   return { ok: true, text: JSON.stringify({ ok: true }) }
 }
 
-function cancelPendingSudo(connectionId, code, message) {
+function cancelPendingSudo(connectionId, code, message, workspace) {
   for (const [entryId, pending] of [...pendingSudo]) {
     if (connectionId !== undefined && pending.entry.connectionId !== connectionId) continue
+    if (workspace !== undefined && !sameWorkspace(pending.entry.workspace, workspace)) continue
     clearTimeout(pending.timer)
     pendingSudo.delete(entryId)
     failEntry(pending.entry, code, message)
@@ -2750,7 +2875,7 @@ async function handle(action, body) {
         if (connection === undefined) {
           return { ok: false, code: 'not-found', message: 'SSH-подключение не найдено' }
         }
-        if (connection.attachedWorkspace === '') {
+        if (connection.attachments.length === 0) {
           return { ok: false, code: 'not-attached', message: 'SSH-сессия не привязана к проекту' }
         }
         return await fsAction(body.id, body)
