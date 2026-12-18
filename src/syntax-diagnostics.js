@@ -254,12 +254,172 @@ function pythonInlineSuiteIndents(state, tree) {
           while (from < node.to && /[ \t]/u.test(doc.sliceString(from, from + 1))) from += 1
           let to = node.to
           while (to > from && /\s/u.test(doc.sliceString(to - 1, to))) to -= 1
-          if (to > from) found.push({ from, to })
+          if (to > from) found.push({ from, to, headerLine: header.number })
         }
         break
       }
     },
   })
+  return found
+}
+
+/**
+ * CPython's indentation rules that the Lezer grammar used for highlighting
+ * does not enforce: the first statement must start at column zero, an
+ * increase is allowed only after a suite header, and a dedent must return
+ * to an existing indentation level. Lines inside brackets, strings, or
+ * backslash continuations are not new logical lines. Blank and comment-only
+ * lines do not affect indentation.
+ *
+ * `inlineHeaders` names the headers already reported by the more specific
+ * inline-suite rule, so that one mistake gets one diagnostic.
+ */
+export function pythonIndentationErrors(state, inlineHeaders) {
+  const doc = state.doc
+  const found = []
+  const indents = [0]
+  let expectIndent = false
+  let bracketDepth = 0
+  let tripleQuote = ''
+  let backslashContinues = false
+  let lastCodeChar = ''
+  let logicalStartLine = 0
+  let previousLogicalStartLine = 0
+
+  const report = (line, message) => {
+    const text = line.text
+    let width = 0
+    while (width < text.length && (text[width] === ' ' || text[width] === '\t')) width += 1
+    found.push({ from: line.from, to: line.from + Math.max(1, width), message })
+  }
+
+  for (let lineNumber = 1; lineNumber <= doc.lines; lineNumber += 1) {
+    const line = doc.line(lineNumber)
+    const text = line.text
+    const logicalStart = bracketDepth === 0 && tripleQuote === '' && !backslashContinues
+    let index = 0
+
+    if (logicalStart) {
+      const leading = /^[ \t]*/u.exec(text)?.[0] ?? ''
+      index = leading.length
+      const first = text[index]
+      if (first === undefined || first === '#') continue
+
+      const columns = indentationColumns(text)
+      const top = indents[indents.length - 1]
+      let message = ''
+      if (columns > top) {
+        if (!expectIndent && !inlineHeaders.has(previousLogicalStartLine)) {
+          message = 'syntaxErrorUnexpectedIndent'
+        }
+        // Keep the encountered level even when it was invalid, so the rest
+        // of the file does not produce a cascade of dedent errors.
+        indents.push(columns)
+      } else if (columns < top) {
+        while (indents.length > 1 && indents[indents.length - 1] > columns) indents.pop()
+        if (indents[indents.length - 1] !== columns) {
+          message = 'syntaxErrorUnindent'
+          // Adopt the unmatched level so later valid methods of the same
+          // scope do not repeat the same dedent diagnostic.
+          indents.push(columns)
+        } else if (expectIndent) {
+          message = 'syntaxErrorExpectedBlock'
+        }
+      } else if (expectIndent) {
+        message = 'syntaxErrorExpectedBlock'
+      }
+      if (message !== '') report(line, message)
+
+      expectIndent = false
+      logicalStartLine = lineNumber
+      lastCodeChar = ''
+    }
+
+    while (index < text.length) {
+      if (tripleQuote !== '') {
+        let cursor = index
+        let close = -1
+        while (cursor < text.length) {
+          if (text[cursor] === '\\') {
+            cursor += 2
+            continue
+          }
+          if (text.startsWith(tripleQuote, cursor)) {
+            close = cursor
+            break
+          }
+          cursor += 1
+        }
+        if (close < 0) {
+          lastCodeChar = tripleQuote[0]
+          index = text.length
+          break
+        }
+        index = close + 3
+        lastCodeChar = text[close]
+        tripleQuote = ''
+        continue
+      }
+
+      const char = text[index]
+      if (char === '#') break
+      if (char === '"' || char === "'") {
+        if (text.startsWith(char.repeat(3), index)) {
+          const delimiter = char.repeat(3)
+          let cursor = index + 3
+          let close = -1
+          while (cursor < text.length) {
+            if (text[cursor] === '\\') {
+              cursor += 2
+              continue
+            }
+            if (text.startsWith(delimiter, cursor)) {
+              close = cursor
+              break
+            }
+            cursor += 1
+          }
+          lastCodeChar = char
+          if (close < 0) {
+            tripleQuote = delimiter
+            index = text.length
+            break
+          }
+          index = close + 3
+          continue
+        }
+        let cursor = index + 1
+        let closed = false
+        while (cursor < text.length) {
+          if (text[cursor] === '\\') {
+            cursor += 2
+            continue
+          }
+          if (text[cursor] === char) {
+            cursor += 1
+            closed = true
+            break
+          }
+          cursor += 1
+        }
+        lastCodeChar = char
+        index = closed ? cursor : text.length
+        continue
+      }
+
+      if (char === '(' || char === '[' || char === '{') bracketDepth += 1
+      else if ((char === ')' || char === ']' || char === '}') && bracketDepth > 0) bracketDepth -= 1
+      if (!/\s/u.test(char)) lastCodeChar = char
+      index += 1
+    }
+
+    backslashContinues = tripleQuote === '' && lastCodeChar === '\\'
+    if (tripleQuote === '' && bracketDepth === 0 && !backslashContinues) {
+      expectIndent = lastCodeChar === ':'
+      previousLogicalStartLine = logicalStartLine
+    }
+  }
+
   return found
 }
 
@@ -326,7 +486,8 @@ export function syntaxDiagnostics(state, t, path) {
     },
   })
   if (PYTHON_EXTENSIONS.has(extension)) {
-    for (const range of pythonInlineSuiteIndents(state, tree)) {
+    const inlineRanges = pythonInlineSuiteIndents(state, tree)
+    for (const range of inlineRanges) {
       if (found.length >= LINT_MAX_DIAGNOSTICS) break
       const key = `${range.from}:${range.to}`
       const existing = found.find((item) => item.from === range.from && item.to === range.to)
@@ -346,6 +507,19 @@ export function syntaxDiagnostics(state, t, path) {
         to: range.to,
         severity: 'error',
         message: t('syntaxErrorInlineSuite'),
+      })
+    }
+    for (const issue of pythonIndentationErrors(state, new Set(inlineRanges.map((range) => range.headerLine)))) {
+      if (found.length >= LINT_MAX_DIAGNOSTICS) break
+      const key = `${issue.from}:${issue.to}`
+      if (seen.has(key)) continue
+      if (found.some((item) => item.from <= issue.to && issue.from <= item.to)) continue
+      seen.add(key)
+      found.push({
+        from: issue.from,
+        to: issue.to,
+        severity: 'error',
+        message: t(issue.message),
       })
     }
   }

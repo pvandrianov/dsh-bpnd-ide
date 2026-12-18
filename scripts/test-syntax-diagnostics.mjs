@@ -147,4 +147,37 @@ check('Python: inline suite error points at the inline statement', () => {
   assert.equal(text.slice(diagnostics[0].from, diagnostics[0].to), 'f')
 })
 
+for (const [name, text] of [
+  ['nested block and dedent', 'def f():\n    if True:\n        x = 1\n    return x\n'],
+  ['blank line and comment inside a block', 'if True:\n    # comment\n\n    x = 1\n'],
+  ['bracketed continuation across lines', 'if (\n    True\n):\n    x = 1\n'],
+  ['multiline string with indented content', 'x = """a\n    b\n"""\ny = 1\n'],
+  ['backslash continuation', 'x = 1 + \\\n    2\n'],
+  ['else after a block', 'if True:\n    x = 1\nelse:\n    y = 2\n'],
+]) {
+  check(`Python indentation: ${name} is valid`, () => {
+    assert.deepEqual(diagnosePython(text), [])
+  })
+}
+
+check('Python indentation: extra indent at top level is reported', () => {
+  const diagnostics = diagnosePython('  x = 1\n')
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxErrorUnexpectedIndent')
+})
+
+check('Python indentation: dedent to a non-matching level is reported', () => {
+  const text = 'class Store:\n     def __init___(self, name):\n        self.name = name\n        self.items = []\n\n    def add(self, sku, qty=1):\n        if qty <= 0:\n            raise ValueError("bad")\n'
+  const diagnostics = diagnosePython(text)
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxErrorUnindent')
+  const state = EditorState.create({ doc: text })
+  assert.equal(state.doc.lineAt(diagnostics[0].from).number, 6)
+})
+
+check('Python indentation: missing block after a colon is reported', () => {
+  const diagnostics = diagnosePython('if True:\nx = 1\n')
+  assert.ok(diagnostics.some((item) => item.message === 'syntaxErrorExpectedBlock'))
+})
+
 console.log(`syntax diagnostics: ${checks} checks passed`)
