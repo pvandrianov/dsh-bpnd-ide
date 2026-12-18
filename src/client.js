@@ -14470,6 +14470,7 @@ window.__ModuleLoader__.load({
       const [addDialog, setAddDialog] = useState(null)
       const [externalNotice, setExternalNotice] = useState(null)
       const [editorMenu, setEditorMenu] = useState(null)
+      const editorMenuRef = useRef(null)
       const [canPaste, setCanPaste] = useState(false)
 
       // The editor's own context menu closes on an outside press or Escape.
@@ -14487,6 +14488,25 @@ window.__ModuleLoader__.load({
         return () => {
           document.removeEventListener('mousedown', onDown)
           document.removeEventListener('keydown', onKey)
+        }
+      }, [editorMenu])
+      // Keep the menu inside the editor viewport, not just inside the window:
+      // a right-click near the bottom-right corner of the plugin would
+      // otherwise draw the lower items outside the panel and the application.
+      useLayoutEffect(() => {
+        if (editorMenu === null) return
+        const menu = editorMenuRef.current
+        const host = cmWrap.current
+        if (menu === null || host === null) return
+        const hostRect = host.getBoundingClientRect()
+        const menuRect = menu.getBoundingClientRect()
+        const edge = 4
+        const maxLeft = hostRect.width - menuRect.width - edge
+        const maxTop = hostRect.height - menuRect.height - edge
+        const left = maxLeft < edge ? 0 : Math.max(edge, Math.min(editorMenu.left, maxLeft))
+        const top = maxTop < edge ? 0 : Math.max(edge, Math.min(editorMenu.top, maxTop))
+        if (left !== editorMenu.left || top !== editorMenu.top) {
+          setEditorMenu({ ...editorMenu, left, top })
         }
       }, [editorMenu])
       const kind = viewKindOf(path)
@@ -16263,7 +16283,14 @@ window.__ModuleLoader__.load({
           editorMenu === null ? null : h('div', {
             className: 'bpnd-menu bpnd-editor-menu',
             role: 'menu',
-            style: { left: `${editorMenu.left}px`, top: `${editorMenu.top}px`, right: 'auto' },
+            ref: editorMenuRef,
+            style: {
+              left: `${editorMenu.left}px`,
+              top: `${editorMenu.top}px`,
+              right: 'auto',
+              maxHeight: 'calc(100% - 8px)',
+              overflowY: 'auto',
+            },
           },
             h('button', {
               type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
