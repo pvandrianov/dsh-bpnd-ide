@@ -10044,6 +10044,30 @@ window.__ModuleLoader__.load({
         '--bpnd-content-zoom': `${contentZoom}em`,
         '--bpnd-menu-zoom': `${menuZoom}em`,
       }
+      /**
+       * Fixed-position popups cannot live inside the chat dock: its host can
+       * establish a transform/stacking context, which makes viewport
+       * coordinates and clipping wrong. Render them under <body> with the
+       * panel's theme variables instead.
+       */
+      const floatingMenu = (menu) => {
+        if (typeof document === 'undefined') return menu
+        return createPortal(h('div', {
+          className: 'bpnd-panel bpnd-floating-menu-root',
+          style: {
+            ...dockRootStyle,
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+            minHeight: 0,
+            overflow: 'visible',
+            pointerEvents: 'none',
+            zIndex: 10000,
+          },
+        }, h('div', { style: { pointerEvents: 'auto' } }, menu)), document.body)
+      }
       const terminalRootClass = 'bpnd-panel bpnd-dock-root'
         + (terminalPlacement === 'chat' ? ' is-chat-docked' : ' is-ide-docked')
         + (terminalLayoutResizing && terminalLayoutDirection === 'row' ? ' is-resizing is-cols'
@@ -10125,7 +10149,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'bpnd-terminal-layout' },
                 renderTerminalLayout(terminalState.layout, []),
               ),
-              terminalTabMenu === null ? null : h('div', {
+              terminalTabMenu === null ? null : floatingMenu(h('div', {
                 className: 'bpnd-menu bpnd-ctx-menu bpnd-terminal-tab-menu',
                 role: 'menu',
                 style: {
@@ -10159,7 +10183,7 @@ window.__ModuleLoader__.load({
                     openTerminalInNewArea(key, 'column')
                   },
                 }, t('openInNewAreaDown')),
-              ),
+              )),
             ) : null,
       )
       const agentRootClass = 'bpnd-panel bpnd-dock-root'
@@ -10275,7 +10299,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ) : null,
-        agentTabMenu === null ? null : h('div', {
+        agentTabMenu === null ? null : floatingMenu(h('div', {
           className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-tab-menu',
           role: 'menu',
           style: {
@@ -10320,8 +10344,8 @@ window.__ModuleLoader__.load({
               openAgentTabInNewArea(connectionId, 'column')
             },
           }, t('openInNewAreaDown')),
-        ),
-        agentLogToggleMenu === null ? null : h('div', {
+        )),
+        agentLogToggleMenu === null ? null : floatingMenu(h('div', {
           ref: agentLogMenuRef,
           className: 'bpnd-menu bpnd-ctx-menu bpnd-agent-log-menu',
           role: 'menu',
@@ -10345,7 +10369,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'bpnd-menu-check' }, agentLogSafe === true ? '✓' : ''),
             h('span', null, t('agentLogSafeMode')),
           ),
-        ),
+        )),
         sudoPrompt === null ? null : h('div', {
           className: 'bpnd-dialog-backdrop',
         },
