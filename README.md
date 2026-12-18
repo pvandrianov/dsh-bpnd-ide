@@ -4,7 +4,7 @@
 
 An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and split areas, and references to code in the chat.
 
-**Current version: 0.97.22** — see [CHANGELOG](CHANGELOG.md).
+**Current version: 0.97.35** — see [CHANGELOG](CHANGELOG.md).
 
 ## What you get
 
@@ -13,8 +13,8 @@ An IDE panel for DSH 0.3.0-rc.1: a workspace file tree, an editor with tabs and 
 - **Theme** — light and dark follow the Harness palette: primary and secondary text, icons, tabs, borders, hover/active states and links use the same design tokens as the rest of the app.
 - **Six zooms** — app, editor and preview content, terminal content, Agent commands content, context and pop-up menus, and the local file tree; 50–200% in 10% steps, saved in the DSH profile, with a reset action in the header menu.
 - **Editor** — CodeMirror 6 with syntax highlighting, line numbers, `Ctrl/Cmd+S`, an unsaved-changes marker, conflict handling, and preserved encoding and line endings. The editor context menu ends with **Close tab**, using the same unsaved-changes confirmation as the tab's × button. Right-clicking any tab, or the body of a non-text view, also offers **Close tab**.
-- **Folding and indent guides** — collapsible code blocks with gutter chevrons, `Ctrl+Shift+[` / `Ctrl+Shift+]` to fold and unfold a line, `Ctrl+Alt+[` / `Ctrl+Alt+]` for the whole document. Chevrons appear when the pointer is over the gutter column and stay visible on folded blocks. In the VS Code theme, vertical indent guides follow the nesting levels and the line of the folder holding the selection stays lit. Parser-backed languages (JavaScript/TypeScript/JSX/TSX, JSON, HTML, XML, CSS/SCSS/Less, YAML, Markdown, PHP, C/C++) fold by syntax tree; the rest fold by brackets and indentation.
-- **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON, XML, HTML, CSS, YAML, PHP and C/C++; SCSS/Less, JSONC, SQF, Enforce Script and Markdown are excluded because their grammar produces false positives. In JSON a missing comma between values on separate lines is reported at the end of the previous line.
+- **Folding and indent guides** — collapsible code blocks with gutter chevrons, `Ctrl+Shift+[` / `Ctrl+Shift+]` to fold and unfold a line, `Ctrl+Alt+[` / `Ctrl+Alt+]` for the whole document. Chevrons appear when the pointer is over the gutter column and stay visible on folded blocks. In the VS Code theme, vertical indent guides follow the nesting levels and the line of the folder holding the selection stays lit. Parser-backed languages fold by syntax tree where their grammar supplies folding information; the rest fold by brackets and indentation.
+- **Syntax diagnostics** — errors are underlined as you type, with gutter markers. The status bar shows a count and previous/next buttons; a resizable error list opens above it, one line per error, with the line and column, the reason and the code; click or `Enter` jumps to it, `↑`/`↓` browses, and long rows scroll horizontally. Covers JavaScript/TypeScript/JSX/TSX, JSON/JSONC, HTML, XML/SVG-family project files, CSS/SCSS/Sass/Less, YAML, PHP, C/C++, C#, Java, Kotlin, Go, Rust, Python, Swift, Scala, Dart, Groovy/Gradle, PowerShell, CMD/BAT, SQL and TOML. Markdown and SQF/Enforce Script remain excluded. In JSON a missing comma between values on separate lines is reported at the end of the previous line.
 - **Tabs and split areas** — up to three vertical and three horizontal splits, each area with its own tabs. Closing the last tab in an area closes that area. Splitting opens the saved version from disk in the new area; the original keeps its unsaved buffer. Saving in one area refreshes clean copies of the same file in other areas; a dirty copy keeps its buffer and shows a reload banner.
 - **Header button** — the BPND IDE button in the session header toggles the panel: an active tab collapses the column, any other state opens or focuses it.
 - **Window rail** — a narrow rail runs along the left edge of the panel; at its bottom are two buttons, **Terminals** and **Agent commands**. They show or hide the panes without closing terminal shells or clearing the command log. A new terminal opened from an SSH tree or the first agent command opens its pane automatically; with no terminals yet, the terminal pane explains where to open one. Terminal tabs are named after their SSH connection; a second and further tab on the same connection adds (2), (3), ... to the label. The pane headers show the matching plain icons of the unpressed rail buttons before their titles. Both panes have a header with collapse-to-strip and close buttons, and a collapsed pane stays as a one-line strip.
@@ -42,7 +42,7 @@ The built client is already included, so no build is needed. After an update, re
 ## Limitations
 
 - Files over 32 MiB and most binary files open read-only; images and PDFs open in their own viewers.
-- Diagnostics are syntax-only (parse errors), not type or semantic checks; C++ may flag valid brace-initialized template code.
+- Diagnostics are syntax-only (parse errors), not type or semantic checks; the SQL grammar is permissive and may miss some errors; C++ may flag valid brace-initialized template code.
 - Open tabs, the split layout, terminal tabs, terminal and Agent commands areas and expanded folders are restored
   after a page reload or a DSH restart; unsaved edits are not kept, files are
   re-read from disk.
