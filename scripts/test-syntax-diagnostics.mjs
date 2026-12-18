@@ -19,8 +19,27 @@ import { lintEnabledFor, syntaxDiagnostics } from '../src/syntax-diagnostics.js'
 
 const t = (key) => key
 
+// The Python sample in tmp/code_examples is intentionally edited by hand
+// during manual testing (e.g. to try an indentation error), so keep the
+// diagnostic fixture here instead of depending on that mutable file.
+const PYTHON_SAMPLE = [
+  'class Store:',
+  '    def __init__(self, name):',
+  '        self.name = name',
+  '        self.items = []',
+  '',
+  '    def add(self, sku, qty=1):',
+  '        record = {"sku": sku, "qty": qty}',
+  '        print(record)',
+  '        return record',
+  '',
+  'store = Store("demo")',
+  'print(store.add("A-1", 2))',
+  '',
+].join('\n')
+
 const languages = [
-  { name: 'Python', file: 'script.py', extensions: ['py', 'pyw', 'pyi'], language: python() },
+  { name: 'Python', file: 'sample.py', source: PYTHON_SAMPLE, extensions: ['py', 'pyw', 'pyi'], language: python() },
   { name: 'Rust', file: 'lib.rs', extensions: ['rs'], language: rust() },
   { name: 'Go', file: 'main.go', extensions: ['go'], language: go() },
   { name: 'Java', file: 'Main.java', extensions: ['java'], language: java() },
@@ -65,7 +84,8 @@ for (const caseInfo of languages) {
     })
   }
 
-  const source = await readFile(new URL(`../../tmp/code_examples/${caseInfo.file}`, import.meta.url), 'utf8')
+  const source = caseInfo.source
+    ?? await readFile(new URL(`../../tmp/code_examples/${caseInfo.file}`, import.meta.url), 'utf8')
   const diagnose = (text) => syntaxDiagnostics(
     EditorState.create({ doc: text, extensions: [caseInfo.language] }),
     t,
@@ -86,5 +106,45 @@ for (const caseInfo of languages) {
     })
   }
 }
+
+const diagnosePython = (text) => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [python()] }),
+  t,
+  'sample.py',
+)
+
+for (const [name, text] of [
+  ['one-line suite followed by a top-level statement', 'if True: pass\nprint(1)\n'],
+  ['one-line suite followed by else', 'if True: pass\nelse: pass\n'],
+  ['comment line between a suite and the next statement', 'if True: pass\n    # comment\nprint(1)\n'],
+  ['normal indented block', 'def f():\n    if True:\n        x = 1\n    y = 2\n'],
+  ['one-line suite with a parenthesized continuation', 'if True: x = (\n    1 +\n    2\n)\n'],
+]) {
+  check(`Python: ${name} is valid`, () => {
+    assert.deepEqual(diagnosePython(text), [])
+  })
+}
+
+for (const [name, text] of [
+  ['inline suite followed by an indented class member', 'class Store:f\n    def __init__(self, name):\n        self.name = name\n'],
+  ['inline suite followed by an indented statement', 'if True: pass\n    x = 1\n'],
+  ['nested inline suite followed by an extra indent', 'def f():\n    if True: pass\n        x = 1\n'],
+]) {
+  check(`Python: ${name} is reported`, () => {
+    const diagnostics = diagnosePython(text)
+    assert.ok(diagnostics.some((item) => item.message === 'syntaxErrorUnexpectedIndent'))
+  })
+}
+
+check('Python: indentation error points at the indentation of the next line', () => {
+  const diagnostics = diagnosePython('class Store:f\n    def __init__(self, name):\n        pass\n')
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].message, 'syntaxErrorUnexpectedIndent')
+  const state = EditorState.create({ doc: 'class Store:f\n    def __init__(self, name):\n        pass\n' })
+  const line = state.doc.lineAt(diagnostics[0].from)
+  assert.equal(line.number, 2)
+  assert.equal(diagnostics[0].from, line.from)
+  assert.equal(diagnostics[0].to, line.from + 4)
+})
 
 console.log(`syntax diagnostics: ${checks} checks passed`)

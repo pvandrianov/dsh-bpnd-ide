@@ -203,6 +203,61 @@ function unclosedCssBraces(doc, extension) {
   return positions
 }
 
+/** Extensions handled by the Python indentation pass. */
+const PYTHON_EXTENSIONS = new Set(['py', 'pyw', 'pyi'])
+
+/** Visual width of a line's leading whitespace, using Python's tab stops. */
+function indentationColumns(text) {
+  let columns = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (char === ' ') columns += 1
+    else if (char === '\t') columns = (Math.floor(columns / 8) + 1) * 8
+    else break
+  }
+  return columns
+}
+
+/**
+ * Lezer's Python grammar accepts a one-line suite followed by an indented
+ * line: `class Store:f` is a class with the inline statement `f`, and the
+ * indented `def` below it becomes a top-level function. CPython rejects
+ * that with an IndentationError. A Body node tells us where the colon is;
+ * if code follows on the same physical line, the suite is inline and the
+ * next non-blank, non-comment line cannot be more indented than its header.
+ */
+function pythonInlineSuiteIndents(state, tree) {
+  const doc = state.doc
+  const found = []
+  tree.iterate({
+    enter(node) {
+      if (node.name !== 'Body') return
+      if (doc.sliceString(node.from, node.from + 1) !== ':') return
+      const header = doc.lineAt(node.from)
+      const rest = doc.sliceString(node.from + 1, header.to)
+      const stripped = rest.trimStart()
+      // No code before the newline: this is a normal indented block.
+      if (stripped === '' || stripped.startsWith('#')) return
+      const lastLine = node.to > node.from ? doc.lineAt(node.to - 1) : header
+      let lineNumber = lastLine.number + 1
+      while (lineNumber <= doc.lines) {
+        const line = doc.line(lineNumber)
+        const candidate = line.text.trimStart()
+        if (candidate === '' || candidate.startsWith('#')) {
+          lineNumber += 1
+          continue
+        }
+        if (indentationColumns(line.text) > indentationColumns(header.text)) {
+          const width = line.text.length - candidate.length
+          found.push({ from: line.from, to: line.from + width })
+        }
+        break
+      }
+    },
+  })
+  return found
+}
+
 /**
  * Syntax diagnostics of the active document, read from the Lezer tree that
  * already backs highlighting. A zero-length or whitespace-only error node is
@@ -265,6 +320,23 @@ export function syntaxDiagnostics(state, t, path) {
       })
     },
   })
+  if (PYTHON_EXTENSIONS.has(extension)) {
+    for (const range of pythonInlineSuiteIndents(state, tree)) {
+      if (found.length >= LINT_MAX_DIAGNOSTICS) break
+      const key = `${range.from}:${range.to}`
+      if (seen.has(key)) continue
+      // The grammar can report a recovery node on the same offending line;
+      // one diagnostic for the indentation is enough.
+      if (found.some((item) => item.from <= range.to && range.from <= item.to)) continue
+      seen.add(key)
+      found.push({
+        from: range.from,
+        to: range.to,
+        severity: 'error',
+        message: t('syntaxErrorUnexpectedIndent'),
+      })
+    }
+  }
   // The tree reports one recovery point even when two blocks lost their
   // closing brace; the CSS balance scan recovers the outer one as well.
   for (const from of unclosedCssBraces(state.doc, extension)) {
