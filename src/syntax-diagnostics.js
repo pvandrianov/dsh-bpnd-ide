@@ -225,6 +225,8 @@ function indentationColumns(text) {
  * that with an IndentationError. A Body node tells us where the colon is;
  * if code follows on the same physical line, the suite is inline and the
  * next non-blank, non-comment line cannot be more indented than its header.
+ * The inline suite is what closed the block, so point at it rather than only
+ * at the indentation of the following line.
  */
 function pythonInlineSuiteIndents(state, tree) {
   const doc = state.doc
@@ -248,8 +250,11 @@ function pythonInlineSuiteIndents(state, tree) {
           continue
         }
         if (indentationColumns(line.text) > indentationColumns(header.text)) {
-          const width = line.text.length - candidate.length
-          found.push({ from: line.from, to: line.from + width })
+          let from = node.from + 1
+          while (from < node.to && /[ \t]/u.test(doc.sliceString(from, from + 1))) from += 1
+          let to = node.to
+          while (to > from && /\s/u.test(doc.sliceString(to - 1, to))) to -= 1
+          if (to > from) found.push({ from, to })
         }
         break
       }
@@ -324,6 +329,13 @@ export function syntaxDiagnostics(state, t, path) {
     for (const range of pythonInlineSuiteIndents(state, tree)) {
       if (found.length >= LINT_MAX_DIAGNOSTICS) break
       const key = `${range.from}:${range.to}`
+      const existing = found.find((item) => item.from === range.from && item.to === range.to)
+      if (existing !== undefined) {
+        // Lezer may already flag the inline suite as a missing token. The
+        // contextual explanation is more useful than the generic message.
+        existing.message = t('syntaxErrorInlineSuite')
+        continue
+      }
       if (seen.has(key)) continue
       // The grammar can report a recovery node on the same offending line;
       // one diagnostic for the indentation is enough.
@@ -333,7 +345,7 @@ export function syntaxDiagnostics(state, t, path) {
         from: range.from,
         to: range.to,
         severity: 'error',
-        message: t('syntaxErrorUnexpectedIndent'),
+        message: t('syntaxErrorInlineSuite'),
       })
     }
   }

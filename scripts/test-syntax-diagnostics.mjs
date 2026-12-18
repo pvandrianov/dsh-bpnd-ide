@@ -132,19 +132,19 @@ for (const [name, text] of [
 ]) {
   check(`Python: ${name} is reported`, () => {
     const diagnostics = diagnosePython(text)
-    assert.ok(diagnostics.some((item) => item.message === 'syntaxErrorUnexpectedIndent'))
+    assert.ok(diagnostics.some((item) => item.message === 'syntaxErrorInlineSuite'))
   })
 }
 
-check('Python: indentation error points at the indentation of the next line', () => {
-  const diagnostics = diagnosePython('class Store:f\n    def __init__(self, name):\n        pass\n')
+check('Python: inline suite error points at the inline statement', () => {
+  const text = 'class Store:f\n    def __init__(self, name):\n        pass\n'
+  const diagnostics = diagnosePython(text)
   assert.equal(diagnostics.length, 1)
-  assert.equal(diagnostics[0].message, 'syntaxErrorUnexpectedIndent')
-  const state = EditorState.create({ doc: 'class Store:f\n    def __init__(self, name):\n        pass\n' })
+  assert.equal(diagnostics[0].message, 'syntaxErrorInlineSuite')
+  const state = EditorState.create({ doc: text })
   const line = state.doc.lineAt(diagnostics[0].from)
-  assert.equal(line.number, 2)
-  assert.equal(diagnostics[0].from, line.from)
-  assert.equal(diagnostics[0].to, line.from + 4)
+  assert.equal(line.number, 1)
+  assert.equal(text.slice(diagnostics[0].from, diagnostics[0].to), 'f')
 })
 
 console.log(`syntax diagnostics: ${checks} checks passed`)
