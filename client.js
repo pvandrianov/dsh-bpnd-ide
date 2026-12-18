@@ -566,7 +566,6 @@ In order to be iterable, non-array objects must have a [Symbol.iterator]() metho
       body[data-ds-dark-theme] .bpnd-chip-remove:hover, body[data-ds-dark-theme] .bpnd-chip-remove:focus-visible { background: rgba(229,83,75,.3); color: rgb(255,160,150); }
       .bpnd-chip-remove svg { display: block; pointer-events: none; }
     `,HF=`
-      [data-composer-chip] { margin-inline: .18em; padding-inline: .18em; }
       [data-composer-chip="bpnd-ssh"] svg { display: none; }
       [data-composer-chip="bpnd-ssh"]::before {
         content: 'SSH'; display: inline-flex; align-items: center; flex: none;

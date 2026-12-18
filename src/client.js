@@ -2420,9 +2420,8 @@ window.__ModuleLoader__.load({
       .bpnd-chip-remove svg { display: block; pointer-events: none; }
     `
 
-    /** Inline reference chips need breathing room; the core rule has none. */
+    /** SSH chip chrome for the composer; the core chip keeps its own spacing. */
     const COMPOSER_CHIP_CSS = `
-      [data-composer-chip] { margin-inline: .18em; padding-inline: .18em; }
       [data-composer-chip="bpnd-ssh"] svg { display: none; }
       [data-composer-chip="bpnd-ssh"]::before {
         content: 'SSH'; display: inline-flex; align-items: center; flex: none;
@@ -17211,8 +17210,8 @@ window.__ModuleLoader__.load({
         ctx.effect(() => startSshSessions(ctx, ctx.locale.bind(NS)), 'bpnd-ide: ssh sessions block')
         ctx.effect(() => startTooltips(), 'bpnd-ide: tooltips')
 
-        // The core reference chip has no outer spacing; inject it once for every
-        // composer in this profile so chips never touch the surrounding text.
+        // Inject the SSH chip chrome once for every composer in this profile.
+        // The chip's own spacing stays the core one: no plugin margins.
         ctx.effect(() => {
           if (typeof document === 'undefined') return undefined
           const style = document.createElement('style')
