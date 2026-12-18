@@ -51,6 +51,9 @@ importers:
       '@codemirror/lang-rust':
         specifier: ^6.0.2
         version: 6.0.2
+      '@codemirror/lang-sass':
+        specifier: ^6.0.2
+        version: 6.0.2
       '@codemirror/lang-xml':
         specifier: ^6.1.0
         version: 6.1.0
@@ -78,6 +81,12 @@ importers:
       '@esbuild/win32-x64':
         specifier: 0.25.12
         version: 0.25.12
+      '@exercism/codemirror-lang-batch':
+        specifier: ^1.0.1
+        version: 1.0.1
+      '@exercism/codemirror-lang-powershell':
+        specifier: ^1.0.2
+        version: 1.0.2
       '@lezer/go':
         specifier: ^1.0.3
         version: 1.0.3
@@ -93,6 +102,9 @@ importers:
       '@lezer/rust':
         specifier: ^1.0.3
         version: 1.0.3
+      '@lezer/sass':
+        specifier: ^1.1.0
+        version: 1.1.0
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -153,6 +165,9 @@ packages:
   '@codemirror/lang-rust@6.0.2':
     resolution: {integrity: sha512-EZaGjCUegtiU7kSMvOfEZpaCReowEf3yNidYu7+vfuGTm9ow4mthAparY5hisJqOHmJowVH3Upu+eJlUji6qqA==}
 
+  '@codemirror/lang-sass@6.0.2':
+    resolution: {integrity: sha512-l/bdzIABvnTo1nzdY6U+kPAC51czYQcOErfzQ9zSm9D8GmNPD0WTW8st/CJwBTPLO8jlrbyvlSEcN20dc4iL0Q==}
+
   '@codemirror/lang-xml@6.1.0':
     resolution: {integrity: sha512-3z0blhicHLfwi2UgkZYRPioSgVTo9PV5GP5ducFH6FaHy0IAJRg+ixj5gTR1gnT/glAIC8xv4w2VL1LoZfs+Jg==}
 
@@ -185,6 +200,12 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@exercism/codemirror-lang-batch@1.0.1':
+    resolution: {integrity: sha512-XYkV4JUZ7rxTH9SBMkTU2V5miyC2KwAxt0Jn5JIZxpazoBNYyuSElXtvzikrlk6YcqdYwCqkZ3BD2mgvMP5QJA==}
+
+  '@exercism/codemirror-lang-powershell@1.0.2':
+    resolution: {integrity: sha512-lKSFprqOGDK4ZgO6MNUO5iJo8fjDkynNIyK9ZodxWjE54epV8GZ80kq27/uKJgCRaKoODn3neuItvm8U3SjYlw==}
 
   '@lezer/common@1.5.7':
     resolution: {integrity: sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg==}
@@ -227,6 +248,9 @@ packages:
 
   '@lezer/rust@1.0.3':
     resolution: {integrity: sha512-XxErOjZzQ7yJt1agUT4fu9qQvESZ3acgoxpPaPTPOiUx+duCjaVAtZGFIgphkHxlN05djdVAIOy/wItShMEjqQ==}
+
+  '@lezer/sass@1.1.0':
+    resolution: {integrity: sha512-3mMGdCTUZ/84ArHOuXWQr37pnf7f+Nw9ycPUeKX+wu19b7pSMcZGLbaXwvD2APMBDOGxPmpK/O6S1v1EvLoqgQ==}
 
   '@lezer/xml@1.0.6':
     resolution: {integrity: sha512-CdDwirL0OEaStFue/66ZmFSeppuL6Dwjlk8qk153mSQwiSH/Dlri4GNymrNWnUmPl2Um7QfV1FO9KFUyX3Twww==}
@@ -472,6 +496,14 @@ snapshots:
       '@codemirror/language': 6.13.1
       '@lezer/rust': 1.0.3
 
+  '@codemirror/lang-sass@6.0.2':
+    dependencies:
+      '@codemirror/lang-css': 6.3.1
+      '@codemirror/language': 6.13.1
+      '@codemirror/state': 6.7.6
+      '@lezer/common': 1.5.7
+      '@lezer/sass': 1.1.0
+
   '@codemirror/lang-xml@6.1.0':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
@@ -531,6 +563,21 @@ snapshots:
       w3c-keyname: 2.2.8
 
   '@esbuild/win32-x64@0.25.12': {}
+
+  '@exercism/codemirror-lang-batch@1.0.1':
+    dependencies:
+      '@codemirror/autocomplete': 6.20.4
+      '@codemirror/language': 6.13.1
+      '@codemirror/state': 6.7.6
+      '@lezer/common': 1.5.7
+      '@lezer/highlight': 1.2.5
+      '@lezer/lr': 1.4.13
+
+  '@exercism/codemirror-lang-powershell@1.0.2':
+    dependencies:
+      '@codemirror/language': 6.13.1
+      '@lezer/highlight': 1.2.5
+      '@lezer/lr': 1.4.13
 
   '@lezer/common@1.5.7': {}
 
@@ -602,6 +649,12 @@ snapshots:
       '@lezer/lr': 1.4.13
 
   '@lezer/rust@1.0.3':
+    dependencies:
+      '@lezer/common': 1.5.7
+      '@lezer/highlight': 1.2.5
+      '@lezer/lr': 1.4.13
+
+  '@lezer/sass@1.1.0':
     dependencies:
       '@lezer/common': 1.5.7
       '@lezer/highlight': 1.2.5

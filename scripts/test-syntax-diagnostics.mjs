@@ -15,6 +15,9 @@ import { python } from '@codemirror/lang-python'
 import { rust } from '@codemirror/lang-rust'
 import { go } from '@codemirror/lang-go'
 import { java } from '@codemirror/lang-java'
+import { sass } from '@codemirror/lang-sass'
+import { powershell } from '@exercism/codemirror-lang-powershell'
+import { batch } from '@exercism/codemirror-lang-batch'
 
 import { lintEnabledFor, syntaxDiagnostics } from '../src/syntax-diagnostics.js'
 
@@ -221,6 +224,66 @@ check('JSONC: an invalid value is reported', () => {
   const diagnostics = diagnoseJson('{"a": true x}\n', 'jsonc')
   assert.equal(diagnostics.length, 1)
   assert.equal(diagnostics[0].message, 'syntaxError')
+})
+
+const diagnoseWith = (language, text, file) => syntaxDiagnostics(
+  EditorState.create({ doc: text, extensions: [language] }),
+  t,
+  file,
+)
+
+for (const [name, file, language, extensions] of [
+  ['PowerShell', 'script.ps1', powershell(), ['ps1', 'psm1', 'psd1']],
+  ['SCSS', 'styles.scss', sass(), ['scss']],
+  ['Sass', 'styles.sass', sass({ indented: true }), ['sass']],
+]) {
+  for (const extension of extensions) {
+    check(`${name}: .${extension} is lint-enabled`, () => {
+      assert.equal(lintEnabledFor(`sample.${extension}`), true)
+    })
+  }
+  const text = await readFile(new URL(`../../tmp/code_examples/${file}`, import.meta.url), 'utf8')
+  check(`${name}: valid sample has no diagnostics`, () => {
+    assert.deepEqual(diagnoseWith(language, text, file), [])
+  })
+}
+
+check('PowerShell: a missing closing brace is reported', () => {
+  const text = 'function Test {\n    Write-Host "ok"\n}\n'
+  const broken = text.replace(/\}\n$/u, '\n')
+  assert.ok(diagnoseWith(powershell(), broken, 'sample.ps1').length > 0)
+})
+
+check('SCSS: a missing closing brace is reported', () => {
+  const text = '.card {\n  color: red;\n}\n'
+  const broken = text.replace(/\}\n$/u, '\n')
+  assert.ok(diagnoseWith(sass(), broken, 'sample.scss').length > 0)
+})
+
+check('Sass: a missing closing parenthesis is reported', () => {
+  const text = '@media (max-width: 600px)\n  .card\n    color: red\n'
+  const broken = text.replace(')', '')
+  assert.ok(diagnoseWith(sass({ indented: true }), broken, 'sample.sass').length > 0)
+})
+
+check('Batch: a missing closing parenthesis is reported', () => {
+  const text = '@echo off\nif exist "C:\\temp" (\n  echo yes\n)\n'
+  const broken = text.replace(/\n\)\n$/u, '\n')
+  assert.ok(diagnoseWith(batch(), broken, 'sample.cmd').length > 0)
+})
+
+for (const extension of ['bat', 'cmd']) {
+  check(`Batch: .${extension} is lint-enabled`, () => {
+    assert.equal(lintEnabledFor(`sample.${extension}`), true)
+  })
+}
+
+check('Batch: valid sample has no diagnostics', () => {
+  assert.deepEqual(diagnoseWith(batch(), '@echo off\nset NAME=world\necho Hello %NAME%\n', 'sample.cmd'), [])
+})
+
+check('Less stays off until its grammar handles parent-selector suffixes', () => {
+  assert.equal(lintEnabledFor('styles.less'), false)
 })
 
 console.log(`syntax diagnostics: ${checks} checks passed`)

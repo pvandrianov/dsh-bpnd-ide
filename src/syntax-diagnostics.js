@@ -27,10 +27,12 @@ export const LINT_EXTENSIONS = new Set([
   'xml', 'svg', 'csproj', 'xaml', 'props', 'targets', 'ps1xml', 'xsd',
   'html', 'htm',
   'css',
+  'scss', 'sass',
   'yaml', 'yml',
   'php', 'phtml',
   'py', 'pyw', 'pyi',
   'rs', 'go', 'java',
+  'ps1', 'psm1', 'psd1', 'bat', 'cmd',
 ])
 
 /** Extensions shared by C/C++ and Enforce Script, where the C++ grammar lies. */
