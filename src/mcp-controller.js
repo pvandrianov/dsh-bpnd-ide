@@ -124,6 +124,12 @@ function cloneView(status) {
   return status === undefined ? undefined : structuredClone(status)
 }
 
+function mcpPreferencePrompt(names) {
+  if (names.length === 0) return ''
+  const list = names.map((name) => JSON.stringify(name)).join(', ')
+  return `MCP priority is enabled for the attached server${names.length === 1 ? '' : 's'} ${list}. When the user's request matches a tool advertised by ${names.length === 1 ? 'that server' : 'those servers'}, prefer that MCP tool over an otherwise similar built-in tool or web search. Use only tools that are actually available to you. If no attached MCP tool matches, use other tools normally.`
+}
+
 /**
  * @param ctx - a child context carrying agents, tools and credentials.
  * @param options - test seam for the mcp-client module loader.
@@ -137,7 +143,14 @@ export function createMcpController(ctx, options = {}) {
   function runtimeFor(agent) {
     let runtime = runtimes.get(agent.id)
     if (runtime === undefined || runtime.agent !== agent) {
-      runtime = { agent, installed: new Map(), queue: Promise.resolve(), disposed: false }
+      runtime = {
+        agent,
+        installed: new Map(),
+        queue: Promise.resolve(),
+        disposed: false,
+        preferredNames: [],
+        guidanceFiber: undefined,
+      }
       runtimes.set(agent.id, runtime)
     }
     return runtime
@@ -162,6 +175,29 @@ export function createMcpController(ctx, options = {}) {
       }
     })()
     return entry.disposing
+  }
+
+  async function ensurePreferenceGuidance(runtime) {
+    if (runtime.guidanceFiber !== undefined) return
+    try {
+      const fiber = runtime.agent.ctx.plugin({
+        name: 'bpnd-ide:mcp-preference',
+        inject: ['systemPrompt'],
+        apply(scope) {
+          scope.systemPrompt.section({
+            name: 'bpnd-ide:mcp-preference',
+            order: 910,
+            interpolate: false,
+            text: () => mcpPreferencePrompt(runtime.preferredNames),
+          })
+        },
+      })
+      runtime.guidanceFiber = fiber
+      await fiber.await?.()
+    } catch (error) {
+      runtime.guidanceFiber = undefined
+      console.warn('[bpnd-ide] cannot install MCP preference guidance:', error)
+    }
   }
 
   async function mountServer(runtime, server) {
@@ -231,6 +267,12 @@ export function createMcpController(ctx, options = {}) {
         if (server === undefined) continue
         await mountServer(runtime, server)
       }
+      runtime.preferredNames = attached
+        .map((id) => byId.get(id))
+        .filter((server) => server?.prefer === true)
+        .map((server) => server.name)
+        .sort()
+      if (runtime.preferredNames.length > 0) await ensurePreferenceGuidance(runtime)
     })
   }
 
@@ -251,6 +293,9 @@ export function createMcpController(ctx, options = {}) {
     runtimes.delete(agent.id)
     for (const entry of runtime.installed.values()) void disposeEntry(entry)
     runtime.installed.clear()
+    try {
+      void Promise.resolve(runtime.guidanceFiber?.dispose?.()).catch(() => undefined)
+    } catch { /* agent teardown may already have disposed the guidance */ }
   }
 
   async function dispose() {
@@ -261,6 +306,9 @@ export function createMcpController(ctx, options = {}) {
       runtime.disposed = true
       for (const entry of runtime.installed.values()) all.push(disposeEntry(entry))
       runtime.installed.clear()
+      if (runtime.guidanceFiber !== undefined) {
+        all.push(Promise.resolve(runtime.guidanceFiber.dispose?.()).catch(() => undefined))
+      }
     }
     runtimes.clear()
     await Promise.all(all)

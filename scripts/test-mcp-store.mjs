@@ -24,9 +24,11 @@ try {
     url: 'http://127.0.0.1:8765/protected/mcp',
     authType: 'oauth',
     scope: 'mcp',
+    prefer: true,
   })
   assert.equal(valid.ok, true)
   assert.equal(valid.server.auth.scope, 'mcp')
+  assert.equal(valid.server.prefer, true)
   assert.equal(validateMcpServer({ name: 'bad name', url: 'https://example.test/mcp', authType: 'none' }).ok, false)
   assert.equal(validateMcpServer({ name: 'valid', url: 'https://user:pass@example.test/mcp', authType: 'none' }).ok, false)
   assert.equal(validateMcpServer({ name: 'valid', url: 'https://example.test/mcp', authType: 'apikey', headerName: 'Host' }).ok, false)

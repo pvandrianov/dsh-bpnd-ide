@@ -13,6 +13,7 @@ process.env.BPND_IDE_MCP_FILE = join(dir, 'mcp.json')
 const instances = []
 const hosts = []
 const owners = []
+const sections = []
 let disposedOwners = 0
 
 class FakeHost {
@@ -70,7 +71,37 @@ const ctx = {
 }
 
 function addAgent(id) {
-  const agent = { id, ctx: { owner: id, isolate: (name) => ({ owner: id, isolated: name }) } }
+  const agent = {
+    id,
+    ctx: {
+      owner: id,
+      isolate: (name) => ({ owner: id, isolated: name }),
+      plugin(plugin) {
+        let sectionDispose = () => {}
+        let disposed = false
+        const scope = {
+          systemPrompt: {
+            section(definition) {
+              const section = { agentId: id, definition, active: true }
+              sections.push(section)
+              sectionDispose = () => { section.active = false }
+              return sectionDispose
+            },
+          },
+        }
+        return {
+          await: async () => {
+            if (!disposed) await plugin.apply(scope)
+          },
+          dispose: async () => {
+            if (disposed) return
+            disposed = true
+            sectionDispose()
+          },
+        }
+      },
+    },
+  }
   agents.set(id, agent)
   return agent
 }
@@ -170,6 +201,20 @@ try {
   assert.equal(authorization.authorization.phase, 'waiting-browser')
   assert.equal(authorization.authorization.authorizationUrl, 'https://auth.example.test/start')
 
+  assert.equal(sections.length, 0)
+  const preferred = await controller.action('session-a', {
+    op: 'save',
+    server: { name: 'lab_prefer', url: 'http://192.168.254.129:8765/mcp', authType: 'none', prefer: true },
+  })
+  assert.equal(preferred.ok, true)
+  await controller.action('session-a', { op: 'attach', serverId: preferred.id })
+  assert.equal(sections.filter((section) => section.agentId === 'session-a' && section.active).length, 1)
+  const guidance = sections.find((section) => section.agentId === 'session-a' && section.active)
+  assert.match(guidance.definition.text(), /lab_prefer/)
+  assert.equal(guidance.definition.text().includes('lab_bearer'), false)
+  await controller.action('session-a', { op: 'detach', serverId: preferred.id })
+  assert.equal(guidance.definition.text(), '')
+
   assert.deepEqual(await controller.action('session-b', { op: 'delete', serverId: bearer.id }), { ok: true })
   assert.equal(instances[1].disposed, true)
   assert.equal(credentials.has(staticCredentialRef(bearer.id)), false)
@@ -178,6 +223,7 @@ try {
   await controller.dispose()
   assert.equal(disposedOwners, 1)
   assert.equal(instances.filter((record) => !record.disposed).length, 0)
+  assert.equal(sections.filter((section) => section.active).length, 0)
   console.log('ok   MCP controller: catalog, per-chat mounts, isolation, credentials and OAuth')
 } finally {
   process.env.BPND_IDE_MCP_FILE = previousStore
