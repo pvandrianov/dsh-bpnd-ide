@@ -47,6 +47,7 @@ import {
 import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './src/copy.js'
 import { CONNECTION_ID_RE, readBinding, writeBinding } from './src/ssh-binding.js'
 import { createSshTool } from './src/ssh-agent.js'
+import { createMcpController } from './src/mcp-controller.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -631,6 +632,9 @@ async function uiStateAction(ctx, invocation, request) {
 
 /** Cordis service used to grant write access to a live Session; optional. */
 let sandboxPolicy
+
+/** Host-side MCP catalog and per-chat lifecycle, installed by `apply`. */
+let mcpController
 
 /** Native directory chooser of the GUI host; optional, absent in web-only setups. */
 let directoryPicker
@@ -1766,6 +1770,19 @@ async function pasteEntry(ctx, invocation, request) {
 }
 
 /**
+ * Dispatch one MCP catalog or attachment action for the receiving Session.
+ * @param invocation - command invocation carrying the receiving Agent id.
+ * @param request - decoded panel action.
+ * @returns a command result whose text is the JSON reply of the MCP controller.
+ */
+async function mcpAction(invocation, request) {
+  if (mcpController === undefined) return { kind: 'error', text: 'mcp-unavailable' }
+  const sessionId = typeof invocation?.agent?.id === 'string' ? invocation.agent.id : ''
+  const reply = await mcpController.action(sessionId, request)
+  return { kind: 'ok', text: JSON.stringify(reply) }
+}
+
+/**
  * Dispatch one JSON file action from the panel.
  * @param ctx - host context carrying the Session store.
  * @param invocation - command invocation with the receiving Agent and JSON input.
@@ -1778,6 +1795,7 @@ async function handleCommand(ctx, invocation) {
   } catch {
     return { kind: 'error', text: 'invalid-request' }
   }
+  if (request?.action === 'mcp') return mcpAction(invocation, request)
   if (request?.action === 'copy-scan') return copyScanAction(ctx, invocation, request)
   if (request?.action === 'copy-item') return copyItemAction(ctx, invocation, request)
   if (request?.action === 'roots') return rootsInfo(ctx, invocation)
@@ -1955,6 +1973,25 @@ export function apply(ctx, config) {
   // runs Host-side against sessions attached to the Session's workspace.
   ctx.inject(['tools', 'sessions'], (child) => {
     child.effect(() => child.tools.register(createSshTool(child)), 'bpnd-ide: agent ssh tool')
+  })
+
+  // MCP is deliberately per-chat: the catalog is profile-wide, but every
+  // attached server is mounted on the receiving Agent's own scoped context.
+  // Its tools, instructions and connection disappear with that chat.
+  ctx.inject(['agents', 'tools', 'credentials'], (child) => {
+    const controller = createMcpController(child)
+    mcpController = controller
+    child.effect(() => {
+      const offCreated = child.on('agent/created', ({ agent }) => { controller.ensureAgent(agent) })
+      const offDisposed = child.on('agent/disposed', ({ agent }) => { controller.forgetAgent(agent) })
+      for (const agent of child.agents.list()) controller.ensureAgent(agent)
+      return async () => {
+        offCreated?.()
+        offDisposed?.()
+        if (mcpController === controller) mcpController = undefined
+        await controller.dispose()
+      }
+    }, 'bpnd-ide: MCP catalog and per-chat attachments')
   })
 }
 

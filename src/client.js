@@ -768,6 +768,67 @@ window.__ModuleLoader__.load({
         sshDetachConfirm: 'Detach',
         sshDetachFailed: 'Could not detach the SSH session',
         sshMissingConnection: 'SSH connection not found',
+        mcpTab: 'MCP',
+        mcpTitle: 'MCP servers',
+        mcpAdd: 'Add',
+        mcpEmpty: 'No MCP servers yet. Add a server to use it in a chat.',
+        mcpAttachHint: 'Servers are attached to one chat only.',
+        mcpAttach: 'Attach to chat',
+        mcpDetach: 'Detach',
+        mcpEdit: 'Edit',
+        mcpDelete: 'Delete',
+        mcpDeleteTitle: 'Delete MCP server?',
+        mcpDeleteText: '“{name}” will be removed from the catalog and from every chat. Its saved credentials will be deleted.',
+        mcpSave: 'Save',
+        mcpCancel: 'Cancel',
+        mcpAddTitle: 'New MCP server',
+        mcpEditTitle: 'Edit MCP server',
+        mcpFieldName: 'Name',
+        mcpFieldNameHint: 'Latin letters, digits, _ and -; up to 32 characters. Used in tool names.',
+        mcpFieldUrl: 'URL',
+        mcpFieldAuth: 'Authorization',
+        mcpAuthNone: 'None (anonymous)',
+        mcpAuthBearer: 'Bearer token',
+        mcpAuthApiKey: 'API key in header',
+        mcpAuthBasic: 'Basic (username and password)',
+        mcpAuthOAuth: 'OAuth 2.1',
+        mcpFieldHeader: 'Header name',
+        mcpFieldToken: 'Token',
+        mcpFieldUsername: 'Username',
+        mcpFieldPassword: 'Password',
+        mcpFieldScope: 'Scope (optional)',
+        mcpSecretKeep: 'Leave empty to keep the saved value',
+        mcpOAuthHint: 'Save the server and attach it to a chat. Then start sign-in and open the authorization page.',
+        mcpOAuthStart: 'Sign in',
+        mcpOpenAuth: 'Open sign-in page',
+        mcpStatusConnected: 'Connected · {count} tools',
+        mcpStatusWaitingAuth: 'Sign-in required',
+        mcpStatusWaitingCred: 'Credentials required',
+        mcpStatusConnecting: 'Connecting…',
+        mcpStatusReconnecting: 'Reconnecting…',
+        mcpStatusFailed: 'Connection failed',
+        mcpStatusClosed: 'Disconnected',
+        mcpStatusInactive: 'Not running',
+        mcpChat: 'MCP',
+        mcpChatAttached: 'Attached',
+        mcpError: 'MCP action failed',
+        mcpErrUnavailable: 'The MCP host service is unavailable.',
+        mcpErrInvalidName: 'Name: Latin letters, digits, _ or -, up to 32 characters.',
+        mcpErrInvalidUrl: 'Use an http:// or https:// URL without credentials or a fragment.',
+        mcpErrInvalidAuth: 'Choose an authorization type.',
+        mcpErrInvalidHeader: 'Invalid header name.',
+        mcpErrInvalidScope: 'Invalid OAuth scope.',
+        mcpErrInvalidServer: 'Invalid MCP server fields.',
+        mcpErrInvalidRequest: 'Invalid MCP request.',
+        mcpErrNameTaken: 'An MCP server with that name already exists.',
+        mcpErrNotFound: 'MCP server not found.',
+        mcpErrSecretRequired: 'Enter the token or password for the selected authorization type.',
+        mcpErrTooMany: 'Too many MCP servers or attachments.',
+        mcpErrNoActiveChat: 'Open a chat before signing in.',
+        mcpErrNotAttached: 'Attach the server to this chat first.',
+        mcpErrOAuthStart: 'Could not start OAuth sign-in.',
+        mcpErrOAuthUnavailable: 'Attach the server to this chat before signing in.',
+        mcpErrRequest: 'MCP request failed.',
       },
       ru: {
         title: 'BPND IDE',
@@ -1154,6 +1215,67 @@ window.__ModuleLoader__.load({
         sshDetachConfirm: 'Отсоединить',
         sshDetachFailed: 'Не удалось отсоединить SSH-сессию',
         sshMissingConnection: 'SSH-подключение не найдено',
+        mcpTab: 'MCP',
+        mcpTitle: 'MCP-серверы',
+        mcpAdd: 'Добавить',
+        mcpEmpty: 'MCP-серверов пока нет. Добавьте сервер, чтобы использовать его в чате.',
+        mcpAttachHint: 'Серверы прикрепляются только к одному чату.',
+        mcpAttach: 'Прикрепить к чату',
+        mcpDetach: 'Открепить',
+        mcpEdit: 'Изменить',
+        mcpDelete: 'Удалить',
+        mcpDeleteTitle: 'Удалить MCP-сервер?',
+        mcpDeleteText: '«{name}» будет удалён из каталога и из всех чатов. Сохранённые учётные данные будут удалены.',
+        mcpSave: 'Сохранить',
+        mcpCancel: 'Отмена',
+        mcpAddTitle: 'Новый MCP-сервер',
+        mcpEditTitle: 'Изменить MCP-сервер',
+        mcpFieldName: 'Имя',
+        mcpFieldNameHint: 'Латинские буквы, цифры, _ и -; до 32 символов. Используется в именах инструментов.',
+        mcpFieldUrl: 'URL',
+        mcpFieldAuth: 'Авторизация',
+        mcpAuthNone: 'Без авторизации (анонимно)',
+        mcpAuthBearer: 'Bearer-токен',
+        mcpAuthApiKey: 'API-ключ в заголовке',
+        mcpAuthBasic: 'Basic (логин и пароль)',
+        mcpAuthOAuth: 'OAuth 2.1',
+        mcpFieldHeader: 'Имя заголовка',
+        mcpFieldToken: 'Токен',
+        mcpFieldUsername: 'Логин',
+        mcpFieldPassword: 'Пароль',
+        mcpFieldScope: 'Scope (необязательно)',
+        mcpSecretKeep: 'Оставьте пустым, чтобы сохранить текущее значение',
+        mcpOAuthHint: 'Сохраните сервер и прикрепите его к чату. Затем нажмите «Войти» и откройте страницу авторизации.',
+        mcpOAuthStart: 'Войти',
+        mcpOpenAuth: 'Открыть страницу входа',
+        mcpStatusConnected: 'Подключено · инструментов: {count}',
+        mcpStatusWaitingAuth: 'Нужна авторизация',
+        mcpStatusWaitingCred: 'Нужны данные доступа',
+        mcpStatusConnecting: 'Подключение…',
+        mcpStatusReconnecting: 'Переподключение…',
+        mcpStatusFailed: 'Ошибка подключения',
+        mcpStatusClosed: 'Отключено',
+        mcpStatusInactive: 'Не запущено',
+        mcpChat: 'MCP',
+        mcpChatAttached: 'Прикреплено',
+        mcpError: 'Действие MCP не выполнено',
+        mcpErrUnavailable: 'Хост-служба MCP недоступна.',
+        mcpErrInvalidName: 'Имя: латинские буквы, цифры, _ или -, до 32 символов.',
+        mcpErrInvalidUrl: 'Нужен URL http:// или https:// без логина, пароля и фрагмента.',
+        mcpErrInvalidAuth: 'Выберите тип авторизации.',
+        mcpErrInvalidHeader: 'Неверное имя заголовка.',
+        mcpErrInvalidScope: 'Неверный OAuth scope.',
+        mcpErrInvalidServer: 'Неверные поля MCP-сервера.',
+        mcpErrInvalidRequest: 'Неверный запрос MCP.',
+        mcpErrNameTaken: 'MCP-сервер с таким именем уже есть.',
+        mcpErrNotFound: 'MCP-сервер не найден.',
+        mcpErrSecretRequired: 'Введите токен или пароль для выбранного типа авторизации.',
+        mcpErrTooMany: 'Слишком много MCP-серверов или прикреплений.',
+        mcpErrNoActiveChat: 'Откройте чат перед входом.',
+        mcpErrNotAttached: 'Сначала прикрепите сервер к этому чату.',
+        mcpErrOAuthStart: 'Не удалось начать вход OAuth.',
+        mcpErrOAuthUnavailable: 'Прикрепите сервер к этому чату перед входом.',
+        mcpErrRequest: 'Запрос MCP не выполнен.',
       },
     }
 
@@ -6865,6 +6987,438 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const MCP_AUTH_LABELS = {
+      none: 'mcpAuthNone',
+      bearer: 'mcpAuthBearer',
+      apikey: 'mcpAuthApiKey',
+      basic: 'mcpAuthBasic',
+      oauth: 'mcpAuthOAuth',
+    }
+    const MCP_ERROR_KEYS = {
+      'mcp-unavailable': 'mcpErrUnavailable',
+      'invalid-name': 'mcpErrInvalidName',
+      'invalid-url': 'mcpErrInvalidUrl',
+      'invalid-auth': 'mcpErrInvalidAuth',
+      'invalid-header': 'mcpErrInvalidHeader',
+      'invalid-scope': 'mcpErrInvalidScope',
+      'invalid-server': 'mcpErrInvalidServer',
+      'invalid-request': 'mcpErrInvalidRequest',
+      'invalid-session': 'mcpErrInvalidRequest',
+      'invalid-response': 'mcpErrInvalidRequest',
+      'name-taken': 'mcpErrNameTaken',
+      'not-found': 'mcpErrNotFound',
+      'secret-required': 'mcpErrSecretRequired',
+      'too-many': 'mcpErrTooMany',
+      'no-active-chat': 'mcpErrNoActiveChat',
+      'not-attached': 'mcpErrNotAttached',
+      'oauth-start-failed': 'mcpErrOAuthStart',
+      'oauth-unavailable': 'mcpErrOAuthUnavailable',
+      'request-failed': 'mcpErrRequest',
+    }
+
+    function mcpErrorText(t, code) {
+      return t(MCP_ERROR_KEYS[code] ?? 'mcpError')
+    }
+
+    async function mcpCall(remote, sessionId, payload, timeoutMs = 20000) {
+      const result = await runFileAction(remote, sessionId, { action: 'mcp', ...payload }, timeoutMs)
+      if (result?.ok !== true) return { ok: false, error: typeof result?.code === 'string' ? result.code : 'request-failed' }
+      try {
+        return JSON.parse(result.text)
+      } catch {
+        return { ok: false, error: 'invalid-response' }
+      }
+    }
+
+    function mcpStatusKey(status) {
+      switch (status?.state) {
+        case 'connected': return 'mcpStatusConnected'
+        case 'waiting-authorization': return 'mcpStatusWaitingAuth'
+        case 'waiting-credentials': return 'mcpStatusWaitingCred'
+        case 'connecting': return 'mcpStatusConnecting'
+        case 'reconnecting': return 'mcpStatusReconnecting'
+        case 'failed': return 'mcpStatusFailed'
+        case 'closed': return 'mcpStatusClosed'
+        default: return 'mcpStatusInactive'
+      }
+    }
+
+    function mcpStatusText(t, status) {
+      return t(mcpStatusKey(status)).replace('{count}', String(status?.toolCount ?? 0))
+    }
+
+    function mcpStatusClass(status) {
+      if (status?.state === 'connected') return 'is-on'
+      if (status?.state === 'connecting' || status?.state === 'reconnecting') return 'is-busy'
+      if (status?.state === 'waiting-authorization' || status?.state === 'waiting-credentials') return 'is-warn'
+      if (status?.state === 'failed' || status?.state === 'closed') return 'is-err'
+      return ''
+    }
+
+    function mcpAuthActive(authorization) {
+      return ['starting', 'waiting-browser', 'exchanging', 'committing'].includes(authorization?.phase)
+    }
+
+    function McpServerDialog({ sessionId, remote, t, initial, onCancel, onSaved }) {
+      const [name, setName] = useState(initial?.name ?? '')
+      const [url, setUrl] = useState(initial?.url ?? '')
+      const [authType, setAuthType] = useState(initial?.auth?.type ?? 'none')
+      const [headerName, setHeaderName] = useState(initial?.auth?.header ?? 'X-API-Key')
+      const [scope, setScope] = useState(initial?.auth?.scope ?? '')
+      const [token, setToken] = useState('')
+      const [username, setUsername] = useState('')
+      const [password, setPassword] = useState('')
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState(false)
+
+      const submit = async () => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        const server = { name: name.trim(), url: url.trim(), authType }
+        if (initial?.id !== undefined) server.id = initial.id
+        if (authType === 'apikey') server.headerName = headerName.trim()
+        if (authType === 'oauth') server.scope = scope.trim()
+        const payload = { op: 'save', server }
+        if (authType === 'bearer' || authType === 'apikey') {
+          if (token !== '') payload.secret = token
+        } else if (authType === 'basic') {
+          if (username !== '' || password !== '') {
+            payload.username = username
+            payload.password = password
+          }
+        }
+        const result = await mcpCall(remote, sessionId, payload, 45000)
+        if (result?.ok !== true) {
+          setError(mcpErrorText(t, result?.error))
+          setBusy(false)
+          return
+        }
+        await onSaved()
+      }
+
+      const field = (labelKey, input) => h('label', { className: 'bpnd-mcp-field' },
+        h('span', { className: 'bpnd-mcp-label' }, t(labelKey)),
+        input)
+
+      const keepHint = initial?.id === undefined ? undefined : t('mcpSecretKeep')
+
+      return h(DialogLayer, null,
+        h('div', { className: 'bpnd-dialog bpnd-mcp-dialog', role: 'dialog', 'aria-modal': 'true' },
+          h('div', { className: 'bpnd-dialog-title' }, t(initial?.id === undefined ? 'mcpAddTitle' : 'mcpEditTitle')),
+          field('mcpFieldName', h('input', {
+            className: 'bpnd-dialog-input', type: 'text', value: name, maxLength: 32, autoFocus: true,
+            onChange: (event) => setName(event.target.value),
+          })),
+          h('div', { className: 'bpnd-dialog-sub' }, t('mcpFieldNameHint')),
+          field('mcpFieldUrl', h('input', {
+            className: 'bpnd-dialog-input', type: 'url', value: url, maxLength: 4096,
+            onChange: (event) => setUrl(event.target.value),
+          })),
+          field('mcpFieldAuth', h('select', {
+            className: 'bpnd-dialog-input', value: authType,
+            onChange: (event) => setAuthType(event.target.value),
+          }, Object.keys(MCP_AUTH_LABELS).map((type) => h('option', { key: type, value: type }, t(MCP_AUTH_LABELS[type]))))),
+          authType === 'apikey' ? field('mcpFieldHeader', h('input', {
+            className: 'bpnd-dialog-input', type: 'text', value: headerName, maxLength: 128,
+            onChange: (event) => setHeaderName(event.target.value),
+          })) : null,
+          authType === 'bearer' || authType === 'apikey' ? field('mcpFieldToken', h('input', {
+            className: 'bpnd-dialog-input', type: 'password', value: token, autoComplete: 'off',
+            placeholder: keepHint,
+            onChange: (event) => setToken(event.target.value),
+          })) : null,
+          authType === 'basic' ? h(React.Fragment, null,
+            field('mcpFieldUsername', h('input', {
+              className: 'bpnd-dialog-input', type: 'text', value: username, autoComplete: 'off',
+              onChange: (event) => setUsername(event.target.value),
+            })),
+            field('mcpFieldPassword', h('input', {
+              className: 'bpnd-dialog-input', type: 'password', value: password, autoComplete: 'off',
+              placeholder: keepHint,
+              onChange: (event) => setPassword(event.target.value),
+            }))) : null,
+          authType === 'oauth' ? h(React.Fragment, null,
+            field('mcpFieldScope', h('input', {
+              className: 'bpnd-dialog-input', type: 'text', value: scope, maxLength: 512,
+              onChange: (event) => setScope(event.target.value),
+            })),
+            h('div', { className: 'bpnd-dialog-sub' }, t('mcpOAuthHint'))) : null,
+          error === '' ? null : h('div', { className: 'bpnd-dialog-error' }, error),
+          h('div', { className: 'bpnd-dialog-actions' },
+            h('button', { type: 'button', className: 'bpnd-dialog-btn', disabled: busy, onClick: onCancel }, t('mcpCancel')),
+            h('button', { type: 'button', className: 'bpnd-dialog-btn is-primary', disabled: busy, onClick: () => { void submit() } }, t('mcpSave'))),
+        ))
+    }
+
+    function McpPanel({ sessionId, remote, t }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState('')
+      const [dialog, setDialog] = useState(null)
+      const alive = useRef(true)
+
+      const refresh = useCallback(async () => {
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        const result = await mcpCall(remote, sessionId, { op: 'list' })
+        if (!alive.current) return
+        if (result?.ok === true) {
+          setData(result)
+          setError('')
+        } else {
+          setError(mcpErrorText(t, result?.error))
+        }
+      }, [remote, sessionId, t])
+
+      useEffect(() => {
+        alive.current = true
+        let cancelled = false
+        let timer
+        const tick = async () => {
+          if (cancelled) return
+          await refresh()
+          if (!cancelled) timer = setTimeout(tick, 2000)
+        }
+        void tick()
+        return () => {
+          cancelled = true
+          alive.current = false
+          clearTimeout(timer)
+        }
+      }, [refresh])
+
+      const act = async (server, op) => {
+        setBusy(server.id)
+        setError('')
+        const result = await mcpCall(remote, sessionId, { op, serverId: server.id }, 45000)
+        if (!alive.current) return
+        if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
+        await refresh()
+        if (!alive.current) return
+        setBusy('')
+        if (result?.ok === true && op === 'authorize') setTimeout(() => { void refresh() }, 700)
+      }
+
+      const remove = async (server) => {
+        setBusy(server.id)
+        setError('')
+        const result = await mcpCall(remote, sessionId, { op: 'delete', serverId: server.id }, 45000)
+        if (!alive.current) return
+        if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
+        else setDialog(null)
+        await refresh()
+        if (alive.current) setBusy('')
+      }
+
+      const servers = Array.isArray(data?.servers) ? data.servers : []
+      const attachments = Array.isArray(data?.attachments) ? data.attachments : []
+      return h('div', {
+        className: 'bpnd-mcp-panel',
+        onContextMenu: (event) => event.stopPropagation(),
+        onMouseDown: (event) => event.stopPropagation(),
+      },
+        h('div', { className: 'bpnd-mcp-toolbar' },
+          h('span', { className: 'bpnd-mcp-heading' }, t('mcpTitle')),
+          h('button', {
+            type: 'button', className: 'bpnd-dialog-btn bpnd-mcp-tool',
+            onClick: () => setDialog({ mode: 'add' }),
+          }, t('mcpAdd')),
+          h('button', {
+            type: 'button', className: 'bpnd-dialog-btn bpnd-mcp-tool',
+            title: t('refresh'), 'aria-label': t('refresh'),
+            onClick: () => { void refresh() },
+          }, h(RefreshIcon))),
+        h('div', { className: 'bpnd-mcp-hint' }, t('mcpAttachHint')),
+        error === '' ? null : h('div', { className: 'bpnd-mcp-error' }, error),
+        data === null ? h('div', { className: 'bpnd-mcp-empty' }, t('loading'))
+          : servers.length === 0 ? h('div', { className: 'bpnd-mcp-empty' }, t('mcpEmpty'))
+            : h('div', { className: 'bpnd-mcp-list' }, servers.map((server) => {
+              const attached = attachments.includes(server.id)
+              const authorization = server.authorization
+              const authUrl = typeof authorization?.authorizationUrl === 'string' ? authorization.authorizationUrl : ''
+              const working = busy === server.id
+              return h('div', { className: 'bpnd-mcp-card', key: server.id },
+                h('div', { className: 'bpnd-mcp-card-head' },
+                  h('span', { className: 'bpnd-mcp-card-name', title: server.name }, server.name),
+                  h('span', { className: 'bpnd-mcp-badge' }, t(MCP_AUTH_LABELS[server.auth?.type] ?? 'mcpAuthNone'))),
+                h('div', { className: 'bpnd-mcp-url', title: server.url }, server.url),
+                attached ? h('div', { className: 'bpnd-mcp-status' },
+                  h('span', {
+                    className: 'bpnd-att-ssh-state ' + mcpStatusClass(server.status),
+                    role: 'img',
+                    title: mcpStatusText(t, server.status),
+                    'aria-label': mcpStatusText(t, server.status),
+                  }),
+                  h('span', null, mcpStatusText(t, server.status))) : null,
+                attached && server.auth?.type === 'oauth' && authUrl !== ''
+                  ? h('a', { className: 'bpnd-mcp-link', href: authUrl, target: '_blank', rel: 'noopener noreferrer' }, t('mcpOpenAuth'))
+                  : attached && server.auth?.type === 'oauth' && !mcpAuthActive(authorization)
+                    ? h('button', {
+                      type: 'button', className: 'bpnd-mcp-link bpnd-mcp-link-button',
+                      disabled: working, onClick: () => { void act(server, 'authorize') },
+                    }, t('mcpOAuthStart'))
+                    : null,
+                h('div', { className: 'bpnd-mcp-actions' },
+                  h('button', {
+                    type: 'button', className: 'bpnd-dialog-btn',
+                    disabled: working,
+                    onClick: () => { void act(server, attached ? 'detach' : 'attach') },
+                  }, t(attached ? 'mcpDetach' : 'mcpAttach')),
+                  h('button', {
+                    type: 'button', className: 'bpnd-dialog-btn', disabled: working,
+                    onClick: () => setDialog({ mode: 'edit', server }),
+                  }, t('mcpEdit')),
+                  h('button', {
+                    type: 'button', className: 'bpnd-dialog-btn', disabled: working,
+                    onClick: () => setDialog({ mode: 'delete', server }),
+                  }, t('mcpDelete'))))
+            })),
+        dialog?.mode === 'add' || dialog?.mode === 'edit'
+          ? h(McpServerDialog, {
+            sessionId, remote, t,
+            initial: dialog.mode === 'edit' ? dialog.server : undefined,
+            onCancel: () => setDialog(null),
+            onSaved: async () => { setDialog(null); await refresh() },
+          })
+          : null,
+        dialog?.mode === 'delete' ? h(DialogLayer, null,
+          h('div', { className: 'bpnd-dialog', role: 'dialog', 'aria-modal': 'true' },
+            h('div', { className: 'bpnd-dialog-title' }, t('mcpDeleteTitle')),
+            h('div', { className: 'bpnd-dialog-sub' },
+              t('mcpDeleteText').replace('{name}', dialog.server.name)),
+            h('div', { className: 'bpnd-dialog-actions' },
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn',
+                onClick: () => setDialog(null),
+              }, t('mcpCancel')),
+              h('button', {
+                type: 'button', className: 'bpnd-dialog-btn is-danger', disabled: busy === dialog.server.id,
+                onClick: () => { void remove(dialog.server) },
+              }, t('mcpDelete'))))) : null,
+      )
+    }
+
+    function ResourceConnectionArea({ sessionId, remote, t, sshProps }) {
+      const [tab, setTab] = useState('ssh')
+      return h(React.Fragment, null,
+        h('div', { className: 'bpnd-connection-tabs', role: 'tablist' },
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': tab === 'ssh',
+            className: 'bpnd-connection-tab' + (tab === 'ssh' ? ' is-active' : ''),
+            onClick: () => setTab('ssh'),
+          }, t('sshTitle')),
+          h('button', {
+            type: 'button', role: 'tab', 'aria-selected': tab === 'mcp',
+            className: 'bpnd-connection-tab' + (tab === 'mcp' ? ' is-active' : ''),
+            onClick: () => setTab('mcp'),
+          }, t('mcpTab'))),
+        tab === 'mcp'
+          ? h(McpPanel, { sessionId, remote, t })
+          : h(SshFolders, sshProps))
+    }
+
+    function McpChatBar({ sessionId, remote, t }) {
+      const [data, setData] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const alive = useRef(true)
+
+      const refresh = useCallback(async () => {
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        const result = await mcpCall(remote, sessionId, { op: 'list' })
+        if (!alive.current) return
+        if (result?.ok === true) {
+          setData(result)
+          setError('')
+        } else {
+          setError(mcpErrorText(t, result?.error))
+        }
+      }, [remote, sessionId, t])
+
+      useEffect(() => {
+        alive.current = true
+        let cancelled = false
+        let timer
+        const tick = async () => {
+          if (cancelled) return
+          await refresh()
+          if (!cancelled) timer = setTimeout(tick, 4000)
+        }
+        void tick()
+        return () => {
+          cancelled = true
+          alive.current = false
+          clearTimeout(timer)
+        }
+      }, [refresh])
+
+      const act = async (server, op) => {
+        setBusy(server.id)
+        setError('')
+        const result = await mcpCall(remote, sessionId, { op, serverId: server.id }, 45000)
+        if (!alive.current) return
+        if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
+        await refresh()
+        if (!alive.current) return
+        setBusy('')
+        if (result?.ok === true && op === 'authorize') setTimeout(() => { void refresh() }, 700)
+      }
+
+      if (data === null) return null
+      const servers = Array.isArray(data.servers) ? data.servers : []
+      if (servers.length === 0) return null
+      const attachments = Array.isArray(data.attachments) ? data.attachments : []
+      const attachedServers = servers.filter((server) => attachments.includes(server.id))
+      return h('div', {
+        className: 'bpnd-chat-dock-host bpnd-mcp-chat-host',
+        onContextMenu: (event) => event.stopPropagation(),
+      },
+        h('div', { className: 'bpnd-mcp-chat' },
+          h('div', { className: 'bpnd-mcp-chat-bar' },
+            h('button', {
+              type: 'button', className: 'bpnd-dialog-btn bpnd-mcp-chat-toggle',
+              'aria-expanded': open,
+              onClick: () => setOpen((value) => !value),
+            }, t('mcpChat') + (attachedServers.length === 0 ? '' : ` · ${attachedServers.length}`)),
+            attachedServers.length === 0
+              ? null
+              : attachedServers.map((server) => h('span', { className: 'bpnd-mcp-chip', key: server.id },
+                h('span', {
+                  className: 'bpnd-att-ssh-state ' + mcpStatusClass(server.status),
+                  role: 'img',
+                  title: mcpStatusText(t, server.status),
+                  'aria-label': mcpStatusText(t, server.status),
+                }),
+                h('span', null, server.name)))),
+          open ? h('div', { className: 'bpnd-mcp-chat-list' },
+            servers.map((server) => {
+              const attached = attachments.includes(server.id)
+              const authorization = server.authorization
+              const authUrl = typeof authorization?.authorizationUrl === 'string' ? authorization.authorizationUrl : ''
+              const working = busy === server.id
+              return h('div', { className: 'bpnd-mcp-chat-row', key: server.id },
+                h('button', {
+                  type: 'button', className: 'bpnd-mcp-chat-choice' + (attached ? ' is-on' : ''),
+                  'aria-pressed': attached, disabled: working,
+                  onClick: () => { void act(server, attached ? 'detach' : 'attach') },
+                },
+                  h('span', { className: 'bpnd-mcp-chat-mark', 'aria-hidden': 'true' }, attached ? '✓' : ''),
+                  h('span', { className: 'bpnd-mcp-chat-name' }, server.name),
+                  h('span', { className: 'bpnd-mcp-chat-auth' }, t(MCP_AUTH_LABELS[server.auth?.type] ?? 'mcpAuthNone'))),
+                attached && server.auth?.type === 'oauth' && authUrl !== ''
+                  ? h('a', { className: 'bpnd-mcp-link', href: authUrl, target: '_blank', rel: 'noopener noreferrer' }, t('mcpOpenAuth'))
+                  : attached && server.auth?.type === 'oauth' && !mcpAuthActive(authorization)
+                    ? h('button', {
+                      type: 'button', className: 'bpnd-mcp-link bpnd-mcp-link-button',
+                      disabled: working, onClick: () => { void act(server, 'authorize') },
+                    }, t('mcpOAuthStart'))
+                    : null)
+            })) : null,
+          error === '' ? null : h('div', { className: 'bpnd-mcp-error' }, error)),
+      )
+    }
+
     function Tree({ sessionId, remote, workspacePath, restoreTree, onOpen, onContextMenu, t, showHidden, refreshSerial, expandRequest, activePath, revealRequest, renaming, creating, clipboard, selected, selectionAnchor, onSelectionChange, onSelectionKind, onRenameCommit, onRenameCancel, onCreateCommit, onCreateCancel, onCreateFile, onCreateFolder, onWatchFailed, onMove, onCopy, onReferenceDrag, onCrossDrop, iconTheme, treeZoom, dark, footer }) {
       const restoredExpanded = useRef(null)
       if (restoredExpanded.current === null) {
@@ -10648,6 +11202,7 @@ window.__ModuleLoader__.load({
       const agentTarget = agentPlacement === 'chat' ? agentChatHost : agentIdeTarget
       const anyChat = terminalPlacement === 'chat' || agentPlacement === 'chat'
       return h(React.Fragment, null,
+        h(McpChatBar, { sessionId, remote, t }),
         anyChat ? h('div', { className: 'bpnd-chat-dock-host' },
           h('div', {
             className: 'bpnd-dock-slot',
@@ -12573,23 +13128,26 @@ window.__ModuleLoader__.load({
             renameDocs,
             forgetDocs,
           }),
-          h(SshFolders, {
-            sessionId, remote, t, dark, iconTheme, sshAttachSerial,
-            treeHidden,
-            onSshShowHiddenChange: setSshShowHidden,
-            onTreesChange: handleSshTreesChange,
-            refreshSerial: sshRefreshSerial,
-            onOpen: open,
-            onCrossDrop: startCrossCopy,
-            onOpenTerminal: (connection) => dockUi.actions.openTerminal?.(connection),
-            onReferenceDrag: startReferenceDrag,
-            openDocsUnder,
-            forgetDocs,
-            renameDocs,
-            restoreSsh: restore,
-            sshClipboard,
-            onSshClipboard: keepSshRows,
-            onSshPaste: pasteSshClipboard,
+          h(ResourceConnectionArea, {
+            sessionId, remote, t,
+            sshProps: {
+              sessionId, remote, t, dark, iconTheme, sshAttachSerial,
+              treeHidden,
+              onSshShowHiddenChange: setSshShowHidden,
+              onTreesChange: handleSshTreesChange,
+              refreshSerial: sshRefreshSerial,
+              onOpen: open,
+              onCrossDrop: startCrossCopy,
+              onOpenTerminal: (connection) => dockUi.actions.openTerminal?.(connection),
+              onReferenceDrag: startReferenceDrag,
+              openDocsUnder,
+              forgetDocs,
+              renameDocs,
+              restoreSsh: restore,
+              sshClipboard,
+              onSshClipboard: keepSshRows,
+              onSshPaste: pasteSshClipboard,
+            },
           }),
         ),
             }),
@@ -17101,6 +17659,47 @@ window.__ModuleLoader__.load({
          starts half an em below its separator, as the local one does from the
          panel edge. */
       .bpnd-attached-ssh > .bpnd-att-sep { margin-bottom: 0; }
+      .bpnd-connection-tabs { display: flex; align-items: center; gap: .15em; margin: .7em .6em 0; border-bottom: 1px solid rgba(127,127,127,.28); }
+      .bpnd-connection-tab { margin-bottom: -1px; padding: .25em .55em; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .85em; font-weight: 600; cursor: pointer; }
+      .bpnd-connection-tab:hover { color: var(--bpnd-ink, #0f1115); background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-connection-tab.is-active { color: var(--bpnd-ink, #0f1115); border-bottom-color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-mcp-panel { display: flex; flex-direction: column; gap: .15em; flex: 0 0 auto; padding-bottom: .5em; }
+      .bpnd-mcp-toolbar { display: flex; align-items: center; gap: .35em; padding: .35em .6em .2em; }
+      .bpnd-mcp-heading { flex: 1 1 auto; min-width: 0; font-size: .85em; font-weight: 600; color: var(--bpnd-ink, #0f1115); }
+      .bpnd-mcp-tool { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; font-size: .78em; padding: .16em .55em; }
+      .bpnd-mcp-tool svg { width: 1em; height: 1em; }
+      .bpnd-mcp-hint { padding: 0 .85em .2em; font-size: .72em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-mcp-error { padding: .15em .85em .3em; font-size: .8em; color: var(--bpnd-error, #e5534b); overflow-wrap: anywhere; }
+      .bpnd-mcp-empty { padding: .55em .85em .7em; font-size: .8em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-mcp-list { display: flex; flex-direction: column; gap: .35em; padding: .15em .5em 0; }
+      .bpnd-mcp-card { display: flex; flex-direction: column; gap: .22em; padding: .45em .55em; border: 1px solid rgba(127,127,127,.28); border-radius: 6px; background: rgba(127,127,127,.035); }
+      .bpnd-mcp-card-head { display: flex; align-items: center; gap: .4em; }
+      .bpnd-mcp-card-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .85em; font-weight: 600; }
+      .bpnd-mcp-badge { flex: 0 0 auto; font-size: .7em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-mcp-url { font-size: .72em; color: var(--bpnd-ink-3, #81858c); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-mcp-status { display: flex; align-items: center; gap: .35em; font-size: .76em; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-mcp-actions { display: flex; flex-wrap: wrap; gap: .25em; margin-top: .12em; }
+      .bpnd-mcp-actions .bpnd-dialog-btn { font-size: .76em; padding: .14em .55em; }
+      .bpnd-mcp-link { display: inline-block; width: max-content; max-width: 100%; color: var(--bpnd-accent, #4176e6); font-size: .78em; text-decoration: none; overflow-wrap: anywhere; }
+      .bpnd-mcp-link:hover { text-decoration: underline; }
+      .bpnd-mcp-link-button { border: 0; background: transparent; font: inherit; font-size: .78em; padding: 0; cursor: pointer; }
+      .bpnd-mcp-link-button:disabled { opacity: .5; cursor: default; }
+      .bpnd-mcp-field { display: flex; flex-direction: column; gap: .18em; margin-top: .45em; }
+      .bpnd-mcp-label { font-size: .8em; color: var(--bpnd-ink-2, #61666b); }
+      .bpnd-mcp-dialog .bpnd-dialog-sub { margin: .2em 0 0; }
+      .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; font-size: .8em; }
+      .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
+      .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
+      .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 14em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-mcp-chat-list { display: flex; flex-direction: column; gap: .2em; margin: 0 .15em; padding: .25em; border: 1px solid rgba(127,127,127,.25); border-radius: 5px; background: rgba(127,127,127,.035); max-height: 12em; overflow: auto; }
+      .bpnd-mcp-chat-row { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; }
+      .bpnd-mcp-chat-choice { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .35em; border: 0; background: transparent; color: inherit; font: inherit; padding: .2em .3em; border-radius: 4px; text-align: left; cursor: pointer; }
+      .bpnd-mcp-chat-choice:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-mcp-chat-choice:disabled { opacity: .5; cursor: default; }
+      .bpnd-mcp-chat-mark { flex: 0 0 auto; width: .9em; color: var(--bpnd-ink, #0f1115); }
+      .bpnd-mcp-chat-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-mcp-chat-auth { flex: 0 0 auto; font-size: .85em; color: var(--bpnd-ink-3, #81858c); }
+      .bpnd-mcp-chat .bpnd-mcp-error { padding: .15em .25em .1em; }
       .bpnd-att-form { padding: .1em .9em .45em; }
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
       .bpnd-att-input:focus { border-color: rgba(112,168,255,.85); }
