@@ -7266,9 +7266,11 @@ window.__ModuleLoader__.load({
         setError('')
         const result = await mcpCall(remote, sessionId, { op, serverId: server.id, ...extra }, 45000)
         if (!alive.current) return
-        if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
+        const actionError = result?.ok === true ? '' : mcpErrorText(t, result?.error)
+        if (actionError !== '') setError(actionError)
         await refresh()
         if (!alive.current) return
+        if (actionError !== '') setError(actionError)
         setBusy('')
         if (result?.ok === true && op === 'authorize') setTimeout(() => { void refresh() }, 700)
       }
@@ -7470,12 +7472,12 @@ window.__ModuleLoader__.load({
                   }),
                   h('span', { className: 'bpnd-mcp-chip-name' }, server.name),
                   h('button', {
-                    type: 'button', className: 'bpnd-mcp-priority-star' + (priorityOn ? ' is-on' : ''),
+                    type: 'button', className: 'bpnd-mcp-priority-btn' + (priorityOn ? ' is-on' : ''),
                     title: t(priorityOn ? 'mcpPriorityTitleOn' : 'mcpPriorityTitleOff'),
                     'aria-label': t('mcpPreferLabel'),
                     'aria-pressed': priorityOn, disabled: working,
                     onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
-                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')),
+                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆'), h('span', null, t('mcpPreferLabel'))),
                   h('button', {
                     type: 'button', className: 'bpnd-mcp-detach',
                     title: t('mcpDetach'), 'aria-label': t('mcpDetach'),
@@ -17980,7 +17982,7 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; font-size: .8em; }
       .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
-      .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 14em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 100%; font-size: .8em; color: var(--bpnd-ink-2, #61666b); white-space: nowrap; }
       .bpnd-mcp-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .95em; line-height: 1; padding: .1em; cursor: pointer; opacity: .7; }
       .bpnd-mcp-priority-star:hover:not(:disabled), .bpnd-mcp-priority-star.is-on { color: var(--bpnd-ink, #0f1115); opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
