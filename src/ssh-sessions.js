@@ -1455,6 +1455,7 @@ export function startSshSessions(ctx, translate) {
       '.mcp-meta{padding:0 12px 0 25px;font-size:11px;line-height:15px;opacity:.5;}',
       '.field select{height:30px;padding:0 8px;border-radius:6px;color:inherit;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 4%,transparent);outline:none;}',
       '.field select:focus{border-color:color-mix(in srgb,currentColor 45%,transparent);}',
+      '.field select option{background-color:var(--bpnd-dialog-bg,#fff);color:inherit;}',
       '</style>',
       '<div class="wrap">',
       '<div class="head" role="button" tabindex="0" aria-expanded="true">',
