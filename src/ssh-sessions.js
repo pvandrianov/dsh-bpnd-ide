@@ -1216,8 +1216,7 @@ export function startSshSessions(ctx, translate) {
         '<button class="conn-edit mcp-edit" type="button" data-bpnd-tip="' + editLabel + '" aria-label="' + editLabel + '">' + pencil + '</button>',
         '<button class="conn-del mcp-del" type="button" data-bpnd-tip="' + deleteLabel + '" aria-label="' + deleteLabel + '">\u00d7</button>',
         '</div>',
-        '<div class="mcp-meta">' + escapeHtml(t(authKey))
-          + (server.prefer === true ? ' · ' + escapeHtml(t('mcpPreferBadge')) : '') + '</div>',
+        '<div class="mcp-meta">' + escapeHtml(t(authKey)) + '</div>',
         '</div>',
       ].join('')
     }).join('')
@@ -1246,7 +1245,6 @@ export function startSshSessions(ctx, translate) {
     const auth = mcpDialogEl.querySelector('.m-auth')
     const header = mcpDialogEl.querySelector('.m-header')
     const scope = mcpDialogEl.querySelector('.m-scope')
-    const prefer = mcpDialogEl.querySelector('.m-prefer')
     const token = mcpDialogEl.querySelector('.m-token')
     const user = mcpDialogEl.querySelector('.m-user')
     const password = mcpDialogEl.querySelector('.m-password')
@@ -1255,7 +1253,6 @@ export function startSshSessions(ctx, translate) {
     if (auth) auth.value = server?.auth?.type ?? 'none'
     if (header) header.value = server?.auth?.header ?? 'X-API-Key'
     if (scope) scope.value = server?.auth?.scope ?? ''
-    if (prefer) prefer.checked = server?.prefer === true
     for (const input of [token, user, password]) {
       if (!input) continue
       input.value = ''
@@ -1286,7 +1283,6 @@ export function startSshSessions(ctx, translate) {
     const userEl = mcpDialogEl.querySelector('.m-user')
     const passwordEl = mcpDialogEl.querySelector('.m-password')
     const authType = authEl ? authEl.value : 'none'
-    const preferEl = mcpDialogEl.querySelector('.m-prefer')
     const user = userEl ? userEl.value : ''
     const password = passwordEl ? passwordEl.value : ''
     if (authType === 'basic' && (user !== '' || password !== '') && (user === '' || password === '')) {
@@ -1297,7 +1293,6 @@ export function startSshSessions(ctx, translate) {
       name: nameEl ? nameEl.value.trim() : '',
       url: urlEl ? urlEl.value.trim() : '',
       authType,
-      prefer: preferEl ? preferEl.checked === true : false,
     }
     if (pendingMcpEdit !== null) server.id = pendingMcpEdit.id
     if (authType === 'apikey') server.headerName = headerEl ? headerEl.value.trim() : 'X-API-Key'
@@ -1458,8 +1453,6 @@ export function startSshSessions(ctx, translate) {
       '.mcp-list{flex:1;overflow:auto;padding:2px 0 6px;}',
       '.mcp-conn .conn-line{padding-right:2px;}',
       '.mcp-meta{padding:0 12px 0 25px;font-size:11px;line-height:15px;opacity:.5;}',
-      '.mcp-prefer{display:flex;align-items:flex-start;gap:7px;margin:2px 0 5px;font-size:13px;line-height:18px;cursor:pointer;}',
-      '.mcp-prefer input{margin:2px 0 0;accent-color:var(--bpnd-accent,#2f6feb);}',
       '.field select{height:30px;padding:0 8px;border-radius:6px;color:inherit;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 4%,transparent);outline:none;}',
       '.field select:focus{border-color:color-mix(in srgb,currentColor 45%,transparent);}',
       '</style>',
@@ -1569,8 +1562,6 @@ export function startSshSessions(ctx, translate) {
       '<label class="field"><span>' + escapeHtml(t('mcpFieldAuth')) + '</span><select class="m-auth">',
       MCP_AUTH_OPTIONS.map(([value, key]) => '<option value="' + value + '">' + escapeHtml(t(key)) + '</option>').join(''),
       '</select></label>',
-      '<label class="mcp-prefer"><input type="checkbox" class="m-prefer"> <span>' + escapeHtml(t('mcpPreferLabel')) + '</span></label>',
-      '<div class="hint">' + escapeHtml(t('mcpPreferHint')) + '</div>',
       '<label class="field" data-mcp-auth="apikey"><span>' + escapeHtml(t('mcpFieldHeader')) + '</span><input class="m-header" maxlength="128"></label>',
       '<label class="field" data-mcp-auth="bearer apikey"><span>' + escapeHtml(t('mcpFieldToken')) + '</span><input class="m-token" type="password" autocomplete="off"></label>',
       '<label class="field" data-mcp-auth="basic"><span>' + escapeHtml(t('mcpFieldUsername')) + '</span><input class="m-user" autocomplete="off"></label>',

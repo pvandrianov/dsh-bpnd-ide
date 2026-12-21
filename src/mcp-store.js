@@ -85,7 +85,6 @@ export function validateMcpServer(input, existing) {
       name,
       url: url.href,
       auth,
-      prefer: input.prefer === true,
       revision: Number.isSafeInteger(input.revision) ? input.revision : (existing?.revision ?? 0),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
       updatedAt: existing?.updatedAt ?? new Date().toISOString(),
@@ -99,7 +98,6 @@ function copyServer(server) {
     name: server.name,
     url: server.url,
     auth: { ...server.auth },
-    prefer: server.prefer === true,
     revision: server.revision,
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
@@ -120,10 +118,11 @@ function normalizeServer(value) {
 
 /** Normalize one persisted document; malformed entries are dropped. */
 export function normalizeMcpDocument(raw) {
-  const doc = { version: 1, servers: [], attachments: {} }
+  const doc = { version: 1, servers: [], attachments: {}, priorities: {} }
   if (!isObject(raw)) return doc
   const seenNames = new Set()
   const seenIds = new Set()
+  const legacyPreferred = new Set()
   for (const value of Array.isArray(raw.servers) ? raw.servers : []) {
     if (doc.servers.length >= MCP_MAX_SERVERS) break
     const server = normalizeServer(value)
@@ -131,6 +130,7 @@ export function normalizeMcpDocument(raw) {
     seenIds.add(server.id)
     seenNames.add(server.name.toLowerCase())
     doc.servers.push(server)
+    if (isObject(value) && value.prefer === true) legacyPreferred.add(server.id)
   }
   if (isObject(raw.attachments)) {
     for (const [sessionId, ids] of Object.entries(raw.attachments)) {
@@ -143,6 +143,16 @@ export function normalizeMcpDocument(raw) {
       }
       if (unique.length > 0) doc.attachments[sessionId] = unique
     }
+  }
+  const rawPriorities = isObject(raw.priorities) ? raw.priorities : {}
+  for (const [sessionId, ids] of Object.entries(doc.attachments)) {
+    const attached = new Set(ids)
+    const priority = []
+    for (const id of [...(Array.isArray(rawPriorities[sessionId]) ? rawPriorities[sessionId] : []), ...legacyPreferred]) {
+      if (typeof id !== 'string' || !attached.has(id) || priority.includes(id)) continue
+      priority.push(id)
+    }
+    if (priority.length > 0) doc.priorities[sessionId] = priority
   }
   return doc
 }

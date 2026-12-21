@@ -17,18 +17,16 @@ const file = join(dir, 'mcp.json')
 
 try {
   const store = new McpStore(file)
-  assert.deepEqual(await store.read(), { version: 1, servers: [], attachments: {} })
+  assert.deepEqual(await store.read(), { version: 1, servers: [], attachments: {}, priorities: {} })
 
   const valid = validateMcpServer({
     name: 'mint_oauth',
     url: 'http://127.0.0.1:8765/protected/mcp',
     authType: 'oauth',
     scope: 'mcp',
-    prefer: true,
   })
   assert.equal(valid.ok, true)
   assert.equal(valid.server.auth.scope, 'mcp')
-  assert.equal(valid.server.prefer, true)
   assert.equal(validateMcpServer({ name: 'bad name', url: 'https://example.test/mcp', authType: 'none' }).ok, false)
   assert.equal(validateMcpServer({ name: 'valid', url: 'https://user:pass@example.test/mcp', authType: 'none' }).ok, false)
   assert.equal(validateMcpServer({ name: 'valid', url: 'https://example.test/mcp', authType: 'apikey', headerName: 'Host' }).ok, false)
@@ -37,6 +35,7 @@ try {
   await store.update((doc) => {
     doc.servers.push({ ...valid.server, id, revision: 1 })
     doc.attachments['session-1'] = [id, 'missing-server']
+    doc.priorities['session-1'] = [id, 'missing-server']
   })
 
   const first = await readFile(file, 'utf8')
@@ -47,6 +46,7 @@ try {
   assert.equal(loaded.servers.length, 1)
   assert.equal(loaded.servers[0].id, id)
   assert.deepEqual(loaded.attachments, { 'session-1': [id] })
+  assert.deepEqual(loaded.priorities, { 'session-1': [id] })
   assert.equal(staticCredentialRef(id), 'BPND_MCP_MCP_TEST1_SECRET')
   assert.equal(oauthCredentialKey(id), 'mcp-client/bpnd-mcp-test1')
 
@@ -68,9 +68,16 @@ try {
     version: 1,
     servers: [loaded.servers[0], { ...loaded.servers[0], name: 'duplicate' }],
     attachments: { 'session-1': [id, id, 'missing-server'], '../../bad': [id] },
+    priorities: { 'session-1': [id, 'missing-server'], '../../bad': [id] },
   })
   assert.equal(normalized.servers.length, 1)
   assert.deepEqual(normalized.attachments, { 'session-1': [id] })
+  assert.deepEqual(normalized.priorities, { 'session-1': [id] })
+  const migrated = normalizeMcpDocument({
+    servers: [{ ...loaded.servers[0], prefer: true }],
+    attachments: { 'session-2': [id] },
+  })
+  assert.deepEqual(migrated.priorities, { 'session-2': [id] })
 
   console.log('ok   MCP catalog: validation, persistence, attachments and client config')
 } finally {

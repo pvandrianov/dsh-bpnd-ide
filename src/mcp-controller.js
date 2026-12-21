@@ -267,9 +267,10 @@ export function createMcpController(ctx, options = {}) {
         if (server === undefined) continue
         await mountServer(runtime, server)
       }
+      const priority = new Set(doc.priorities?.[agent.id] ?? [])
       runtime.preferredNames = attached
         .map((id) => byId.get(id))
-        .filter((server) => server?.prefer === true)
+        .filter((server) => server !== undefined && priority.has(server.id))
         .map((server) => server.name)
         .sort()
       if (runtime.preferredNames.length > 0) await ensurePreferenceGuidance(runtime)
@@ -331,6 +332,7 @@ export function createMcpController(ctx, options = {}) {
     if (live !== undefined) ensureAgent(live)
     const runtime = runtimes.get(sessionId)
     const attachments = (doc.attachments[sessionId] ?? []).filter((id) => doc.servers.some((server) => server.id === id))
+    const priority = new Set(doc.priorities?.[sessionId] ?? [])
     const servers = []
     for (const server of doc.servers) {
       const entry = runtime?.installed.get(server.id)
@@ -351,6 +353,7 @@ export function createMcpController(ctx, options = {}) {
       ok: true,
       servers,
       attachments,
+      priorities: attachments.filter((id) => priority.has(id)),
       sessionId,
       live: live !== undefined,
       ...(store.loadError === undefined ? {} : { storeError: true }),
@@ -433,6 +436,11 @@ export function createMcpController(ctx, options = {}) {
         if (at >= 0) ids.splice(at, 1)
       }
       for (const [key, ids] of Object.entries(doc.attachments)) if (ids.length === 0) delete doc.attachments[key]
+      for (const ids of Object.values(doc.priorities ?? {})) {
+        const at = ids.indexOf(id)
+        if (at >= 0) ids.splice(at, 1)
+      }
+      for (const [key, ids] of Object.entries(doc.priorities ?? {})) if (ids.length === 0) delete doc.priorities[key]
       return { ok: true, removed }
     })
     if (outcome.ok === true) {
@@ -456,6 +464,32 @@ export function createMcpController(ctx, options = {}) {
         const next = current.filter((item) => item !== id)
         if (next.length === 0) delete doc.attachments[sessionId]
         else doc.attachments[sessionId] = next
+        const prioritized = (doc.priorities?.[sessionId] ?? []).filter((item) => item !== id)
+        if (prioritized.length === 0) delete doc.priorities?.[sessionId]
+        else doc.priorities[sessionId] = prioritized
+      }
+      return { ok: true }
+    })
+    if (outcome.ok === true) {
+      const agent = ctx.agents.get(sessionId)
+      if (agent !== undefined) await syncAgent(agent)
+    }
+    return outcome
+  }
+
+  async function setPriority(sessionId, request) {
+    const id = typeof request?.serverId === 'string' ? request.serverId : ''
+    const enabled = request?.enabled === true
+    const outcome = await store.update(async (doc) => {
+      const current = doc.attachments[sessionId] ?? []
+      if (!current.includes(id)) return { ok: false, error: 'not-attached' }
+      const prioritized = doc.priorities?.[sessionId] ?? []
+      if (enabled) {
+        if (!prioritized.includes(id)) doc.priorities[sessionId] = [...prioritized, id]
+      } else {
+        const next = prioritized.filter((item) => item !== id)
+        if (next.length === 0) delete doc.priorities?.[sessionId]
+        else doc.priorities[sessionId] = next
       }
       return { ok: true }
     })
@@ -498,6 +532,7 @@ export function createMcpController(ctx, options = {}) {
       if (op === 'delete') return await deleteServer(sessionId, request)
       if (op === 'attach') return await setAttachment(sessionId, request, true)
       if (op === 'detach') return await setAttachment(sessionId, request, false)
+      if (op === 'priority') return await setPriority(sessionId, request)
       if (op === 'authorize') return await authorize(sessionId, request)
       if (op === 'retry') {
         await syncAll()

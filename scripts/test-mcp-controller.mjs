@@ -202,18 +202,28 @@ try {
   assert.equal(authorization.authorization.authorizationUrl, 'https://auth.example.test/start')
 
   assert.equal(sections.length, 0)
-  const preferred = await controller.action('session-a', {
-    op: 'save',
-    server: { name: 'lab_prefer', url: 'http://192.168.254.129:8765/mcp', authType: 'none', prefer: true },
-  })
-  assert.equal(preferred.ok, true)
-  await controller.action('session-a', { op: 'attach', serverId: preferred.id })
-  assert.equal(sections.filter((section) => section.agentId === 'session-a' && section.active).length, 1)
-  const guidance = sections.find((section) => section.agentId === 'session-a' && section.active)
-  assert.match(guidance.definition.text(), /lab_prefer/)
-  assert.equal(guidance.definition.text().includes('lab_bearer'), false)
-  await controller.action('session-a', { op: 'detach', serverId: preferred.id })
+  assert.deepEqual(
+    await controller.action('session-a', { op: 'priority', serverId: bearer.id, enabled: true }),
+    { ok: false, error: 'not-attached' },
+  )
+  assert.deepEqual(
+    await controller.action('session-b', { op: 'priority', serverId: bearer.id, enabled: true }),
+    { ok: true },
+  )
+  assert.equal(sections.filter((section) => section.agentId === 'session-b' && section.active).length, 1)
+  const guidance = sections.find((section) => section.agentId === 'session-b' && section.active)
+  assert.match(guidance.definition.text(), /lab_bearer/)
+  assert.equal(guidance.definition.text().includes('lab_oauth'), false)
+  assert.deepEqual((await controller.action('session-b', { op: 'list' })).priorities, [bearer.id])
+  assert.deepEqual((await controller.action('session-a', { op: 'list' })).priorities, [])
+  await controller.action('session-b', { op: 'priority', serverId: bearer.id, enabled: false })
   assert.equal(guidance.definition.text(), '')
+  assert.deepEqual((await controller.action('session-b', { op: 'list' })).priorities, [])
+  await controller.action('session-b', { op: 'priority', serverId: bearer.id, enabled: true })
+  assert.match(guidance.definition.text(), /lab_bearer/)
+  await controller.action('session-b', { op: 'detach', serverId: bearer.id })
+  assert.equal(guidance.definition.text(), '')
+  assert.deepEqual((await controller.action('session-b', { op: 'list' })).priorities, [])
 
   assert.deepEqual(await controller.action('session-b', { op: 'delete', serverId: bearer.id }), { ok: true })
   assert.equal(instances[1].disposed, true)

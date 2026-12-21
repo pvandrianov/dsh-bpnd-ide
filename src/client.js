@@ -802,6 +802,8 @@ window.__ModuleLoader__.load({
         mcpOAuthHint: 'Save the server and attach it to a chat. Then start sign-in and open the authorization page.',
         mcpPreferLabel: 'Prefer MCP tools',
         mcpPreferHint: 'When several tools fit the request, use the tools of this server first.',
+        mcpPriorityTitleOn: 'MCP priority is enabled in this chat',
+        mcpPriorityTitleOff: 'Enable MCP priority in this chat',
         mcpPreferBadge: 'MCP priority',
         mcpOAuthStart: 'Sign in',
         mcpOpenAuth: 'Open sign-in page',
@@ -1253,6 +1255,8 @@ window.__ModuleLoader__.load({
         mcpOAuthHint: 'Сохраните сервер и прикрепите его к чату. Затем нажмите «Войти» и откройте страницу авторизации.',
         mcpPreferLabel: 'Приоритет MCP',
         mcpPreferHint: 'При выборе между подходящими инструментами сначала использовать инструменты этого сервера.',
+        mcpPriorityTitleOn: 'Приоритет MCP в этом чате включён',
+        mcpPriorityTitleOff: 'Включить приоритет MCP в этом чате',
         mcpPreferBadge: 'Приоритет MCP',
         mcpOAuthStart: 'Войти',
         mcpOpenAuth: 'Открыть страницу входа',
@@ -7201,10 +7205,10 @@ window.__ModuleLoader__.load({
         }
       }, [refresh])
 
-      const act = async (server, op) => {
+      const act = async (server, op, extra = {}) => {
         setBusy(server.id)
         setError('')
-        const result = await mcpCall(remote, sessionId, { op, serverId: server.id }, 45000)
+        const result = await mcpCall(remote, sessionId, { op, serverId: server.id, ...extra }, 45000)
         if (!alive.current) return
         if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
         await refresh()
@@ -7383,6 +7387,7 @@ window.__ModuleLoader__.load({
       const servers = Array.isArray(data.servers) ? data.servers : []
       if (servers.length === 0) return null
       const attachments = Array.isArray(data.attachments) ? data.attachments : []
+      const priorities = Array.isArray(data.priorities) ? data.priorities : []
       const attachedServers = servers.filter((server) => attachments.includes(server.id))
       return h('div', {
         className: 'bpnd-chat-dock-host bpnd-mcp-chat-host',
@@ -7397,20 +7402,32 @@ window.__ModuleLoader__.load({
             }, t('mcpChat') + (attachedServers.length === 0 ? '' : ` · ${attachedServers.length}`)),
             attachedServers.length === 0
               ? null
-              : attachedServers.map((server) => h('span', { className: 'bpnd-mcp-chip', key: server.id },
-                h('span', {
-                  className: 'bpnd-att-ssh-state ' + mcpStatusClass(server.status),
-                  role: 'img',
-                  title: mcpStatusText(t, server.status) + (mcpStatusDetail(server) === '' ? '' : `: ${mcpStatusDetail(server)}`),
-                  'aria-label': mcpStatusText(t, server.status),
-                }),
-                h('span', null, server.name)))),
+              : attachedServers.map((server) => {
+                const priorityOn = priorities.includes(server.id)
+                const working = busy === server.id
+                return h('span', { className: 'bpnd-mcp-chip', key: server.id },
+                  h('span', {
+                    className: 'bpnd-att-ssh-state ' + mcpStatusClass(server.status),
+                    role: 'img',
+                    title: mcpStatusText(t, server.status) + (mcpStatusDetail(server) === '' ? '' : `: ${mcpStatusDetail(server)}`),
+                    'aria-label': mcpStatusText(t, server.status),
+                  }),
+                  h('span', { className: 'bpnd-mcp-chip-name' }, server.name),
+                  h('button', {
+                    type: 'button', className: 'bpnd-mcp-priority-star' + (priorityOn ? ' is-on' : ''),
+                    title: t(priorityOn ? 'mcpPriorityTitleOn' : 'mcpPriorityTitleOff'),
+                    'aria-label': t('mcpPreferLabel'),
+                    'aria-pressed': priorityOn, disabled: working,
+                    onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
+                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')))
+              })),
           open ? h('div', { className: 'bpnd-mcp-chat-list' },
             servers.map((server) => {
               const attached = attachments.includes(server.id)
               const authorization = server.authorization
               const authUrl = typeof authorization?.authorizationUrl === 'string' ? authorization.authorizationUrl : ''
               const working = busy === server.id
+              const priorityOn = priorities.includes(server.id)
               return h('div', { className: 'bpnd-mcp-chat-row', key: server.id },
                 h('button', {
                   type: 'button', className: 'bpnd-mcp-chat-choice' + (attached ? ' is-on' : ''),
@@ -7420,6 +7437,12 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'bpnd-mcp-chat-mark', 'aria-hidden': 'true' }, attached ? '✓' : ''),
                   h('span', { className: 'bpnd-mcp-chat-name' }, server.name),
                   h('span', { className: 'bpnd-mcp-chat-auth' }, t(MCP_AUTH_LABELS[server.auth?.type] ?? 'mcpAuthNone'))),
+                attached ? h('button', {
+                  type: 'button', className: 'bpnd-mcp-priority-btn' + (priorityOn ? ' is-on' : ''),
+                  title: t(priorityOn ? 'mcpPriorityTitleOn' : 'mcpPriorityTitleOff'),
+                  'aria-pressed': priorityOn, disabled: working,
+                  onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
+                }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆'), h('span', null, t('mcpPreferLabel'))) : null,
                 attached && server.auth?.type === 'oauth' && authUrl !== ''
                   ? h('a', { className: 'bpnd-mcp-link', href: authUrl, target: '_blank', rel: 'noopener noreferrer' }, t('mcpOpenAuth'))
                   : attached && server.auth?.type === 'oauth' && !mcpAuthActive(authorization)
@@ -17705,6 +17728,14 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
       .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 14em; font-size: .8em; color: var(--bpnd-ink-2, #61666b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bpnd-mcp-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .95em; line-height: 1; padding: .1em; cursor: pointer; opacity: .7; }
+      .bpnd-mcp-priority-star:hover:not(:disabled), .bpnd-mcp-priority-star.is-on { color: var(--bpnd-ink, #0f1115); opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-mcp-priority-star:disabled { opacity: .35; cursor: default; }
+      .bpnd-mcp-priority-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .25em; border: 1px solid rgba(127,127,127,.3); border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .78em; padding: .14em .45em; cursor: pointer; white-space: nowrap; }
+      .bpnd-mcp-priority-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-mcp-priority-btn.is-on { background: rgba(127,127,127,.12); color: var(--bpnd-ink, #0f1115); }
+      .bpnd-mcp-priority-btn:disabled { opacity: .4; cursor: default; }
       .bpnd-mcp-chat-list { display: flex; flex-direction: column; gap: .2em; margin: 0 .15em; padding: .25em; border: 1px solid rgba(127,127,127,.25); border-radius: 5px; background: rgba(127,127,127,.035); max-height: 12em; overflow: auto; }
       .bpnd-mcp-chat-row { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; }
       .bpnd-mcp-chat-choice { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .35em; border: 0; background: transparent; color: inherit; font: inherit; padding: .2em .3em; border-radius: 4px; text-align: left; cursor: pointer; }
