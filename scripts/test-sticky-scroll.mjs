@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import {
+  easeScrollProgress,
   isScrollAtBottom,
   isScrollAtTop,
   isScrollable,
   isTerminalAtBottom,
+  prefersReducedMotion,
   sameScrollControlsState,
+  scrollAnimationDuration,
+  scrollAnimationOffset,
   scrollControlsState,
   scrollToBottom,
   scrollToTop,
@@ -122,5 +126,22 @@ assert.equal(sameScrollControlsState(
   terminalScrollControlsState({ viewportY: 11, baseY: 12 }),
   terminalScrollControlsState({ viewportY: 12, baseY: 12 }),
 ), false)
+
+assert.equal(scrollAnimationDuration(0), 0)
+assert.equal(scrollAnimationDuration(NaN), 0)
+assert.equal(scrollAnimationDuration(100), 180)
+assert.equal(scrollAnimationDuration(1000), 266)
+assert.equal(scrollAnimationDuration(1000000), 280)
+assert.ok(scrollAnimationDuration(300) > scrollAnimationDuration(50))
+assert.equal(easeScrollProgress(0), 0)
+assert.equal(easeScrollProgress(0.5), 0.875)
+assert.equal(easeScrollProgress(1), 1)
+assert.equal(easeScrollProgress(-1), 0)
+assert.equal(easeScrollProgress(2), 1)
+assert.equal(scrollAnimationOffset(100, 300, 0), 100)
+assert.equal(scrollAnimationOffset(100, 300, 0.5), 275)
+assert.equal(scrollAnimationOffset(100, 300, 1), 300)
+assert.equal(scrollAnimationOffset(300, 100, 0.5), 125)
+assert.equal(prefersReducedMotion(), false)
 
 console.log('ok   sticky scroll: bottom, pause, detach and resume')

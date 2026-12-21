@@ -26,7 +26,10 @@ import { redactCommandText, redactOutputText } from './secret-redaction.js'
 import {
   isScrollAtBottom,
   isTerminalAtBottom,
+  prefersReducedMotion,
   sameScrollControlsState,
+  scrollAnimationDuration,
+  scrollAnimationOffset,
   scrollControlsState,
   scrollToBottom,
   scrollToTop,
@@ -8667,6 +8670,7 @@ window.__ModuleLoader__.load({
       onTerminalIdRef.current = onTerminalId
       const onGoneRef = useRef(onGone)
       onGoneRef.current = onGone
+      const scrollAnimationRef = useRef(null)
       const [scrollControls, setScrollControls] = useState({
         scrollable: false,
         atTop: true,
@@ -8677,6 +8681,11 @@ window.__ModuleLoader__.load({
         if (terminal === null) return
         const next = terminalScrollControlsState(terminal.buffer.active)
         setScrollControls((prev) => (sameScrollControlsState(prev, next) ? prev : next))
+      }
+      const cancelScrollAnimation = () => {
+        if (scrollAnimationRef.current === null) return
+        cancelAnimationFrame(scrollAnimationRef.current)
+        scrollAnimationRef.current = null
       }
 
       useEffect(() => {
@@ -8706,6 +8715,11 @@ window.__ModuleLoader__.load({
           if (typeof text === 'string' && text !== '') terminal.paste(text)
         }
         host.addEventListener('paste', onPaste, true)
+        const onUserScrollInput = () => cancelScrollAnimation()
+        host.addEventListener('wheel', onUserScrollInput, { passive: true })
+        host.addEventListener('pointerdown', onUserScrollInput)
+        host.addEventListener('touchstart', onUserScrollInput, { passive: true })
+        host.addEventListener('keydown', onUserScrollInput)
         termRef.current = terminal
         fitRef.current = fit
         syncScrollControls()
@@ -8891,8 +8905,13 @@ window.__ModuleLoader__.load({
           clearTimeout(retryTimer)
           clearTimeout(promptFlushTimer)
           cancelAnimationFrame(frame)
+          cancelScrollAnimation()
           observer?.disconnect()
           host.removeEventListener('paste', onPaste, true)
+          host.removeEventListener('wheel', onUserScrollInput)
+          host.removeEventListener('pointerdown', onUserScrollInput)
+          host.removeEventListener('touchstart', onUserScrollInput)
+          host.removeEventListener('keydown', onUserScrollInput)
           scrollDisposable.dispose()
           writeParsedDisposable.dispose()
           inputDisposable.dispose()
@@ -8934,9 +8953,41 @@ window.__ModuleLoader__.load({
       const jumpTerminal = (toBottom) => {
         const terminal = termRef.current
         if (terminal === null) return
-        if (toBottom) terminal.scrollToBottom()
-        else terminal.scrollToTop()
-        syncScrollControls()
+        cancelScrollAnimation()
+        const from = terminal.buffer.active.viewportY
+        const target = toBottom ? terminal.buffer.active.baseY : 0
+        const distance = Math.abs(target - from)
+        if (distance === 0) {
+          syncScrollControls()
+          return
+        }
+        if (distance <= 1 || prefersReducedMotion()) {
+          if (toBottom) terminal.scrollToBottom()
+          else terminal.scrollToTop()
+          syncScrollControls()
+          return
+        }
+        const duration = scrollAnimationDuration(distance * 16)
+        let start
+        const tick = (time) => {
+          if (termRef.current !== terminal) {
+            scrollAnimationRef.current = null
+            return
+          }
+          if (start === undefined) start = time
+          const progress = Math.min(1, (time - start) / duration)
+          const currentTarget = toBottom ? terminal.buffer.active.baseY : 0
+          const next = Math.round(scrollAnimationOffset(from, currentTarget, progress))
+          const delta = next - terminal.buffer.active.viewportY
+          if (delta !== 0) terminal.scrollLines(delta)
+          syncScrollControls()
+          if (progress < 1) {
+            scrollAnimationRef.current = requestAnimationFrame(tick)
+            return
+          }
+          scrollAnimationRef.current = null
+        }
+        scrollAnimationRef.current = requestAnimationFrame(tick)
       }
 
       return h('div', { className: 'bpnd-term-wrap' },
@@ -9290,6 +9341,7 @@ window.__ModuleLoader__.load({
       const agentListRefs = useRef(new Map())
       const agentLogMenuRef = useRef(null)
       const agentStickBottom = useRef(new Map())
+      const agentScrollAnimations = useRef(new Map())
       const agentTabsId = useRef(null)
       if (agentTabsId.current === null) agentTabsId.current = `bpnd-agent-log-${Math.random().toString(36).slice(2)}`
 
@@ -9770,6 +9822,16 @@ window.__ModuleLoader__.load({
           syncAgentScrollControls(groupId, list)
         }
       }
+      const stopAgentScrollAnimation = (groupId) => {
+        const frame = agentScrollAnimations.current.get(groupId)
+        if (frame === undefined) return
+        cancelAnimationFrame(frame)
+        agentScrollAnimations.current.delete(groupId)
+      }
+      useEffect(() => () => {
+        for (const frame of agentScrollAnimations.current.values()) cancelAnimationFrame(frame)
+        agentScrollAnimations.current.clear()
+      }, [])
       useEffect(() => {
         syncAgentStick()
       }, [agentFolded, agentHeight])
@@ -9815,10 +9877,48 @@ window.__ModuleLoader__.load({
       const jumpAgentScroll = (groupId, toBottom) => {
         const list = agentListRefs.current.get(groupId)
         if (list === undefined) return
-        agentStickBottom.current.set(groupId, toBottom)
-        if (toBottom) scrollToBottom(list)
-        else scrollToTop(list)
-        syncAgentScrollControls(groupId, list)
+        stopAgentScrollAnimation(groupId)
+        const from = list.scrollTop
+        const target = toBottom ? Math.max(0, list.scrollHeight - list.clientHeight) : 0
+        const distance = Math.abs(target - from)
+        if (!toBottom) agentStickBottom.current.set(groupId, false)
+        if (distance === 0 || prefersReducedMotion()) {
+          if (toBottom) {
+            scrollToBottom(list)
+            agentStickBottom.current.set(groupId, isScrollAtBottom(list))
+          } else {
+            scrollToTop(list)
+            agentStickBottom.current.set(groupId, false)
+          }
+          syncAgentScrollControls(groupId, list)
+          return
+        }
+        const duration = scrollAnimationDuration(distance)
+        let start
+        const tick = (time) => {
+          if (agentListRefs.current.get(groupId) !== list) {
+            agentScrollAnimations.current.delete(groupId)
+            return
+          }
+          if (start === undefined) start = time
+          const progress = Math.min(1, (time - start) / duration)
+          const currentTarget = toBottom ? Math.max(0, list.scrollHeight - list.clientHeight) : 0
+          list.scrollTop = scrollAnimationOffset(from, currentTarget, progress)
+          syncAgentScrollControls(groupId, list)
+          if (progress < 1) {
+            agentScrollAnimations.current.set(groupId, requestAnimationFrame(tick))
+            return
+          }
+          agentScrollAnimations.current.delete(groupId)
+          if (toBottom) {
+            scrollToBottom(list)
+            agentStickBottom.current.set(groupId, true)
+          } else {
+            agentStickBottom.current.set(groupId, false)
+          }
+          syncAgentScrollControls(groupId, list)
+        }
+        agentScrollAnimations.current.set(groupId, requestAnimationFrame(tick))
       }
       const [sudoPrompt, setSudoPrompt] = useState(null)
       const [sudoPassword, setSudoPassword] = useState('')
@@ -10089,6 +10189,7 @@ window.__ModuleLoader__.load({
       const selectAgentTab = (groupId, connectionId) => {
         const cur = readAgentModel()
         if ((cur.groupActive[groupId] ?? '') === connectionId && cur.activeGroupId === groupId) return
+        stopAgentScrollAnimation(groupId)
         agentStickBottom.current.set(groupId, true)
         commitAgentView({
           ...cur,
@@ -10839,6 +10940,9 @@ window.__ModuleLoader__.load({
                 agentStickBottom.current.set(groupId, isScrollAtBottom(event.currentTarget))
                 syncAgentScrollControls(groupId, event.currentTarget)
               },
+              onWheel: () => stopAgentScrollAnimation(groupId),
+              onTouchStart: () => stopAgentScrollAnimation(groupId),
+              onPointerDown: () => stopAgentScrollAnimation(groupId),
             },
               visibleEntries.length === 0
                 ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
@@ -17649,7 +17753,7 @@ window.__ModuleLoader__.load({
       .bpnd-agent-log-notice-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-agent-scroll { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
       .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .4em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.4; background: #ffffff; }
-      .bpnd-scroll-jump { position: absolute; right: 1.15em; bottom: .55em; z-index: 3; display: flex; flex-direction: column; gap: 1px; padding: 2px; border: 1px solid var(--bpnd-scroll-jump-border, rgba(0,0,0,.14)); border-radius: 999px; background: var(--bpnd-scroll-jump-bg, rgba(255,255,255,.72)); box-shadow: var(--bpnd-scroll-jump-shadow, 0 2px 8px rgba(0,0,0,.14)); opacity: .46; backdrop-filter: blur(2px); transition: opacity .14s ease; }
+      .bpnd-scroll-jump { position: absolute; right: 2.3em; bottom: 1.1em; z-index: 3; display: flex; flex-direction: column; gap: 1px; padding: 1px; border: 1px solid var(--bpnd-scroll-jump-border, rgba(0,0,0,.14)); border-radius: 999px; background: var(--bpnd-scroll-jump-bg, rgba(255,255,255,.72)); box-shadow: var(--bpnd-scroll-jump-shadow, 0 2px 8px rgba(0,0,0,.14)); opacity: .46; backdrop-filter: blur(2px); transition: opacity .14s ease; font-size: .5em; }
       .bpnd-scroll-jump:hover, .bpnd-scroll-jump:focus-within { opacity: .96; }
       .bpnd-scroll-jump-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.75em; height: 1.75em; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--bpnd-icon, #353638); line-height: 1; cursor: pointer; }
       .bpnd-scroll-jump-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }

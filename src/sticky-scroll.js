@@ -73,3 +73,35 @@ export function sameScrollControlsState(a, b) {
     && a.atTop === b.atTop
     && a.atBottom === b.atBottom
 }
+
+/** Fast end-jump animation bounds, in milliseconds. */
+export const SCROLL_ANIMATION_MIN_MS = 140
+export const SCROLL_ANIMATION_MAX_MS = 280
+
+/** A short ease-out scroll: small moves are quick, long ones stay under 280 ms. */
+export function scrollAnimationDuration(distance) {
+  const value = Math.max(0, Number(distance) || 0)
+  if (value === 0) return 0
+  return Math.round(Math.min(
+    SCROLL_ANIMATION_MAX_MS,
+    SCROLL_ANIMATION_MIN_MS + Math.sqrt(value) * 4,
+  ))
+}
+
+/** Cubic ease-out progress in the 0..1 range. */
+export function easeScrollProgress(progress) {
+  const clamped = Math.max(0, Math.min(1, Number(progress) || 0))
+  return 1 - Math.pow(1 - clamped, 3)
+}
+
+/** Scroll offset at a point of the animation. */
+export function scrollAnimationOffset(from, to, progress) {
+  return from + (to - from) * easeScrollProgress(progress)
+}
+
+/** Respect the OS "reduce motion" preference by falling back to a jump. */
+export function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
