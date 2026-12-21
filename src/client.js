@@ -7429,14 +7429,16 @@ window.__ModuleLoader__.load({
         }
       }, [refresh])
 
-      const act = async (server, op) => {
+      const act = async (server, op, extra = {}) => {
         setBusy(server.id)
         setError('')
-        const result = await mcpCall(remote, sessionId, { op, serverId: server.id }, 45000)
+        const result = await mcpCall(remote, sessionId, { op, serverId: server.id, ...extra }, 45000)
         if (!alive.current) return
-        if (result?.ok !== true) setError(mcpErrorText(t, result?.error))
+        const actionError = result?.ok === true ? '' : mcpErrorText(t, result?.error)
+        if (actionError !== '') setError(actionError)
         await refresh()
         if (!alive.current) return
+        if (actionError !== '') setError(actionError)
         setBusy('')
         if (result?.ok === true && op === 'authorize') setTimeout(() => { void refresh() }, 700)
       }
@@ -7472,12 +7474,12 @@ window.__ModuleLoader__.load({
                   }),
                   h('span', { className: 'bpnd-mcp-chip-name' }, server.name),
                   h('button', {
-                    type: 'button', className: 'bpnd-mcp-priority-btn' + (priorityOn ? ' is-on' : ''),
+                    type: 'button', className: 'bpnd-mcp-priority-star' + (priorityOn ? ' is-on' : ''),
                     title: t(priorityOn ? 'mcpPriorityTitleOn' : 'mcpPriorityTitleOff'),
                     'aria-label': t('mcpPreferLabel'),
                     'aria-pressed': priorityOn, disabled: working,
                     onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
-                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆'), h('span', null, t('mcpPreferLabel'))),
+                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')),
                   h('button', {
                     type: 'button', className: 'bpnd-mcp-detach',
                     title: t('mcpDetach'), 'aria-label': t('mcpDetach'),
@@ -7503,11 +7505,11 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'bpnd-mcp-chat-name' }, server.name),
                   h('span', { className: 'bpnd-mcp-chat-auth' }, t(MCP_AUTH_LABELS[server.auth?.type] ?? 'mcpAuthNone'))),
                 attached ? h('button', {
-                  type: 'button', className: 'bpnd-mcp-priority-btn' + (priorityOn ? ' is-on' : ''),
+                  type: 'button', className: 'bpnd-mcp-priority-star' + (priorityOn ? ' is-on' : ''),
                   title: t(priorityOn ? 'mcpPriorityTitleOn' : 'mcpPriorityTitleOff'),
                   'aria-pressed': priorityOn, disabled: working,
                   onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
-                }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆'), h('span', null, t('mcpPreferLabel'))) : null,
+                }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')) : null,
                 attached && server.auth?.type === 'oauth' && authUrl !== ''
                   ? h('a', { className: 'bpnd-mcp-link', href: authUrl, target: '_blank', rel: 'noopener noreferrer' }, t('mcpOpenAuth'))
                   : attached && server.auth?.type === 'oauth' && !mcpAuthActive(authorization)
@@ -17984,16 +17986,13 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
       .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 100%; font-size: .8em; color: var(--bpnd-ink-2, #61666b); white-space: nowrap; }
       .bpnd-mcp-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .95em; line-height: 1; padding: .1em; cursor: pointer; opacity: .7; }
-      .bpnd-mcp-priority-star:hover:not(:disabled), .bpnd-mcp-priority-star.is-on { color: var(--bpnd-ink, #0f1115); opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: 1em; line-height: 1; padding: .15em .3em; cursor: pointer; opacity: .7; }
+      .bpnd-mcp-priority-star:hover:not(:disabled) { color: var(--bpnd-ink, #0f1115); opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-mcp-priority-star.is-on { color: var(--bpnd-warn, #d29922); opacity: 1; }
       .bpnd-mcp-priority-star:disabled { opacity: .35; cursor: default; }
       .bpnd-mcp-detach { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: 1em; line-height: 1; padding: .05em .2em; cursor: pointer; opacity: .7; }
       .bpnd-mcp-detach:hover:not(:disabled) { color: var(--bpnd-ink, #0f1115); background: var(--bpnd-hover, rgba(38,49,72,.06)); opacity: 1; }
       .bpnd-mcp-detach:disabled { opacity: .35; cursor: default; }
-      .bpnd-mcp-priority-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .25em; border: 1px solid rgba(127,127,127,.3); border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .78em; padding: .14em .45em; cursor: pointer; white-space: nowrap; }
-      .bpnd-mcp-priority-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
-      .bpnd-mcp-priority-btn.is-on { background: rgba(127,127,127,.12); color: var(--bpnd-ink, #0f1115); }
-      .bpnd-mcp-priority-btn:disabled { opacity: .4; cursor: default; }
       .bpnd-mcp-chat-list { display: flex; flex-direction: column; gap: .2em; margin: 0 .15em; padding: .25em; border: 1px solid rgba(127,127,127,.25); border-radius: 5px; background: rgba(127,127,127,.035); max-height: 12em; overflow: auto; }
       .bpnd-mcp-chat-row { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; }
       .bpnd-mcp-chat-choice { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .35em; border: 0; background: transparent; color: inherit; font: inherit; padding: .2em .3em; border-radius: 4px; text-align: left; cursor: pointer; }
