@@ -263,7 +263,7 @@ export function createMcpController(ctx, options = {}) {
 
   async function listView(sessionId) {
     const doc = await store.read()
-    const live = ctx.agents.get(sessionId)
+    const live = sessionId === '' ? undefined : ctx.agents.get(sessionId)
     if (live !== undefined) ensureAgent(live)
     const runtime = runtimes.get(sessionId)
     const attachments = (doc.attachments[sessionId] ?? []).filter((id) => doc.servers.some((server) => server.id === id))
