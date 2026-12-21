@@ -15,7 +15,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   McpStore,
-  MCP_AUTH_TYPES,
   MCP_MAX_ATTACHMENTS,
   MCP_MAX_SERVERS,
   MCP_SESSION_ID_RE,
@@ -52,7 +51,11 @@ function clientHostFor(module, agent) {
   const cache = globalThis[HOST_CACHE] ??= new WeakMap()
   let host = cache.get(agent)
   if (host === undefined) {
-    host = new module.McpClientHost(agent.ctx)
+    // The global mcp-manager already provides `mcpClientHost`. Isolate that
+    // one service so this host can live on the Agent's own scope without
+    // colliding with the manager; every other service (tools, credentials,
+    // webServer, authorization) still resolves from the Agent's context.
+    host = new module.McpClientHost(agent.ctx.isolate('mcpClientHost'))
     cache.set(agent, host)
   }
   return host
@@ -107,9 +110,11 @@ function cloneView(status) {
 
 /**
  * @param ctx - a child context carrying agents, tools and credentials.
+ * @param options - test seam for the mcp-client module loader.
  */
-export function createMcpController(ctx) {
+export function createMcpController(ctx, options = {}) {
   const store = new McpStore()
+  const loadClient = options.loadClient ?? loadMcpClient
   const runtimes = new Map()
   let disposed = false
 
@@ -159,7 +164,7 @@ export function createMcpController(ctx) {
     }
     runtime.installed.set(server.id, entry)
     try {
-      const module = await loadMcpClient()
+      const module = await loadClient()
       const host = clientHostFor(module, runtime.agent)
       const resolved = host.validate(clientConfigFor(server), [server.name])
       if (server.auth?.type === 'oauth') {
@@ -214,9 +219,9 @@ export function createMcpController(ctx) {
   }
 
   function ensureAgent(agent) {
-    if (disposed || agent === undefined || typeof agent?.id !== 'string' || !MCP_SESSION_ID_RE.test(agent.id)) return
+    if (disposed || agent === undefined || typeof agent?.id !== 'string' || !MCP_SESSION_ID_RE.test(agent.id)) return Promise.resolve()
     const runtime = runtimeFor(agent)
-    void syncAgent(runtime.agent)
+    return syncAgent(runtime.agent)
   }
 
   async function syncAll() {
