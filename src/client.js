@@ -831,6 +831,7 @@ window.__ModuleLoader__.load({
         mcpStatusInactive: 'Not running',
         mcpChat: 'MCP',
         mcpChatAttached: 'Attached',
+        mcpShowAll: 'Show all attached servers',
         mcpError: 'MCP action failed',
         mcpErrUnavailable: 'The MCP host service is unavailable.',
         mcpErrInvalidName: 'Name: Latin letters, digits, _ or -, up to 32 characters.',
@@ -1286,6 +1287,7 @@ window.__ModuleLoader__.load({
         mcpStatusInactive: 'Не запущено',
         mcpChat: 'MCP',
         mcpChatAttached: 'Прикреплено',
+        mcpShowAll: 'Показать все прикреплённые серверы',
         mcpError: 'Действие MCP не выполнено',
         mcpErrUnavailable: 'Хост-служба MCP недоступна.',
         mcpErrInvalidName: 'Имя: латинские буквы, цифры, _ или -, до 32 символов.',
@@ -7449,6 +7451,8 @@ window.__ModuleLoader__.load({
       const attachments = Array.isArray(data.attachments) ? data.attachments : []
       const priorities = Array.isArray(data.priorities) ? data.priorities : []
       const attachedServers = servers.filter((server) => attachments.includes(server.id))
+      const visibleAttached = attachedServers.slice(0, 2)
+      const hiddenAttached = attachedServers.length - visibleAttached.length
       return h('div', {
         className: 'bpnd-chat-dock-host bpnd-mcp-chat-host',
         onContextMenu: (event) => event.stopPropagation(),
@@ -7462,7 +7466,7 @@ window.__ModuleLoader__.load({
             }, t('mcpChat') + (attachedServers.length === 0 ? '' : ` · ${attachedServers.length}`)),
             attachedServers.length === 0
               ? null
-              : attachedServers.map((server) => {
+              : visibleAttached.map((server) => {
                 const priorityOn = priorities.includes(server.id)
                 const working = busy === server.id
                 return h('span', { className: 'bpnd-mcp-chip', key: server.id },
@@ -7486,7 +7490,13 @@ window.__ModuleLoader__.load({
                     disabled: working,
                     onClick: () => { void act(server, 'detach') },
                   }, h('span', { 'aria-hidden': 'true' }, '×')))
-              })),
+              }),
+            hiddenAttached > 0 ? h('button', {
+              type: 'button', className: 'bpnd-mcp-chat-more',
+              title: t('mcpShowAll'), 'aria-label': t('mcpShowAll'),
+              onClick: () => setOpen(true),
+            }, `+${hiddenAttached}`) : null,
+          ),
           open ? h('div', { className: 'bpnd-mcp-chat-list' },
             servers.map((server) => {
               const attached = attachments.includes(server.id)
@@ -11487,7 +11497,6 @@ window.__ModuleLoader__.load({
       const agentTarget = agentPlacement === 'chat' ? agentChatHost : agentIdeTarget
       const anyChat = terminalPlacement === 'chat' || agentPlacement === 'chat'
       return h(React.Fragment, null,
-        h(McpChatBar, { sessionId, remote, t }),
         anyChat ? h('div', { className: 'bpnd-chat-dock-host' },
           h('div', {
             className: 'bpnd-dock-slot',
@@ -17984,6 +17993,8 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; font-size: .8em; }
       .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
+      .bpnd-mcp-chat-more { flex: 0 0 auto; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .8em; padding: .16em .45em; cursor: pointer; }
+      .bpnd-mcp-chat-more:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-mcp-chip { display: inline-flex; align-items: center; gap: .3em; max-width: 100%; font-size: .8em; color: var(--bpnd-ink-2, #61666b); white-space: nowrap; }
       .bpnd-mcp-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: 1em; line-height: 1; padding: .15em .3em; cursor: pointer; opacity: .7; }
@@ -18338,6 +18349,19 @@ window.__ModuleLoader__.load({
           id: ID,
           order: 50,
         }, ComposerBridge)), 'bpnd-ide: composer bridge')
+
+        // The MCP selector lives above the composer card, not below it: a
+        // full-width composer-input dock is the slot DSH allocates for it.
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: `${ID}.mcp-chat`,
+          order: 60,
+          locale: NS,
+        }, (props) => h(McpChatBar, {
+          ...props,
+          key: props.sessionId,
+          remote: ctx.remote,
+        }))), 'bpnd-ide: MCP chat selector')
 
         // The terminal and Agent commands docks are owned here, once per
         // session, and teleported either into the IDE column or below the
