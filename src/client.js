@@ -7420,7 +7420,13 @@ window.__ModuleLoader__.load({
                     'aria-label': t('mcpPreferLabel'),
                     'aria-pressed': priorityOn, disabled: working,
                     onClick: () => { void act(server, 'priority', { enabled: !priorityOn }) },
-                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')))
+                  }, h('span', { 'aria-hidden': 'true' }, priorityOn ? '★' : '☆')),
+                  h('button', {
+                    type: 'button', className: 'bpnd-mcp-detach',
+                    title: t('mcpDetach'), 'aria-label': t('mcpDetach'),
+                    disabled: working,
+                    onClick: () => { void act(server, 'detach') },
+                  }, h('span', { 'aria-hidden': 'true' }, '×')))
               })),
           open ? h('div', { className: 'bpnd-mcp-chat-list' },
             servers.map((server) => {
@@ -7432,6 +7438,7 @@ window.__ModuleLoader__.load({
               return h('div', { className: 'bpnd-mcp-chat-row', key: server.id },
                 h('button', {
                   type: 'button', className: 'bpnd-mcp-chat-choice' + (attached ? ' is-on' : ''),
+                  title: t(attached ? 'mcpDetach' : 'mcpAttach'),
                   'aria-pressed': attached, disabled: working,
                   onClick: () => { void act(server, attached ? 'detach' : 'attach') },
                 },
@@ -17750,6 +17757,9 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-priority-star { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .95em; line-height: 1; padding: .1em; cursor: pointer; opacity: .7; }
       .bpnd-mcp-priority-star:hover:not(:disabled), .bpnd-mcp-priority-star.is-on { color: var(--bpnd-ink, #0f1115); opacity: 1; background: var(--bpnd-hover, rgba(38,49,72,.06)); }
       .bpnd-mcp-priority-star:disabled { opacity: .35; cursor: default; }
+      .bpnd-mcp-detach { flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: 1em; line-height: 1; padding: .05em .2em; cursor: pointer; opacity: .7; }
+      .bpnd-mcp-detach:hover:not(:disabled) { color: var(--bpnd-ink, #0f1115); background: var(--bpnd-hover, rgba(38,49,72,.06)); opacity: 1; }
+      .bpnd-mcp-detach:disabled { opacity: .35; cursor: default; }
       .bpnd-mcp-priority-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .25em; border: 1px solid rgba(127,127,127,.3); border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .78em; padding: .14em .45em; cursor: pointer; white-space: nowrap; }
       .bpnd-mcp-priority-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
       .bpnd-mcp-priority-btn.is-on { background: rgba(127,127,127,.12); color: var(--bpnd-ink, #0f1115); }
