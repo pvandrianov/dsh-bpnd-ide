@@ -17990,9 +17990,9 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-field { display: flex; flex-direction: column; gap: .18em; margin-top: .45em; }
       .bpnd-mcp-label { font-size: .8em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-mcp-dialog .bpnd-dialog-sub { margin: .2em 0 0; }
-      .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; font-size: .8em; }
-      .bpnd-mcp-chat-host { display: block; flex: 0 0 auto; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; }
-      .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
+      .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; width: 100%; max-width: var(--dsh-composer-card-max-width, 912px); margin-inline: auto; font-size: .8em; }
+      .bpnd-mcp-chat-host { display: block; flex: 0 0 auto; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; padding-inline: var(--dsh-composer-side-clearance, 16px); }
+      .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0; }
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
       .bpnd-mcp-chat-more { flex: 0 0 auto; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .8em; padding: .16em .45em; cursor: pointer; }
       .bpnd-mcp-chat-more:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); color: var(--bpnd-ink, #0f1115); }
