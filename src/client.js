@@ -7454,7 +7454,7 @@ window.__ModuleLoader__.load({
       const visibleAttached = attachedServers.slice(0, 2)
       const hiddenAttached = attachedServers.length - visibleAttached.length
       return h('div', {
-        className: 'bpnd-chat-dock-host bpnd-mcp-chat-host',
+        className: 'bpnd-mcp-chat-host',
         onContextMenu: (event) => event.stopPropagation(),
       },
         h('div', { className: 'bpnd-mcp-chat' },
@@ -17991,6 +17991,7 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-label { font-size: .8em; color: var(--bpnd-ink-2, #61666b); }
       .bpnd-mcp-dialog .bpnd-dialog-sub { margin: .2em 0 0; }
       .bpnd-mcp-chat { display: flex; flex-direction: column; gap: .25em; font-size: .8em; }
+      .bpnd-mcp-chat-host { display: block; flex: 0 0 auto; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; }
       .bpnd-mcp-chat-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35em; padding: 0 .25em; }
       .bpnd-mcp-chat-toggle { font-size: .82em; padding: .16em .6em; }
       .bpnd-mcp-chat-more { flex: 0 0 auto; border: 0; border-radius: 4px; background: transparent; color: var(--bpnd-ink-3, #81858c); font: inherit; font-size: .8em; padding: .16em .45em; cursor: pointer; }
