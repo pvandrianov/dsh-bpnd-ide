@@ -23,6 +23,7 @@ import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
 import { redactCommandText, redactOutputText } from './secret-redaction.js'
+import { isScrollAtBottom, isTerminalAtBottom, scrollToBottom } from './sticky-scroll.js'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { XTERM_CSS } from './xterm-css.data.js'
@@ -8616,6 +8617,9 @@ window.__ModuleLoader__.load({
           fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
           fontSize,
           scrollback: 4000,
+          // Following is governed by the viewport position alone: typing,
+          // including Ctrl+C, must not pull a reader who scrolled up down.
+          scrollOnUserInput: false,
           theme: terminalTheme(dark),
         })
         const fit = new FitAddon()
@@ -8635,6 +8639,17 @@ window.__ModuleLoader__.load({
         termRef.current = terminal
         fitRef.current = fit
         let disposed = false
+        let followOutput = true
+        const scrollDisposable = terminal.onScroll(() => {
+          const buffer = terminal.buffer.active
+          if (buffer.type === 'normal') followOutput = isTerminalAtBottom(buffer)
+        })
+        const writeParsedDisposable = terminal.onWriteParsed(() => {
+          if (disposed) return
+          const buffer = terminal.buffer.active
+          if (!followOutput || buffer.type !== 'normal' || isTerminalAtBottom(buffer)) return
+          terminal.scrollToBottom()
+        })
         let terminalId
         let cursor = 0
         let timer
@@ -8802,6 +8817,8 @@ window.__ModuleLoader__.load({
           cancelAnimationFrame(frame)
           observer?.disconnect()
           host.removeEventListener('paste', onPaste, true)
+          scrollDisposable.dispose()
+          writeParsedDisposable.dispose()
           inputDisposable.dispose()
           resizeDisposable.dispose()
           termRef.current = null
@@ -9634,9 +9651,11 @@ window.__ModuleLoader__.load({
           return changed ? next : prev
         })
       }, [agentLog])
-      // Keep the newest command in view while the reader is at the bottom;
-      // opening the pane or expanding it jumps every area there. Switching a
-      // tab marks that area at the bottom in selectAgentTab.
+      // Keep the newest command in view while the reader is at the bottom.
+      // Opening the pane or expanding it jumps every area there. Switching a
+      // tab marks that area at the bottom in selectAgentTab. Scrolling up
+      // pauses following; reaching the bottom again resumes it on the next
+      // poll when new output arrives.
       useEffect(() => {
         if (!agentLogOpen || agentPaneCollapsed) return
         for (const group of agentModel.groups) agentStickBottom.current.set(group.id, true)
@@ -9644,10 +9663,9 @@ window.__ModuleLoader__.load({
       // Folding or resizing changes the list height without a scroll event;
       // refresh the "reader is at the bottom" state so the next poll does not
       // jump when the reader is no longer at the bottom.
-      const agentListIsAtBottom = (list) => list.scrollHeight - list.scrollTop - list.clientHeight < 1
       const syncAgentStick = () => {
         for (const [groupId, list] of agentListRefs.current) {
-          agentStickBottom.current.set(groupId, agentListIsAtBottom(list))
+          agentStickBottom.current.set(groupId, isScrollAtBottom(list))
         }
       }
       useEffect(() => {
@@ -9689,7 +9707,7 @@ window.__ModuleLoader__.load({
         if (!agentLogOpen || agentPaneCollapsed) return
         for (const [groupId, list] of agentListRefs.current) {
           if (agentStickBottom.current.get(groupId) === false) continue
-          list.scrollTop = list.scrollHeight
+          scrollToBottom(list)
         }
       }, [agentLog, agentLogOpen, agentPaneCollapsed, agentHeight, agentView])
       const [sudoPrompt, setSudoPrompt] = useState(null)
@@ -10707,7 +10725,7 @@ window.__ModuleLoader__.load({
               else agentListRefs.current.set(groupId, node)
             },
             onScroll: (event) => {
-              agentStickBottom.current.set(groupId, agentListIsAtBottom(event.currentTarget))
+              agentStickBottom.current.set(groupId, isScrollAtBottom(event.currentTarget))
             },
           },
             visibleEntries.length === 0
