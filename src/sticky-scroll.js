@@ -16,6 +16,16 @@ export function isScrollAtBottom(view, tolerance = STICKY_SCROLL_TOLERANCE) {
   return view.scrollHeight - view.clientHeight - view.scrollTop <= tolerance
 }
 
+/** Whether a scroll container is at (or within the tolerance of) its start. */
+export function isScrollAtTop(view, tolerance = STICKY_SCROLL_TOLERANCE) {
+  return view.scrollTop <= tolerance
+}
+
+/** Whether the content is taller than the viewport by more than a rounding gap. */
+export function isScrollable(view, tolerance = STICKY_SCROLL_TOLERANCE) {
+  return view.scrollHeight - view.clientHeight > tolerance
+}
+
 /**
  * Snap a scroll container to its real bottom. Returns true when it moved.
  * Writing the exact target also closes a fractional gap inside the tolerance.
@@ -27,7 +37,39 @@ export function scrollToBottom(element) {
   return true
 }
 
+/** Snap a scroll container to its start. Returns true when it moved. */
+export function scrollToTop(element) {
+  if (element.scrollTop <= 0) return false
+  element.scrollTop = 0
+  return true
+}
+
 /** xterm's viewport is measured in buffer lines, not in CSS pixels. */
 export function isTerminalAtBottom(buffer) {
   return buffer.viewportY >= buffer.baseY
+}
+
+/** Which end-jump buttons a DOM scroll container should show and enable. */
+export function scrollControlsState(view, tolerance = STICKY_SCROLL_TOLERANCE) {
+  return {
+    scrollable: isScrollable(view, tolerance),
+    atTop: isScrollAtTop(view, tolerance),
+    atBottom: isScrollAtBottom(view, tolerance),
+  }
+}
+
+/** The same end-jump state for xterm's line-based viewport. */
+export function terminalScrollControlsState(buffer) {
+  return {
+    scrollable: buffer.baseY > 0,
+    atTop: buffer.viewportY <= 0,
+    atBottom: isTerminalAtBottom(buffer),
+  }
+}
+
+/** Compare button states so scroll events do not cause needless re-renders. */
+export function sameScrollControlsState(a, b) {
+  return a.scrollable === b.scrollable
+    && a.atTop === b.atTop
+    && a.atBottom === b.atBottom
 }

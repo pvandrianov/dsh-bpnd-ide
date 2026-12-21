@@ -23,7 +23,15 @@ import { tags } from '@lezer/highlight'
 import { SETI_DEFAULT, SETI_EXT, SETI_NAMES, SETI_FONT } from './seti-icons.js'
 import { SETTINGS_SCHEMA_VERSION, migrateSettings, migrationOps } from './settings-migrations.js'
 import { redactCommandText, redactOutputText } from './secret-redaction.js'
-import { isScrollAtBottom, isTerminalAtBottom, scrollToBottom } from './sticky-scroll.js'
+import {
+  isScrollAtBottom,
+  isTerminalAtBottom,
+  sameScrollControlsState,
+  scrollControlsState,
+  scrollToBottom,
+  scrollToTop,
+  terminalScrollControlsState,
+} from './sticky-scroll.js'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { XTERM_CSS } from './xterm-css.data.js'
@@ -591,6 +599,8 @@ window.__ModuleLoader__.load({
         agentLogTitle: 'Agent commands',
         agentLogEmpty: 'No commands yet',
         agentLogRunning: 'running…',
+        scrollToTop: 'Scroll to top',
+        scrollToBottom: 'Scroll to bottom',
         paneHide: 'Hide',
         agentLogTruncated: '…output truncated',
         paneCollapse: 'Collapse to strip',
@@ -1044,6 +1054,8 @@ window.__ModuleLoader__.load({
         agentLogTitle: 'Команды агента',
         agentLogEmpty: 'Команд пока нет',
         agentLogRunning: 'выполняется…',
+        scrollToTop: 'Прокрутить в начало',
+        scrollToBottom: 'Прокрутить в конец',
         paneHide: 'Скрыть',
         agentLogTruncated: '…вывод обрезан',
         paneCollapse: 'Свернуть в полоску',
@@ -4178,6 +4190,46 @@ window.__ModuleLoader__.load({
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
         strokeLinecap: 'round', strokeLinejoin: 'round',
       }))
+    }
+
+    /** Double chevron of an end-jump button: up for the start, down for the end. */
+    function ScrollJumpIcon({ toBottom }) {
+      return h('svg', {
+        viewBox: '0 0 16 16', className: 'bpnd-icon', 'aria-hidden': true,
+        style: { width: '1em', height: '1em' },
+      }, h('path', {
+        d: toBottom
+          ? 'M4 5l4 4 4-4 M4 9l4 4 4-4'
+          : 'M4 11l4-4 4 4 M4 7l4-4 4 4',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
+      }))
+    }
+
+    /**
+     * Semi-transparent pair of end-jump buttons. It is rendered only when the
+     * scroll container overflows; an end button becomes disabled at that end.
+     */
+    function ScrollJumpButtons({ t, state, onTop, onBottom }) {
+      if (state === undefined || state === null || !state.scrollable) return null
+      return h('div', { className: 'bpnd-scroll-jump' },
+        h('button', {
+          type: 'button',
+          className: 'bpnd-scroll-jump-btn',
+          title: t('scrollToTop'),
+          'aria-label': t('scrollToTop'),
+          disabled: state.atTop,
+          onClick: onTop,
+        }, h(ScrollJumpIcon, { toBottom: false })),
+        h('button', {
+          type: 'button',
+          className: 'bpnd-scroll-jump-btn',
+          title: t('scrollToBottom'),
+          'aria-label': t('scrollToBottom'),
+          disabled: state.atBottom,
+          onClick: onBottom,
+        }, h(ScrollJumpIcon, { toBottom: true })),
+      )
     }
 
     /** Header chevron of a bottom pane: down when expanded, up when collapsed. */
@@ -8615,6 +8667,17 @@ window.__ModuleLoader__.load({
       onTerminalIdRef.current = onTerminalId
       const onGoneRef = useRef(onGone)
       onGoneRef.current = onGone
+      const [scrollControls, setScrollControls] = useState({
+        scrollable: false,
+        atTop: true,
+        atBottom: true,
+      })
+      const syncScrollControls = () => {
+        const terminal = termRef.current
+        if (terminal === null) return
+        const next = terminalScrollControlsState(terminal.buffer.active)
+        setScrollControls((prev) => (sameScrollControlsState(prev, next) ? prev : next))
+      }
 
       useEffect(() => {
         const host = hostRef.current
@@ -8645,17 +8708,21 @@ window.__ModuleLoader__.load({
         host.addEventListener('paste', onPaste, true)
         termRef.current = terminal
         fitRef.current = fit
+        syncScrollControls()
         let disposed = false
         let followOutput = true
         const scrollDisposable = terminal.onScroll(() => {
           const buffer = terminal.buffer.active
           if (buffer.type === 'normal') followOutput = isTerminalAtBottom(buffer)
+          syncScrollControls()
         })
         const writeParsedDisposable = terminal.onWriteParsed(() => {
           if (disposed) return
           const buffer = terminal.buffer.active
-          if (!followOutput || buffer.type !== 'normal' || isTerminalAtBottom(buffer)) return
-          terminal.scrollToBottom()
+          if (followOutput && buffer.type === 'normal' && !isTerminalAtBottom(buffer)) {
+            terminal.scrollToBottom()
+          }
+          syncScrollControls()
         })
         let terminalId
         let cursor = 0
@@ -8710,6 +8777,7 @@ window.__ModuleLoader__.load({
             promptFlushTimer = undefined
             promptStyler.reset()
             terminal.reset()
+            syncScrollControls()
           }
           for (const chunk of Array.isArray(data.chunks) ? data.chunks : []) {
             try {
@@ -8779,6 +8847,7 @@ window.__ModuleLoader__.load({
           void sshBridge('terminal-input', { terminalId, data: base64OfText(data) }, sessionId)
         })
         const resizeDisposable = terminal.onResize(({ cols, rows }) => {
+          syncScrollControls()
           if (terminalId === undefined) return
           void sshBridge('terminal-resize', { terminalId, cols, rows }, sessionId)
         })
@@ -8862,7 +8931,23 @@ window.__ModuleLoader__.load({
         return () => cancelAnimationFrame(frame)
       }, [active])
 
-      return h('div', { className: 'bpnd-term-host', ref: hostRef })
+      const jumpTerminal = (toBottom) => {
+        const terminal = termRef.current
+        if (terminal === null) return
+        if (toBottom) terminal.scrollToBottom()
+        else terminal.scrollToTop()
+        syncScrollControls()
+      }
+
+      return h('div', { className: 'bpnd-term-wrap' },
+        h('div', { className: 'bpnd-term-host', ref: hostRef }),
+        h(ScrollJumpButtons, {
+          t,
+          state: scrollControls,
+          onTop: () => jumpTerminal(false),
+          onBottom: () => jumpTerminal(true),
+        }),
+      )
     }
 
     /**
@@ -9177,6 +9262,7 @@ window.__ModuleLoader__.load({
         setAgentView(next)
       }
       const [agentFolded, setAgentFolded] = useState(() => new Set())
+      const [agentScrollControls, setAgentScrollControls] = useState({})
       const [agentTabMenu, setAgentTabMenu] = useState(null)
       const [agentLogEnabled, setAgentLogEnabled] = useState(null)
       const [agentLogSafe, setAgentLogSafe] = useState(true)
@@ -9670,9 +9756,18 @@ window.__ModuleLoader__.load({
       // Folding or resizing changes the list height without a scroll event;
       // refresh the "reader is at the bottom" state so the next poll does not
       // jump when the reader is no longer at the bottom.
+      const syncAgentScrollControls = (groupId, list) => {
+        const next = scrollControlsState(list)
+        setAgentScrollControls((prev) => {
+          const current = prev[groupId]
+          if (current !== undefined && sameScrollControlsState(current, next)) return prev
+          return { ...prev, [groupId]: next }
+        })
+      }
       const syncAgentStick = () => {
         for (const [groupId, list] of agentListRefs.current) {
           agentStickBottom.current.set(groupId, isScrollAtBottom(list))
+          syncAgentScrollControls(groupId, list)
         }
       }
       useEffect(() => {
@@ -9713,10 +9808,18 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!agentLogOpen || agentPaneCollapsed) return
         for (const [groupId, list] of agentListRefs.current) {
-          if (agentStickBottom.current.get(groupId) === false) continue
-          scrollToBottom(list)
+          if (agentStickBottom.current.get(groupId) !== false) scrollToBottom(list)
+          syncAgentScrollControls(groupId, list)
         }
       }, [agentLog, agentLogOpen, agentPaneCollapsed, agentHeight, agentView])
+      const jumpAgentScroll = (groupId, toBottom) => {
+        const list = agentListRefs.current.get(groupId)
+        if (list === undefined) return
+        agentStickBottom.current.set(groupId, toBottom)
+        if (toBottom) scrollToBottom(list)
+        else scrollToTop(list)
+        syncAgentScrollControls(groupId, list)
+      }
       const [sudoPrompt, setSudoPrompt] = useState(null)
       const [sudoPassword, setSudoPassword] = useState('')
       const [sudoError, setSudoError] = useState('')
@@ -10719,25 +10822,27 @@ window.__ModuleLoader__.load({
               }, h(SplitDownIcon, null)),
             ),
           ),
-          h('div', {
-            id: areaSessions.length > 0 ? listId : undefined,
-            role: areaSessions.length > 0 ? 'tabpanel' : undefined,
-            'aria-labelledby': areaSessions.length > 0 && activeIndex >= 0
-              ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
-              : undefined,
-            className: 'bpnd-agent-list',
-            style: { fontSize: `${Math.round(0.78 * agentContentZoom * 1000) / 1000}em` },
-            ref: (node) => {
-              if (node === null) agentListRefs.current.delete(groupId)
-              else agentListRefs.current.set(groupId, node)
+          h('div', { className: 'bpnd-agent-scroll' },
+            h('div', {
+              id: areaSessions.length > 0 ? listId : undefined,
+              role: areaSessions.length > 0 ? 'tabpanel' : undefined,
+              'aria-labelledby': areaSessions.length > 0 && activeIndex >= 0
+                ? `${agentTabsId.current}-${groupId}-tab-${activeIndex}`
+                : undefined,
+              className: 'bpnd-agent-list',
+              style: { fontSize: `${Math.round(0.78 * agentContentZoom * 1000) / 1000}em` },
+              ref: (node) => {
+                if (node === null) agentListRefs.current.delete(groupId)
+                else agentListRefs.current.set(groupId, node)
+              },
+              onScroll: (event) => {
+                agentStickBottom.current.set(groupId, isScrollAtBottom(event.currentTarget))
+                syncAgentScrollControls(groupId, event.currentTarget)
+              },
             },
-            onScroll: (event) => {
-              agentStickBottom.current.set(groupId, isScrollAtBottom(event.currentTarget))
-            },
-          },
-            visibleEntries.length === 0
-              ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
-              : visibleEntries.map((entry) => {
+              visibleEntries.length === 0
+                ? h('div', { className: 'bpnd-agent-empty' }, t('agentLogEmpty'))
+                : visibleEntries.map((entry) => {
                 const folded = agentFolded.has(entry.id)
                 const hasOutput = entry.stdout !== '' || entry.stderr !== ''
                 const foldIcon = h('svg', {
@@ -10792,7 +10897,14 @@ window.__ModuleLoader__.load({
                     ? h('pre', { className: 'bpnd-agent-out' }, agentOutputText(entry))
                     : null,
                 )
-              }),
+                }),
+            ),
+            h(ScrollJumpButtons, {
+              t,
+              state: agentScrollControls[groupId],
+              onTop: () => jumpAgentScroll(groupId, false),
+              onBottom: () => jumpAgentScroll(groupId, true),
+            }),
           ),
         )
       }
@@ -17407,6 +17519,8 @@ window.__ModuleLoader__.load({
         --bpnd-hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
         --bpnd-active-fill: var(--dsw-alias-button-ghost-active-fill, #ebeef2);
         --bpnd-active-border: var(--dsw-alias-button-ghost-active-border, #979da6);
+        --bpnd-scroll-jump-bg: rgba(255,255,255,.72); --bpnd-scroll-jump-border: rgba(0,0,0,.14);
+        --bpnd-scroll-jump-shadow: 0 2px 8px rgba(0,0,0,.14);
       }
       body[data-ds-dark-theme] .bpnd-panel { color-scheme: dark;
         --bpnd-error: #ff7b72; --bpnd-ok: #7ee787; --bpnd-warn: #d29922; --bpnd-accent: var(--dsw-alias-link, #7aaaff);
@@ -17423,6 +17537,8 @@ window.__ModuleLoader__.load({
         --bpnd-hover: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.08));
         --bpnd-active-fill: var(--dsw-alias-button-ghost-active-fill, #43454a);
         --bpnd-active-border: var(--dsw-alias-button-ghost-active-border, #81858c);
+        --bpnd-scroll-jump-bg: rgba(35,35,39,.72); --bpnd-scroll-jump-border: rgba(255,255,255,.16);
+        --bpnd-scroll-jump-shadow: 0 2px 8px rgba(0,0,0,.4);
       }
       .bpnd-head { display: flex; align-items: center; gap: .5em; padding: .6em .9em .45em; border-bottom: 1px solid rgba(127,127,127,.18); }
       .bpnd-title { flex: 1 1 auto; min-width: 0; font-weight: 400; font-size: .82em; color: var(--bpnd-ink-2, #61666b); line-height: 1.25; overflow-wrap: anywhere; }
@@ -17531,7 +17647,14 @@ window.__ModuleLoader__.load({
       .bpnd-agent-log-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
       .bpnd-agent-log-notice-close { flex: 0 0 auto; appearance: none; border: 0; background: transparent; color: var(--bpnd-icon, #353638); width: 1.5em; height: 1.5em; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 0; font: inherit; line-height: 1; cursor: pointer; }
       .bpnd-agent-log-notice-close:hover { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-agent-scroll { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
       .bpnd-agent-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: .4em .6em .6em; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78em; line-height: 1.4; background: #ffffff; }
+      .bpnd-scroll-jump { position: absolute; right: 1.15em; bottom: .55em; z-index: 3; display: flex; flex-direction: column; gap: 1px; padding: 2px; border: 1px solid var(--bpnd-scroll-jump-border, rgba(0,0,0,.14)); border-radius: 999px; background: var(--bpnd-scroll-jump-bg, rgba(255,255,255,.72)); box-shadow: var(--bpnd-scroll-jump-shadow, 0 2px 8px rgba(0,0,0,.14)); opacity: .46; backdrop-filter: blur(2px); transition: opacity .14s ease; }
+      .bpnd-scroll-jump:hover, .bpnd-scroll-jump:focus-within { opacity: .96; }
+      .bpnd-scroll-jump-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.75em; height: 1.75em; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--bpnd-icon, #353638); line-height: 1; cursor: pointer; }
+      .bpnd-scroll-jump-btn:hover:not(:disabled) { background: var(--bpnd-hover, rgba(38,49,72,.06)); }
+      .bpnd-scroll-jump-btn:disabled { opacity: .28; cursor: default; }
+      .bpnd-scroll-jump-btn:focus-visible { outline: 1px solid var(--bpnd-accent, #4176e6); outline-offset: -1px; }
       [data-ds-dark-theme] .bpnd-agent-list { background: #1f1f1f; }
       .bpnd-agent-entry { padding: .35em 0 .5em; border-bottom: 1px solid rgba(127,127,127,.14); }
       .bpnd-agent-entry:last-child { border-bottom: 0; }
@@ -17564,6 +17687,7 @@ window.__ModuleLoader__.load({
       [data-ds-dark-theme] .bpnd-terminal-body { background: #1f1f1f; }
       .bpnd-term-slot { position: absolute; inset: 0; padding: 3px 4px; display: none; }
       .bpnd-term-slot.is-active { display: block; }
+      .bpnd-term-wrap { position: relative; width: 100%; height: 100%; }
       .bpnd-term-host { width: 100%; height: 100%; }
       .bpnd-term-host .xterm { height: 100%; }
       .bpnd-term-host .xterm .xterm-viewport { background-color: transparent; }

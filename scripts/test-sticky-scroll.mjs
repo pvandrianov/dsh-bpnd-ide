@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
 import {
   isScrollAtBottom,
+  isScrollAtTop,
+  isScrollable,
   isTerminalAtBottom,
+  sameScrollControlsState,
+  scrollControlsState,
   scrollToBottom,
+  scrollToTop,
   STICKY_SCROLL_TOLERANCE,
+  terminalScrollControlsState,
 } from '../src/sticky-scroll.js'
 
 assert.equal(STICKY_SCROLL_TOLERANCE, 2)
@@ -18,6 +24,11 @@ assert.equal(isScrollAtBottom(metrics(300, 100, 197)), false, 'three pixels abov
 assert.equal(isScrollAtBottom(metrics(300, 100, 300)), true, 'overscrolled bottom')
 assert.equal(isScrollAtBottom(metrics(80, 100, 0)), true, 'content fits the viewport')
 assert.equal(isScrollAtBottom(metrics(503, 100, 402.5)), true, 'fractional max scrollTop')
+assert.equal(isScrollAtTop(metrics(300, 100, 0)), true, 'exact top')
+assert.equal(isScrollAtTop(metrics(300, 100, 2)), true, 'subpixel and rounding tolerance')
+assert.equal(isScrollAtTop(metrics(300, 100, 3)), false, 'three pixels below the top')
+assert.equal(isScrollable(metrics(300, 100, 0)), true)
+assert.equal(isScrollable(metrics(101, 100, 0)), false, 'rounding overflow is not scrollable')
 
 const list = { ...metrics(100, 30, 0) }
 assert.equal(scrollToBottom(list), true)
@@ -37,6 +48,12 @@ assert.equal(list.scrollTop, 130)
 const short = { ...metrics(20, 50, 0) }
 assert.equal(scrollToBottom(short), false, 'content shorter than the viewport')
 assert.equal(short.scrollTop, 0)
+assert.equal(scrollToTop(short), false, 'already at the top')
+assert.equal(short.scrollTop, 0)
+const long = { ...metrics(300, 100, 170) }
+assert.equal(scrollToTop(long), true)
+assert.equal(long.scrollTop, 0)
+assert.equal(scrollToTop(long), false)
 
 // A simple viewport model: append content, then follow only while the reader
 // was at the bottom before it arrived.
@@ -72,5 +89,38 @@ assert.equal(following, true)
 assert.equal(isTerminalAtBottom({ viewportY: 12, baseY: 12 }), true)
 assert.equal(isTerminalAtBottom({ viewportY: 11, baseY: 12 }), false)
 assert.equal(isTerminalAtBottom({ viewportY: 0, baseY: 0 }), true)
+
+assert.deepEqual(scrollControlsState(metrics(80, 100, 0)), {
+  scrollable: false, atTop: true, atBottom: true,
+})
+assert.deepEqual(scrollControlsState(metrics(300, 100, 0)), {
+  scrollable: true, atTop: true, atBottom: false,
+})
+assert.deepEqual(scrollControlsState(metrics(300, 100, 100)), {
+  scrollable: true, atTop: false, atBottom: false,
+})
+assert.deepEqual(scrollControlsState(metrics(300, 100, 200)), {
+  scrollable: true, atTop: false, atBottom: true,
+})
+assert.deepEqual(terminalScrollControlsState({ type: 'normal', viewportY: 0, baseY: 0 }), {
+  scrollable: false, atTop: true, atBottom: true,
+})
+assert.deepEqual(terminalScrollControlsState({ type: 'normal', viewportY: 0, baseY: 12 }), {
+  scrollable: true, atTop: true, atBottom: false,
+})
+assert.deepEqual(terminalScrollControlsState({ type: 'normal', viewportY: 6, baseY: 12 }), {
+  scrollable: true, atTop: false, atBottom: false,
+})
+assert.deepEqual(terminalScrollControlsState({ type: 'normal', viewportY: 12, baseY: 12 }), {
+  scrollable: true, atTop: false, atBottom: true,
+})
+assert.equal(sameScrollControlsState(
+  terminalScrollControlsState({ viewportY: 12, baseY: 12 }),
+  terminalScrollControlsState({ viewportY: 12, baseY: 12 }),
+), true)
+assert.equal(sameScrollControlsState(
+  terminalScrollControlsState({ viewportY: 11, baseY: 12 }),
+  terminalScrollControlsState({ viewportY: 12, baseY: 12 }),
+), false)
 
 console.log('ok   sticky scroll: bottom, pause, detach and resume')
