@@ -13,15 +13,46 @@
 const API = '/bpnd-ide/ssh'
 const TOKEN_URL = '/bpnd-ide'
 const PREFS_KEY = 'bpnd-ide.ssh.block.v1'
+const MCP_AUTH_OPTIONS = [
+  ['none', 'mcpAuthNone'],
+  ['bearer', 'mcpAuthBearer'],
+  ['apikey', 'mcpAuthApiKey'],
+  ['basic', 'mcpAuthBasic'],
+  ['oauth', 'mcpAuthOAuth'],
+]
+const MCP_ERROR_KEYS = {
+  'mcp-unavailable': 'mcpErrUnavailable',
+  'invalid-name': 'mcpErrInvalidName',
+  'invalid-url': 'mcpErrInvalidUrl',
+  'invalid-auth': 'mcpErrInvalidAuth',
+  'invalid-header': 'mcpErrInvalidHeader',
+  'invalid-scope': 'mcpErrInvalidScope',
+  'invalid-server': 'mcpErrInvalidServer',
+  'invalid-request': 'mcpErrInvalidRequest',
+  'invalid-session': 'mcpErrInvalidRequest',
+  'invalid-response': 'mcpErrInvalidRequest',
+  'name-taken': 'mcpErrNameTaken',
+  'not-found': 'mcpErrNotFound',
+  'secret-required': 'mcpErrSecretRequired',
+  'too-many': 'mcpErrTooMany',
+  'no-active-chat': 'mcpErrNoActiveChat',
+  'not-attached': 'mcpErrNotAttached',
+  'oauth-start-failed': 'mcpErrOAuthStart',
+  'oauth-unavailable': 'mcpErrOAuthUnavailable',
+  'request-failed': 'mcpErrRequest',
+}
 
 function readPrefs() {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY)
     if (!raw) return { collapsed: false }
     const parsed = JSON.parse(raw)
-    return { collapsed: parsed && parsed.collapsed === true }
+    return {
+      collapsed: parsed && parsed.collapsed === true,
+      tab: parsed && parsed.tab === 'mcp' ? 'mcp' : 'ssh',
+    }
   } catch {
-    return { collapsed: false }
+    return { collapsed: false, tab: 'ssh' }
   }
 }
 
@@ -109,6 +140,7 @@ export function startSshSessions(ctx, translate) {
     connections: [],
     consent: { required: false },
     loaded: false,
+    mcp: { loaded: false, servers: [], error: '' },
     /** Connections already re-prompted after a dropped password session. */
     prompted: new Set(),
   }
@@ -155,6 +187,23 @@ export function startSshSessions(ctx, translate) {
   let pendingDelete = null
   /** Profile being edited in the add/edit dialog; null while adding. */
   let pendingEdit = null
+  let activeTab = prefs.tab === 'mcp' ? 'mcp' : 'ssh'
+  let addEl = null
+  let tabsEl = null
+  let titleEl = null
+  let sshPaneEl = null
+  let mcpPaneEl = null
+  let mcpListEl = null
+  let mcpDialogEl = null
+  let mcpErrorEl = null
+  let mcpDeleteDialogEl = null
+  let mcpDeleteTextEl = null
+  let mcpDeleteErrorEl = null
+  let mcpDeleteGoEl = null
+  let pendingMcpEdit = null
+  let pendingMcpDelete = null
+  let mcpSaving = false
+  let mcpDeleting = false
   let editHasKey = false
   let connPopEl = null
   let connPopTimer = 0
@@ -215,6 +264,38 @@ export function startSshSessions(ctx, translate) {
     } catch (error) {
       return { ok: false, error: 'network', message: t('sshErrNetwork') }
     }
+  }
+
+  async function mcpApi(request) {
+    const value = await tokenValue()
+    if (value === undefined) return { ok: false, error: 'mcp-unavailable' }
+    try {
+      const response = await fetch(TOKEN_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-bpnd-token': value },
+        body: JSON.stringify({ payload: { action: 'mcp', ...request } }),
+      })
+      if (response.status === 403) {
+        token = undefined
+        return { ok: false, error: 'mcp-unavailable' }
+      }
+      if (!response.ok) return { ok: false, error: 'request-failed' }
+      const data = await response.json()
+      const result = data?.result
+      if (result?.kind === 'error') return { ok: false, error: result.text }
+      if (result?.kind !== 'ok' || typeof result.text !== 'string') return { ok: false, error: 'request-failed' }
+      try {
+        return JSON.parse(result.text)
+      } catch {
+        return { ok: false, error: 'invalid-response' }
+      }
+    } catch {
+      return { ok: false, error: 'request-failed' }
+    }
+  }
+
+  function mcpErrorText(result) {
+    return t(MCP_ERROR_KEYS[result?.error] ?? 'mcpError')
   }
 
   function errorText(result) {
@@ -987,7 +1068,7 @@ export function startSshSessions(ctx, translate) {
 
   function render() {
     if (!listEl) return
-    if (countEl) countEl.textContent = String(state.connections.length)
+    if (countEl) countEl.textContent = String(activeTab === 'mcp' ? state.mcp.servers.length : state.connections.length)
     if (!state.loaded) {
       listEl.innerHTML = '<div class="empty">' + escapeHtml(t('sshLoading')) + '</div>'
       return
@@ -1071,6 +1152,209 @@ export function startSshSessions(ctx, translate) {
         })
       }
     })
+  }
+
+  function applyTab() {
+    if (sshPaneEl) sshPaneEl.hidden = activeTab !== 'ssh'
+    if (mcpPaneEl) mcpPaneEl.hidden = activeTab !== 'mcp'
+    if (tabsEl) {
+      for (const tab of tabsEl.querySelectorAll('.tab')) {
+        const selected = tab.getAttribute('data-tab') === activeTab
+        tab.classList.toggle('is-active', selected)
+        tab.setAttribute('aria-selected', selected ? 'true' : 'false')
+      }
+    }
+    if (addEl) {
+      const label = t(activeTab === 'mcp' ? 'mcpAdd' : 'sshAdd')
+      addEl.setAttribute('data-bpnd-tip', label)
+      addEl.setAttribute('aria-label', label)
+    }
+    if (titleEl) titleEl.textContent = t(activeTab === 'mcp' ? 'mcpTitle' : 'sshTitle')
+    if (countEl) countEl.textContent = String(activeTab === 'mcp' ? state.mcp.servers.length : state.connections.length)
+  }
+
+  async function refreshMcp() {
+    if (disposed) return
+    const result = await mcpApi({ op: 'list' })
+    if (disposed) return
+    state.mcp.loaded = true
+    if (result && result.ok === true) {
+      state.mcp.servers = Array.isArray(result.servers) ? result.servers : []
+      state.mcp.error = ''
+    } else {
+      state.mcp.servers = []
+      state.mcp.error = typeof result?.error === 'string' ? result.error : 'request-failed'
+    }
+    renderMcp()
+  }
+
+  function renderMcp() {
+    if (!mcpListEl) return
+    if (countEl) countEl.textContent = String(activeTab === 'mcp' ? state.mcp.servers.length : state.connections.length)
+    if (!state.mcp.loaded) {
+      mcpListEl.innerHTML = '<div class="empty">' + escapeHtml(t('sshLoading')) + '</div>'
+      return
+    }
+    if (state.mcp.error !== '') {
+      mcpListEl.innerHTML = '<div class="empty">' + escapeHtml(mcpErrorText({ error: state.mcp.error })) + '</div>'
+      return
+    }
+    if (state.mcp.servers.length === 0) {
+      mcpListEl.innerHTML = '<div class="empty">' + escapeHtml(t('mcpEmpty')) + '</div>'
+      return
+    }
+    const pencil = '<svg viewBox="1.6 1.6 12.8 12.8" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4l2.4 2.4M2.8 13.2l3.1-.5 7-7-2.4-2.4-7 7-.7 3z"/></svg>'
+    mcpListEl.innerHTML = state.mcp.servers.map((server) => {
+      const authKey = MCP_AUTH_OPTIONS.find(([value]) => value === server.auth?.type)?.[1] ?? 'mcpAuthNone'
+      const editLabel = escapeHtml(t('mcpEdit'))
+      const deleteLabel = escapeHtml(t('mcpDelete'))
+      return [
+        '<div class="conn mcp-conn" data-id="' + escapeHtml(server.id) + '">',
+        '<div class="conn-line">',
+        '<div class="conn-main"><span class="name">' + escapeHtml(server.name) + '</span>',
+        '<span class="host">' + escapeHtml(server.url) + '</span></div>',
+        '<button class="conn-edit mcp-edit" type="button" data-bpnd-tip="' + editLabel + '" aria-label="' + editLabel + '">' + pencil + '</button>',
+        '<button class="conn-del mcp-del" type="button" data-bpnd-tip="' + deleteLabel + '" aria-label="' + deleteLabel + '">\u00d7</button>',
+        '</div>',
+        '<div class="mcp-meta">' + escapeHtml(t(authKey)) + '</div>',
+        '</div>',
+      ].join('')
+    }).join('')
+  }
+
+  function syncMcpAuthRows() {
+    if (!mcpDialogEl) return
+    const auth = mcpDialogEl.querySelector('.m-auth')
+    const type = auth ? auth.value : 'none'
+    for (const row of mcpDialogEl.querySelectorAll('[data-mcp-auth]')) {
+      row.hidden = !row.getAttribute('data-mcp-auth').split(' ').includes(type)
+    }
+  }
+
+  function openMcpDialog(server) {
+    if (!mcpDialogEl) return
+    pendingMcpEdit = server ?? null
+    mcpSaving = false
+    if (mcpErrorEl) mcpErrorEl.textContent = ''
+    const titleEl = mcpDialogEl.querySelector('.mcp-dialog-title')
+    if (titleEl) titleEl.textContent = t(server ? 'mcpEditTitle' : 'mcpAddTitle')
+    const saveEl = mcpDialogEl.querySelector('.m-save')
+    if (saveEl) { saveEl.textContent = t('mcpSave'); saveEl.disabled = false }
+    const name = mcpDialogEl.querySelector('.m-name')
+    const url = mcpDialogEl.querySelector('.m-url')
+    const auth = mcpDialogEl.querySelector('.m-auth')
+    const header = mcpDialogEl.querySelector('.m-header')
+    const scope = mcpDialogEl.querySelector('.m-scope')
+    const token = mcpDialogEl.querySelector('.m-token')
+    const user = mcpDialogEl.querySelector('.m-user')
+    const password = mcpDialogEl.querySelector('.m-password')
+    if (name) name.value = server?.name ?? ''
+    if (url) url.value = server?.url ?? ''
+    if (auth) auth.value = server?.auth?.type ?? 'none'
+    if (header) header.value = server?.auth?.header ?? 'X-API-Key'
+    if (scope) scope.value = server?.auth?.scope ?? ''
+    for (const input of [token, user, password]) {
+      if (!input) continue
+      input.value = ''
+      input.placeholder = server ? t('mcpSecretKeep') : ''
+    }
+    syncMcpAuthRows()
+    if (typeof mcpDialogEl.showModal === 'function') mcpDialogEl.showModal()
+    else mcpDialogEl.setAttribute('open', '')
+    if (name) name.focus()
+  }
+
+  function closeMcpDialog() {
+    if (!mcpDialogEl) return
+    if (typeof mcpDialogEl.close === 'function') mcpDialogEl.close()
+    else mcpDialogEl.removeAttribute('open')
+    pendingMcpEdit = null
+    mcpSaving = false
+  }
+
+  async function saveMcpDialog() {
+    if (mcpSaving || !mcpDialogEl) return
+    const nameEl = mcpDialogEl.querySelector('.m-name')
+    const urlEl = mcpDialogEl.querySelector('.m-url')
+    const authEl = mcpDialogEl.querySelector('.m-auth')
+    const headerEl = mcpDialogEl.querySelector('.m-header')
+    const scopeEl = mcpDialogEl.querySelector('.m-scope')
+    const tokenEl = mcpDialogEl.querySelector('.m-token')
+    const userEl = mcpDialogEl.querySelector('.m-user')
+    const passwordEl = mcpDialogEl.querySelector('.m-password')
+    const authType = authEl ? authEl.value : 'none'
+    const user = userEl ? userEl.value : ''
+    const password = passwordEl ? passwordEl.value : ''
+    if (authType === 'basic' && (user !== '' || password !== '') && (user === '' || password === '')) {
+      if (mcpErrorEl) mcpErrorEl.textContent = t('mcpErrSecretRequired')
+      return
+    }
+    const server = {
+      name: nameEl ? nameEl.value.trim() : '',
+      url: urlEl ? urlEl.value.trim() : '',
+      authType,
+    }
+    if (pendingMcpEdit !== null) server.id = pendingMcpEdit.id
+    if (authType === 'apikey') server.headerName = headerEl ? headerEl.value.trim() : 'X-API-Key'
+    if (authType === 'oauth') server.scope = scopeEl ? scopeEl.value.trim() : ''
+    const request = { op: 'save', server }
+    if (authType === 'bearer' || authType === 'apikey') {
+      const token = tokenEl ? tokenEl.value : ''
+      if (token !== '') request.secret = token
+    } else if (authType === 'basic' && user !== '' && password !== '') {
+      request.username = user
+      request.password = password
+    }
+    mcpSaving = true
+    const saveEl = mcpDialogEl.querySelector('.m-save')
+    if (saveEl) saveEl.disabled = true
+    if (mcpErrorEl) mcpErrorEl.textContent = ''
+    const result = await mcpApi(request)
+    mcpSaving = false
+    if (saveEl) saveEl.disabled = false
+    if (disposed || !mcpDialogEl) return
+    if (!result || result.ok !== true) {
+      if (mcpErrorEl) mcpErrorEl.textContent = mcpErrorText(result)
+      return
+    }
+    closeMcpDialog()
+    await refreshMcp()
+  }
+
+  function openMcpDeleteDialog(server) {
+    if (!mcpDeleteDialogEl || !server) return
+    pendingMcpDelete = server
+    mcpDeleting = false
+    if (mcpDeleteTextEl) mcpDeleteTextEl.textContent = fmt(t('mcpDeleteText'), { name: server.name })
+    if (mcpDeleteErrorEl) mcpDeleteErrorEl.textContent = ''
+    if (mcpDeleteGoEl) mcpDeleteGoEl.disabled = false
+    if (typeof mcpDeleteDialogEl.showModal === 'function') mcpDeleteDialogEl.showModal()
+    else mcpDeleteDialogEl.setAttribute('open', '')
+  }
+
+  function closeMcpDeleteDialog() {
+    if (!mcpDeleteDialogEl) return
+    if (typeof mcpDeleteDialogEl.close === 'function') mcpDeleteDialogEl.close()
+    else mcpDeleteDialogEl.removeAttribute('open')
+    pendingMcpDelete = null
+    mcpDeleting = false
+  }
+
+  async function confirmMcpDelete() {
+    if (mcpDeleting || pendingMcpDelete === null) return
+    mcpDeleting = true
+    if (mcpDeleteGoEl) mcpDeleteGoEl.disabled = true
+    if (mcpDeleteErrorEl) mcpDeleteErrorEl.textContent = ''
+    const result = await mcpApi({ op: 'delete', serverId: pendingMcpDelete.id })
+    mcpDeleting = false
+    if (mcpDeleteGoEl) mcpDeleteGoEl.disabled = false
+    if (disposed) return
+    if (!result || result.ok !== true) {
+      if (mcpDeleteErrorEl) mcpDeleteErrorEl.textContent = mcpErrorText(result)
+      return
+    }
+    closeMcpDeleteDialog()
+    await refreshMcp()
   }
 
   function build() {
@@ -1159,6 +1443,18 @@ export function startSshSessions(ctx, translate) {
       '.del-check{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:17px;margin:10px 0 4px;opacity:.85;}',
       '.del-check input{margin:2px 0 0;}',
       '.hk-text{white-space:pre-wrap;font-size:12px;line-height:18px;opacity:.8;margin-bottom:10px;overflow-wrap:anywhere;}',
+      '.body{flex-direction:column;}',
+      '.tabs{display:flex;align-items:center;gap:2px;padding:0 8px;flex:0 0 auto;border-top:1px solid color-mix(in srgb,currentColor 7%,transparent);}',
+      '.tab{appearance:none;border:0;background:transparent;color:inherit;height:26px;padding:0 8px;border-radius:4px;font:inherit;font-size:12px;line-height:26px;cursor:pointer;opacity:.58;flex:0 0 auto;}',
+      '.tab:hover{opacity:.9;background:color-mix(in srgb,currentColor 8%,transparent);}',
+      '.tab.is-active{opacity:1;font-weight:600;background:color-mix(in srgb,currentColor 9%,transparent);}',
+      '.pane{display:flex;flex:1 1 auto;min-height:0;}',
+      '.mcp-pane{flex-direction:column;}',
+      '.mcp-list{flex:1;overflow:auto;padding:2px 0 6px;}',
+      '.mcp-conn .conn-line{padding-right:2px;}',
+      '.mcp-meta{padding:0 12px 0 25px;font-size:11px;line-height:15px;opacity:.5;}',
+      '.field select{height:30px;padding:0 8px;border-radius:6px;color:inherit;font:inherit;font-size:13px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 4%,transparent);outline:none;}',
+      '.field select:focus{border-color:color-mix(in srgb,currentColor 45%,transparent);}',
       '</style>',
       '<div class="wrap">',
       '<div class="head" role="button" tabindex="0" aria-expanded="true">',
@@ -1168,7 +1464,14 @@ export function startSshSessions(ctx, translate) {
       '<span class="grow"></span>',
       '<button class="add" type="button" data-bpnd-tip="' + escapeHtml(t('sshAdd')) + '" aria-label="' + escapeHtml(t('sshAdd')) + '">+</button>',
       '</div>',
-      '<div class="body"><div class="list" role="tree"></div></div>',
+      '<div class="body">',
+      '<div class="tabs" role="tablist">',
+      '<button class="tab" type="button" role="tab" data-tab="ssh">' + escapeHtml(t('sshTab')) + '</button>',
+      '<button class="tab" type="button" role="tab" data-tab="mcp">' + escapeHtml(t('mcpTab')) + '</button>',
+      '</div>',
+      '<div class="pane ssh-pane"><div class="list" role="tree"></div></div>',
+      '<div class="pane mcp-pane" hidden><div class="mcp-list"></div></div>',
+      '</div>',
       '</div>',
       '<dialog class="modal add-modal">',
       '<div class="card">',
@@ -1250,6 +1553,39 @@ export function startSshSessions(ctx, translate) {
       '</div>',
       '</div>',
       '</dialog>',
+      '<dialog class="modal mcp-modal">',
+      '<div class="card">',
+      '<div class="card-title mcp-dialog-title"></div>',
+      '<label class="field"><span>' + escapeHtml(t('mcpFieldName')) + '</span><input class="m-name" maxlength="32"></label>',
+      '<div class="hint">' + escapeHtml(t('mcpFieldNameHint')) + '</div>',
+      '<label class="field"><span>' + escapeHtml(t('mcpFieldUrl')) + '</span><input class="m-url" type="url" maxlength="4096"></label>',
+      '<label class="field"><span>' + escapeHtml(t('mcpFieldAuth')) + '</span><select class="m-auth">',
+      MCP_AUTH_OPTIONS.map(([value, key]) => '<option value="' + value + '">' + escapeHtml(t(key)) + '</option>').join(''),
+      '</select></label>',
+      '<label class="field" data-mcp-auth="apikey"><span>' + escapeHtml(t('mcpFieldHeader')) + '</span><input class="m-header" maxlength="128"></label>',
+      '<label class="field" data-mcp-auth="bearer apikey"><span>' + escapeHtml(t('mcpFieldToken')) + '</span><input class="m-token" type="password" autocomplete="off"></label>',
+      '<label class="field" data-mcp-auth="basic"><span>' + escapeHtml(t('mcpFieldUsername')) + '</span><input class="m-user" autocomplete="off"></label>',
+      '<label class="field" data-mcp-auth="basic"><span>' + escapeHtml(t('mcpFieldPassword')) + '</span><input class="m-password" type="password" autocomplete="off"></label>',
+      '<label class="field" data-mcp-auth="oauth"><span>' + escapeHtml(t('mcpFieldScope')) + '</span><input class="m-scope" maxlength="512"></label>',
+      '<div class="hint" data-mcp-auth="oauth">' + escapeHtml(t('mcpOAuthHint')) + '</div>',
+      '<div class="form-error m-error"></div>',
+      '<div class="actions">',
+      '<button class="btn primary m-save" type="button">' + escapeHtml(t('mcpSave')) + '</button>',
+      '<button class="btn m-cancel" type="button">' + escapeHtml(t('mcpCancel')) + '</button>',
+      '</div>',
+      '</div>',
+      '</dialog>',
+      '<dialog class="modal mcp-del-modal">',
+      '<div class="card">',
+      '<div class="card-title">' + escapeHtml(t('mcpDeleteTitle')) + '</div>',
+      '<div class="hint m-del-text"></div>',
+      '<div class="form-error m-del-error"></div>',
+      '<div class="actions">',
+      '<button class="btn danger m-del-go" type="button">' + escapeHtml(t('mcpDelete')) + '</button>',
+      '<button class="btn m-del-cancel" type="button">' + escapeHtml(t('mcpCancel')) + '</button>',
+      '</div>',
+      '</div>',
+      '</dialog>',
     ].join('')
 
     headEl = shadow.querySelector('.head')
@@ -1289,6 +1625,18 @@ export function startSshSessions(ctx, translate) {
     deleteCheckEl = shadow.querySelector('.del-confirm')
     deleteGoEl = shadow.querySelector('.del-go')
     deleteErrorEl = shadow.querySelector('.del-error')
+    tabsEl = shadow.querySelector('.tabs')
+    titleEl = shadow.querySelector('.title')
+    sshPaneEl = shadow.querySelector('.ssh-pane')
+    mcpPaneEl = shadow.querySelector('.mcp-pane')
+    mcpListEl = shadow.querySelector('.mcp-list')
+    addEl = shadow.querySelector('.add')
+    mcpDialogEl = shadow.querySelector('.mcp-modal')
+    mcpErrorEl = shadow.querySelector('.m-error')
+    mcpDeleteDialogEl = shadow.querySelector('.mcp-del-modal')
+    mcpDeleteTextEl = shadow.querySelector('.m-del-text')
+    mcpDeleteErrorEl = shadow.querySelector('.m-del-error')
+    mcpDeleteGoEl = shadow.querySelector('.m-del-go')
 
     // Modal dialogs never close on a backdrop click: selecting text in a field
     // and releasing outside the dialog produces a click on the dialog itself.
@@ -1312,8 +1660,58 @@ export function startSshSessions(ctx, translate) {
       })
     }
 
-    const addButton = shadow.querySelector('.add')
-    if (addButton) addButton.addEventListener('click', (event) => { event.stopPropagation(); openAddDialog() })
+    if (addEl) {
+      addEl.addEventListener('click', (event) => {
+        event.stopPropagation()
+        if (activeTab === 'mcp') openMcpDialog(null)
+        else openAddDialog()
+      })
+    }
+    if (tabsEl) {
+      tabsEl.addEventListener('click', (event) => {
+        const button = event.target && event.target.closest ? event.target.closest('.tab') : null
+        const tab = button ? button.getAttribute('data-tab') : ''
+        if (tab !== 'ssh' && tab !== 'mcp') return
+        activeTab = tab
+        prefs.tab = tab
+        savePrefs()
+        applyTab()
+        if (tab === 'mcp') void refreshMcp()
+        else void refresh()
+      })
+    }
+    if (mcpListEl) {
+      mcpListEl.addEventListener('click', (event) => {
+        const button = event.target && event.target.closest ? event.target.closest('button') : null
+        const item = button ? button.closest('.mcp-conn') : null
+        if (!button || !item) return
+        event.stopPropagation()
+        const server = state.mcp.servers.find((entry) => entry.id === item.getAttribute('data-id'))
+        if (!server) return
+        if (button.classList.contains('mcp-edit')) openMcpDialog(server)
+        else if (button.classList.contains('mcp-del')) openMcpDeleteDialog(server)
+      })
+    }
+    if (mcpDialogEl) {
+      const auth = mcpDialogEl.querySelector('.m-auth')
+      if (auth) auth.addEventListener('change', syncMcpAuthRows)
+      const cancel = mcpDialogEl.querySelector('.m-cancel')
+      if (cancel) cancel.addEventListener('click', closeMcpDialog)
+      const save = mcpDialogEl.querySelector('.m-save')
+      if (save) save.addEventListener('click', () => { void saveMcpDialog() })
+      mcpDialogEl.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return
+        if (event.target instanceof Element && event.target.closest('button, select')) return
+        event.preventDefault()
+        void saveMcpDialog()
+      })
+    }
+    if (mcpDeleteDialogEl) {
+      const cancel = mcpDeleteDialogEl.querySelector('.m-del-cancel')
+      if (cancel) cancel.addEventListener('click', closeMcpDeleteDialog)
+      const go = mcpDeleteDialogEl.querySelector('.m-del-go')
+      if (go) go.addEventListener('click', () => { void confirmMcpDelete() })
+    }
     if (addFileBtnEl) {
       addFileBtnEl.addEventListener('click', () => {
         const input = addDialogEl ? addDialogEl.querySelector('.k-file') : null
@@ -1403,10 +1801,15 @@ export function startSshSessions(ctx, translate) {
     if (deleteGoEl) deleteGoEl.addEventListener('click', () => { void confirmDelete() })
 
     applyLayout()
+    applyTab()
     render()
+    if (activeTab === 'mcp') void refreshMcp()
     void refresh()
     if (pollTimer) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => { void refresh() }, 3000)
+    pollTimer = window.setInterval(() => {
+      void refresh()
+      if (activeTab === 'mcp') void refreshMcp()
+    }, 3000)
   }
 
   function applyLayout() {
@@ -1431,6 +1834,10 @@ export function startSshSessions(ctx, translate) {
     pendingHostKey = null
     pendingDelete = null
     pendingEdit = null
+    pendingMcpEdit = null
+    pendingMcpDelete = null
+    mcpSaving = false
+    mcpDeleting = false
     editHasKey = false
     connectBusy = false
     host.remove()

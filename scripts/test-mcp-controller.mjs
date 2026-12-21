@@ -102,6 +102,11 @@ try {
   assert.equal(listed.servers[0].hasSecret, true)
   assert.equal(JSON.stringify(listed).includes('test-bearer-secret'), false)
   assert.deepEqual(listed.attachments, [])
+  const catalogOnly = await controller.action('', { op: 'list' })
+  assert.equal(catalogOnly.ok, true)
+  assert.equal(catalogOnly.servers.length, 1)
+  assert.deepEqual(catalogOnly.attachments, [])
+  assert.deepEqual(await controller.action('', { op: 'attach', serverId: bearer.id }), { ok: false, error: 'invalid-session' })
 
   const duplicateName = await controller.action('session-a', {
     op: 'save',

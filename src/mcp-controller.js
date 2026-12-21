@@ -424,9 +424,11 @@ export function createMcpController(ctx, options = {}) {
 
   async function action(sessionId, request) {
     if (disposed) return { ok: false, error: 'mcp-unavailable' }
-    if (typeof sessionId !== 'string' || !MCP_SESSION_ID_RE.test(sessionId)) return { ok: false, error: 'invalid-session' }
+    const op = request?.op
+    const catalogOnly = op === 'list' || op === 'save' || op === 'delete' || op === 'retry'
+    const validSession = typeof sessionId === 'string' && MCP_SESSION_ID_RE.test(sessionId)
+    if (!validSession && !catalogOnly) return { ok: false, error: 'invalid-session' }
     try {
-      const op = request?.op
       if (op === 'list') return await listView(sessionId)
       if (op === 'save') return await saveServer(sessionId, request)
       if (op === 'delete') return await deleteServer(sessionId, request)

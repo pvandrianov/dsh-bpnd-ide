@@ -703,7 +703,9 @@ function bridgeHandler(ctxOf) {
     }
     const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
     const payload = request?.payload
-    if (sessionId === '' || payload === null || typeof payload !== 'object') {
+    const catalogOnlyMcp = payload?.action === 'mcp'
+      && ['list', 'save', 'delete', 'retry'].includes(payload?.op)
+    if ((sessionId === '' && !catalogOnlyMcp) || payload === null || typeof payload !== 'object') {
       res.statusCode = 400
       res.end()
       return
