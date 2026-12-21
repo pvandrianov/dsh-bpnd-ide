@@ -9,9 +9,10 @@
  */
 
 import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   McpStore,
@@ -40,6 +41,21 @@ async function loadMcpClient() {
       const require = createRequire(join(installDir, 'package.json'))
       const resolved = require.resolve('@deepseek-ai/dsh-mcp-client')
       return (loadedClient = await import(pathToFileURL(resolved).href))
+    } catch (error) {
+      firstError = error
+    }
+  }
+  const packagePath = join('dsh', 'node_modules', '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')
+  const bundled = [
+    typeof process.resourcesPath === 'string' && process.resourcesPath !== ''
+      ? join(process.resourcesPath, 'app.asar', packagePath)
+      : undefined,
+    join(dirname(process.execPath), 'resources', 'app.asar', packagePath),
+  ]
+  for (const candidate of bundled) {
+    if (candidate === undefined || !existsSync(candidate)) continue
+    try {
+      return (loadedClient = await import(pathToFileURL(candidate).href))
     } catch (error) {
       firstError = error
     }

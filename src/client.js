@@ -7057,6 +7057,12 @@ window.__ModuleLoader__.load({
       return ''
     }
 
+    function mcpStatusDetail(server) {
+      if (typeof server?.activationError === 'string' && server.activationError !== '') return server.activationError
+      if (typeof server?.status?.lastError === 'string' && server.status.lastError !== '') return server.status.lastError
+      return ''
+    }
+
     function mcpAuthActive(authorization) {
       return ['starting', 'waiting-browser', 'exchanging', 'committing'].includes(authorization?.phase)
     }
@@ -7389,7 +7395,7 @@ window.__ModuleLoader__.load({
                 h('span', {
                   className: 'bpnd-att-ssh-state ' + mcpStatusClass(server.status),
                   role: 'img',
-                  title: mcpStatusText(t, server.status),
+                  title: mcpStatusText(t, server.status) + (mcpStatusDetail(server) === '' ? '' : `: ${mcpStatusDetail(server)}`),
                   'aria-label': mcpStatusText(t, server.status),
                 }),
                 h('span', null, server.name)))),
@@ -7415,7 +7421,10 @@ window.__ModuleLoader__.load({
                       type: 'button', className: 'bpnd-mcp-link bpnd-mcp-link-button',
                       disabled: working, onClick: () => { void act(server, 'authorize') },
                     }, t('mcpOAuthStart'))
-                    : null)
+                    : null,
+                attached && mcpStatusDetail(server) !== ''
+                  ? h('div', { className: 'bpnd-mcp-chat-detail' }, mcpStatusDetail(server))
+                  : null)
             })) : null,
           error === '' ? null : h('div', { className: 'bpnd-mcp-error' }, error)),
       )
@@ -17699,6 +17708,7 @@ window.__ModuleLoader__.load({
       .bpnd-mcp-chat-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bpnd-mcp-chat-auth { flex: 0 0 auto; font-size: .85em; color: var(--bpnd-ink-3, #81858c); }
       .bpnd-mcp-chat .bpnd-mcp-error { padding: .15em .25em .1em; }
+      .bpnd-mcp-chat-detail { flex: 1 0 100%; min-width: 0; padding: 0 .3em; color: var(--bpnd-ink-3, #81858c); font-size: .78em; overflow-wrap: anywhere; user-select: text; }
       .bpnd-att-form { padding: .1em .9em .45em; }
       .bpnd-att-input { box-sizing: border-box; width: 100%; height: 2.1em; padding: 0 .45em; font: inherit; color: inherit; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.35); border-radius: 4px; outline: none; }
       .bpnd-att-input:focus { border-color: rgba(112,168,255,.85); }
