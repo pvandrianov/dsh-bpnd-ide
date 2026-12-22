@@ -1,5 +1,6 @@
 /** Tests for the opt-in host debug sink; writes only to an OS temp directory. */
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +27,27 @@ async function check(name, fn) {
 
 const root = mkdtempSync(join(tmpdir(), 'bpnd-debug-test-'))
 process.env.BPND_IDE_DEBUG_DIR = root
+process.env.DSH_HOME = join(root, 'home')
+
+function sshRequest(handler, body) {
+  const req = new EventEmitter()
+  req.method = 'POST'
+  req.headers = { 'x-bpnd-token': 'test-token' }
+  req.destroy = () => {}
+  setImmediate(() => {
+    req.emit('data', Buffer.from(JSON.stringify(body)))
+    req.emit('end')
+  })
+  return new Promise((resolve, reject) => {
+    const res = {
+      statusCode: 200,
+      writeHead(status) { this.statusCode = status },
+      setHeader() {},
+      end(text) { resolve({ status: this.statusCode, body: JSON.parse(text) }) },
+    }
+    Promise.resolve(handler(req, res)).catch(reject)
+  })
+}
 
 try {
   await check('debug is off by default and writes nothing', () => {
@@ -58,6 +80,15 @@ try {
     const text = readFileSync(file, 'utf8')
     assert.equal(text.includes('abcdefghijklmnopqrstuvwxyz0123456789'), false)
     assert.ok(text.includes('[REDACTED]'))
+  })
+
+  await check('debug logging does not break the SSH bridge', async () => {
+    const { createSshHost } = await import('../src/ssh-host.js')
+    const handler = createSshHost('test-token', async () => '')
+    const result = await sshRequest(handler, { action: 'list' })
+    assert.equal(result.status, 200)
+    assert.equal(result.body.ok, true)
+    assert.ok(Array.isArray(result.body.connections))
   })
 
   await check('disabling is idempotent and stops writes', () => {

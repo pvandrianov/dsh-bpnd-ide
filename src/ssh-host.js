@@ -3007,7 +3007,7 @@ export function createSshHost(token, workspaceOfSession) {
         id: typeof body.id === 'string' ? body.id.slice(0, 80) : undefined,
         terminalId: typeof body.terminalId === 'string' ? body.terminalId.slice(0, 80) : undefined,
         sessionId: typeof body.sessionId === 'string' ? body.sessionId.slice(0, 100) : undefined,
-        bodyBytes: Buffer.byteLength(body),
+        bodyBytes: Buffer.byteLength(JSON.stringify(body)),
       } : undefined
       const traceStarted = trace ? performance.now() : 0
       if (trace) debugLog('ssh.request.start', traceMeta)
