@@ -3,14 +3,14 @@
  * Run with the bundled Node from the project root:
  *   node .probe/test-roots-host.mjs
  *
- * The handlers read the Session through `ctx.sessions.get`, so the fake context
- * returns one Session whose cwd is a temporary workspace.
+ * Live Sessions come through `ctx.sessions.get`; cold restored Sessions come
+ * through the persistence fallback that returns the stored header.
  */
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { __internals } from '../index.js'
+import { __internals, apply } from '../index.js'
 
 const { attachRoot, handleCommand, listDirectory, rootsInfo, syncRoots } = __internals
 
@@ -31,12 +31,15 @@ const check = async (label, fn) => {
 }
 
 const workspace = await mkdtemp(join(tmpdir(), 'bpnd-ws-'))
+const workspaceB = await mkdtemp(join(tmpdir(), 'bpnd-ws-b-'))
 const root = await mkdtemp(join(tmpdir(), 'bpnd-root-'))
 await mkdir(join(root, 'sub'))
 await writeFile(join(root, 'file.txt'), 'hello')
 await writeFile(join(workspace, 'inside.txt'), 'x')
 // Commands receive paths the client got from the Host, i.e. canonical ones.
 const rootPath = await canonical(root)
+const workspacePath = await canonical(workspace)
+const workspaceBPath = await canonical(workspaceB)
 const filePath = join(rootPath, 'file.txt')
 
 const ctx = {
@@ -45,7 +48,42 @@ const ctx = {
   },
 }
 const invocation = { agent: { id: 'agent-1' } }
+const invocationB = { agent: { id: 'agent-2' } }
+const liveSessions = new Map([
+  ['agent-1', { id: 'agent-1', header: { cwd: workspacePath } }],
+  ['agent-2', { id: 'agent-2', header: { cwd: workspaceBPath } }],
+])
+const routedCtx = {
+  sessions: { get: (id) => liveSessions.get(id) },
+  get: () => undefined,
+}
+const coldCtx = {
+  sessions: { get: () => undefined },
+  get: (name) => name === 'sessionPersistence'
+    ? {
+        stat: async (id) => id === 'cold-a'
+          ? { header: { cwd: workspacePath } }
+          : id === 'cold-b' ? { header: { cwd: workspaceBPath } } : undefined,
+      }
+    : undefined,
+}
 const parse = (result) => JSON.parse(result.text)
+const reloadRoots = () => {
+  let promptVariable
+  const host = {
+    effect: (callback) => { callback() },
+    inject: () => {},
+    get: () => undefined,
+    systemPrompt: {
+      section: () => {},
+      variable: (name, callback) => {
+        if (name === 'bpnd_ide_roots') promptVariable = callback
+      },
+    },
+  }
+  apply(host, {})
+  return promptVariable
+}
 
 try {
   await check('attach validates and canonicalizes a folder', async () => {
@@ -234,9 +272,89 @@ try {
       roots: [{ id: 'r1', alias: 'game', path: root, writable: true }],
     })
     const data = JSON.parse(await readFile(rootsFile, 'utf8'))
-    assert.equal(data.length, 1)
-    assert.equal(await canonical(data[0].path), await canonical(root))
-    assert.equal(data[0].writable, true)
+    assert.equal(data.version, 2)
+    const lists = Object.values(data.projects)
+    assert.equal(lists.length, 1)
+    assert.equal(lists[0].length, 1)
+    assert.equal(await canonical(lists[0][0].path), await canonical(root))
+    assert.equal(lists[0][0].writable, true)
+  })
+
+  await check('attached folders are isolated per project', async () => {
+    assert.equal(parse(await rootsInfo(routedCtx, invocationB)).roots.length, 0)
+    const refused = await listDirectory(routedCtx, invocationB, { path: root })
+    assert.deepEqual([refused.kind, refused.text], ['error', 'invalid-path'])
+
+    const attached = parse(await attachRoot(routedCtx, invocationB, { path: root })).root
+    assert.match(attached.alias, /^[a-z0-9][a-z0-9_-]{0,31}$/u)
+    const synced = await syncRoots(routedCtx, invocationB, { roots: [attached] })
+    assert.equal(synced.kind, 'success')
+    assert.equal(parse(synced).roots.length, 1)
+
+    const rootsA = parse(await rootsInfo(routedCtx, invocation)).roots
+    const rootsB = parse(await rootsInfo(routedCtx, invocationB)).roots
+    assert.deepEqual(rootsA.map((entry) => entry.id), ['r1'])
+    assert.deepEqual(rootsB.map((entry) => entry.id), [attached.id])
+
+    const prompt = reloadRoots()
+    const textA = prompt({ session: liveSessions.get('agent-1') })
+    const textB = prompt({ session: liveSessions.get('agent-2') })
+    assert.match(textA, /`game`/u)
+    assert.ok(textB.includes(`\`${attached.alias}\``))
+    assert.equal(textB.includes('`game`'), false)
+
+    await syncRoots(routedCtx, invocationB, { roots: [] })
+    assert.equal(parse(await rootsInfo(routedCtx, invocationB)).roots.length, 0)
+    assert.equal(parse(await rootsInfo(routedCtx, invocation)).roots.length, 1)
+  })
+
+  await check('simultaneous roots saves retain both projects', async () => {
+    const [savedA, savedB] = await Promise.all([
+      syncRoots(routedCtx, invocation, {
+        roots: [{ id: 'r1', alias: 'game', path: root, writable: false }],
+      }),
+      syncRoots(routedCtx, invocationB, {
+        roots: [{ id: 'rb1', alias: 'shared', path: root, writable: false }],
+      }),
+    ])
+    assert.equal(savedA.kind, 'success')
+    assert.equal(savedB.kind, 'success')
+    const stored = JSON.parse(await readFile(rootsFile, 'utf8'))
+    assert.equal(Object.keys(stored.projects).length, 2)
+    assert.deepEqual(Object.values(stored.projects).map((list) => list.map((entry) => entry.id)).sort(),
+      [['r1'], ['rb1']])
+  })
+
+  await check('legacy profile-wide roots migrate only into the first project', async () => {
+    const legacy = { id: 'rlegacy', alias: 'legacy', path: rootPath, writable: false }
+    await writeFile(rootsFile, JSON.stringify([legacy]), 'utf8')
+    const prompt = reloadRoots()
+
+    const migrated = parse(await rootsInfo(routedCtx, invocation))
+    assert.deepEqual(migrated.roots.map((entry) => entry.id), ['rlegacy'])
+    await syncRoots(routedCtx, invocation, { roots: migrated.roots })
+
+    const other = parse(await rootsInfo(routedCtx, invocationB))
+    assert.equal(other.roots.length, 0)
+    assert.match(prompt({ session: liveSessions.get('agent-1') }), /`legacy`/u)
+    assert.match(prompt({ session: liveSessions.get('agent-2') }), /No external folders/u)
+
+    const stored = JSON.parse(await readFile(rootsFile, 'utf8'))
+    assert.equal(stored.version, 2)
+    assert.equal(Object.keys(stored.projects).length, 1)
+    assert.deepEqual(Object.values(stored.projects)[0].map((entry) => entry.id), ['rlegacy'])
+  })
+
+  await check('a cold stored Session still resolves its project', async () => {
+    const coldA = parse(await rootsInfo(coldCtx, { agent: { id: 'cold-a' } }))
+    const coldB = parse(await rootsInfo(coldCtx, { agent: { id: 'cold-b' } }))
+    assert.equal(await canonical(coldA.workspace), await canonical(workspace))
+    assert.deepEqual(coldA.roots.map((entry) => entry.id), ['rlegacy'])
+    assert.equal(await canonical(coldB.workspace), await canonical(workspaceB))
+    assert.equal(coldB.roots.length, 0)
+
+    const listed = await listDirectory(coldCtx, { agent: { id: 'cold-a' } }, { path: root })
+    assert.equal(listed.kind, 'success')
   })
 
   await check('cross-root move and paste are refused', async () => {
@@ -259,6 +377,7 @@ try {
   await syncRoots(ctx, invocation, { roots: [] })
   const remove = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
   await rm(workspace, remove)
+  await rm(workspaceB, remove)
   await rm(root, remove)
   await rm(rootsFile, remove)
 }

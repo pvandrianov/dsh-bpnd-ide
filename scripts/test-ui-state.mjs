@@ -117,6 +117,37 @@ try {
   assert.equal(Object.keys(storedWorkspaces).length, 2)
   assert.deepEqual(storedWorkspaces[migrated.workspaceKey].localTree, { expanded: ['old-tab'] })
 
+  // A cold stored Session resolves its project from the persisted header.
+  const coldCtx = {
+    sessions: { get: () => undefined },
+    get: (name) => name === 'sessionPersistence'
+      ? {
+          stat: async (id) => id === 'cold-a'
+            ? { header: { cwd: wsA } }
+            : id === 'cold-b' ? { header: { cwd: wsB } } : undefined,
+        }
+      : undefined,
+  }
+  const coldRead = JSON.parse((await __internals.uiState(coldCtx, { agent: { id: 'cold-a' } }, { op: 'get' })).text)
+  assert.equal(coldRead.workspaceKey, migrated.workspaceKey)
+  assert.deepEqual(coldRead.state.localTree, { expanded: ['old-tab'] })
+  assert.equal((await __internals.uiState(coldCtx, { agent: { id: 'cold-a' } }, {
+    op: 'patch',
+    patch: { fromCold: true },
+  })).kind, 'ok')
+  const afterCold = JSON.parse((await workspaceCall({ op: 'get' }, 'ws-a-2')).text).state
+  assert.equal(afterCold.fromCold, true)
+
+  // Concurrent retained panels must not lose each other's sections or fail a
+  // rename onto the shared profile file.
+  const raced = await Promise.all(Array.from({ length: 24 }, (_, index) => workspaceCall({
+    op: 'patch',
+    patch: { [`race${index}`]: index },
+  }, 'ws-a-2')))
+  assert.equal(raced.every((result) => result.kind === 'ok'), true)
+  const afterRace = JSON.parse((await workspaceCall({ op: 'get' }, 'ws-a-2')).text).state
+  for (let index = 0; index < 24; index += 1) assert.equal(afterRace[`race${index}`], index)
+
   // Legacy per-session states carrying split terminal areas keep the layout
   // while their terminal keys are renumbered into the merged project state.
   const wsC = join(home, 'ws-c')

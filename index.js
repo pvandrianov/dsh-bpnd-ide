@@ -28,6 +28,7 @@ import {
   insidePath,
   MAX_ROOTS,
   parseRoots,
+  parseRootsStore,
   rootsPrompt,
   samePath,
   uniqueAlias,
@@ -101,22 +102,42 @@ function relativeDirError(dir) {
 
 /**
  * Resolve the receiving Session's workspace root to its canonical form.
- * @param ctx - host context carrying the Session store.
+ * @param ctx - host context carrying the Session store and optional persistence.
  * @param invocation - command invocation with the receiving Agent.
  * @returns the resolved and canonical roots, or undefined without a workspace.
  */
 async function workspaceOf(ctx, invocation) {
-  let session
+  const sessionId = invocation?.agent?.id
+  if (typeof sessionId !== 'string' || sessionId === '') return undefined
+  let root
   try {
-    session = ctx.sessions.get(invocation.agent.id)
-  } catch {
-    return undefined
+    root = ctx.sessions?.get?.(sessionId)?.header.cwd
+  } catch { /* fall through to the stored header */ }
+  if (typeof root !== 'string' || root === '') {
+    // DSH keeps cold restored Sessions out of the live store until their first
+    // prompt. Their stored header already names the project, so the panel can
+    // show its tree, SSH roots and files without activating an Agent.
+    let persistence
+    try {
+      persistence = ctx.get?.('sessionPersistence')
+    } catch { /* optional service */ }
+    if (persistence !== undefined && typeof persistence.stat === 'function') {
+      try {
+        const stored = await persistence.stat(sessionId)
+        if (typeof stored?.header?.cwd === 'string' && stored.header.cwd !== '') root = stored.header.cwd
+      } catch { /* unknown or unreadable stored Session */ }
+    }
   }
-  const root = session?.header.cwd
-  if (root === undefined) return undefined
+  if (typeof root !== 'string' || root === '') return undefined
   const base = resolve(root)
   try {
-    return { base, baseReal: await realpath(base) }
+    const baseReal = await realpath(base)
+    return {
+      base,
+      baseReal,
+      key: uiWorkspaceKey(baseReal),
+      roots: rootsForWorkspacePath(baseReal),
+    }
   } catch {
     return undefined
   }
@@ -238,8 +259,13 @@ async function sshBinding(ctx, invocation, request) {
   return { kind: 'error', text: 'invalid-request' }
 }
 
-/** Attached folders of the profile (M9); the model-facing list is live. */
-let roots = []
+/**
+ * Attached folders per project. Version 1 of the profile file was one global
+ * list; it waits here until the first project accesses the panel, then moves
+ * only into that project. The model-facing list is resolved per Session.
+ */
+let rootsByWorkspace = new Map()
+let pendingLegacyRoots = []
 
 /**
  * Path of the profile-owned roots file. The profile folder is the one place
@@ -257,7 +283,7 @@ function rootsStorePath() {
   return join(homedir(), '.dsh', 'profiles', profile, 'bpnd-ide', 'roots.json')
 }
 
-/** Read the persisted roots; undefined means "no file yet". */
+/** Read the persisted per-project roots; undefined means "no file yet". */
 function loadStoredRoots() {
   let text
   try {
@@ -265,21 +291,52 @@ function loadStoredRoots() {
   } catch {
     return undefined
   }
-  return parseRoots(text)
+  return parseRootsStore(text)
 }
 
-/** Persist the current roots atomically in the profile. */
-async function saveRoots() {
-  const file = rootsStorePath()
-  const text = JSON.stringify(roots.map(({ id, alias, path, writable }) => ({ id, alias, path, writable })), null, 2)
-  try {
-    await mkdir(dirname(file), { recursive: true })
-    const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(temporary, text, 'utf8')
-    await rename(temporary, file)
-  } catch (error) {
-    console.warn('[bpnd-ide] cannot persist attached folders:', error)
+/**
+ * The attached-folder list of one canonical project. A legacy profile-wide
+ * list is claimed once by the first project that reads its panel roots; other
+ * projects start empty.
+ */
+function rootsForWorkspacePath(value) {
+  if (typeof value !== 'string' || value === '') return []
+  const key = uiWorkspaceKey(value)
+  if (pendingLegacyRoots.length > 0) {
+    const legacy = pendingLegacyRoots
+    pendingLegacyRoots = []
+    if (!rootsByWorkspace.has(key)) rootsByWorkspace.set(key, legacy)
+    void saveRoots()
   }
+  return rootsByWorkspace.get(key) ?? []
+}
+
+/** Serialize roots writes so concurrent Sessions cannot replace each other. */
+let rootsWriteLock = Promise.resolve()
+
+/** Persist all project lists atomically in the profile. */
+function saveRoots() {
+  const run = rootsWriteLock.then(async () => {
+    const projects = {}
+    for (const [key, list] of rootsByWorkspace) {
+      if (list.length === 0) continue
+      projects[key] = list.map(({ id, alias, path, writable }) => ({ id, alias, path, writable }))
+    }
+    const text = JSON.stringify({ version: 2, projects }, null, 2)
+    const file = rootsStorePath()
+    try {
+      await mkdir(dirname(file), { recursive: true })
+      const temporary = `${file}.${randomBytes(4).toString('hex')}.tmp`
+      await writeFile(temporary, text, 'utf8')
+      await rename(temporary, file)
+      return true
+    } catch (error) {
+      console.warn('[bpnd-ide] cannot persist attached folders:', error)
+      return false
+    }
+  })
+  rootsWriteLock = run.then(() => undefined, () => undefined)
+  return run
 }
 
 /** Path of the profile-owned panel state (terminal tabs, expanded folders). */
@@ -560,8 +617,24 @@ async function legacyWorkspaceStates(ctx, doc, sessionId, workspace) {
   return states
 }
 
+/**
+ * Serialize every panel-state read-modify-write. Several retained panel tabs
+ * keep saving their own state; on Windows concurrent renames onto the same
+ * file intermittently fail and silently lose a section.
+ */
+let uiStateLock = Promise.resolve()
+function withUiStateLock(task) {
+  const run = uiStateLock.then(task, task)
+  uiStateLock = run.then(() => undefined, () => undefined)
+  return run
+}
+
 /** Restore payload of one workspace (or the legacy per-session state). */
 async function uiStateAction(ctx, invocation, request) {
+  return await withUiStateLock(() => uiStateActionLocked(ctx, invocation, request))
+}
+
+async function uiStateActionLocked(ctx, invocation, request) {
   const requested = typeof request?.sessionId === 'string' && request.sessionId !== '' ? request.sessionId : ''
   const agentId = typeof invocation?.agent?.id === 'string' ? invocation.agent.id : ''
   const sessionId = requested !== '' ? requested : agentId
@@ -827,13 +900,13 @@ async function attachRoot(ctx, invocation, request) {
   if (insidePath(real, workspace.baseReal) || insidePath(workspace.baseReal, real)) {
     return { kind: 'error', text: 'nested' }
   }
-  for (const root of roots) {
+  for (const root of workspace.roots) {
     if (samePath(real, root.path)) return { kind: 'error', text: 'duplicate' }
     if (insidePath(real, root.path) || insidePath(root.path, real)) {
       return { kind: 'error', text: 'nested' }
     }
   }
-  const used = new Set(roots.map((root) => root.alias))
+  const used = new Set(workspace.roots.map((root) => root.alias))
   const requested = typeof request?.alias === 'string' ? request.alias : ''
   const alias = ALIAS_RE.test(requested) ? requested : uniqueAlias(aliasFromName(basename(real)), used)
   if (used.has(alias)) return { kind: 'error', text: 'duplicate-alias' }
@@ -853,10 +926,10 @@ async function rootsInfo(ctx, invocation) {
   if (workspace === undefined) return { kind: 'error', text: 'no-workspace' }
   // Reading the list is also the panel's mount call: refresh the writable
   // grants of this live Session so the model can write without another action.
-  syncWritableGrants(ctx, invocation, roots)
+  syncWritableGrants(ctx, invocation, workspace.roots)
   return {
     kind: 'success',
-    text: JSON.stringify({ workspace: workspace.base, roots: roots.map(publicRoot) }),
+    text: JSON.stringify({ workspace: workspace.base, roots: workspace.roots.map(publicRoot) }),
   }
 }
 
@@ -905,7 +978,8 @@ async function syncRoots(ctx, invocation, request) {
     aliases.add(alias)
     next.push({ id, alias, path: available ? real : path, writable: raw.writable === true, available })
   }
-  roots = next
+  if (next.length > 0) rootsByWorkspace.set(workspace.key, next)
+  else rootsByWorkspace.delete(workspace.key)
   syncWritableGrants(ctx, invocation, next)
   await saveRoots()
   return {
@@ -914,8 +988,12 @@ async function syncRoots(ctx, invocation, request) {
   }
 }
 
-/** Dispose stale grants and register the writable roots of this Session. */
-function syncWritableGrants(ctx, invocation, list) {
+/**
+ * Dispose stale grants and register the writable roots of this Session. The
+ * prompt-assembly path passes the live Session explicitly; a cold stored
+ * Session has none yet and keeps its grants for the first assembled prompt.
+ */
+function syncWritableGrants(ctx, invocation, list, liveSession) {
   const agentId = invocation.agent?.id ?? ''
   const writable = list.filter((root) => root.writable && root.available !== false)
   const wanted = new Set(writable.map((root) => root.id))
@@ -939,11 +1017,13 @@ function syncWritableGrants(ctx, invocation, list) {
     console.warn('[bpnd-ide] sandboxPolicy is unavailable; attached folders stay read-only for the model')
     return
   }
-  let session
-  try {
-    session = ctx.sessions.get(invocation.agent.id)
-  } catch {
-    return
+  let session = liveSession
+  if (session === undefined) {
+    try {
+      session = ctx.sessions.get(invocation.agent.id)
+    } catch {
+      return
+    }
   }
   if (session === undefined) return
   for (const root of writable) {
@@ -1017,7 +1097,7 @@ async function listDirectory(ctx, invocation, request) {
   }
   if (!info.isDirectory()) return { kind: 'error', text: 'not-directory' }
   const allowed = insidePath(real, workspace.baseReal)
-    || roots.some((root) => root.available !== false && insidePath(real, root.path))
+    || workspace.roots.some((root) => root.available !== false && insidePath(real, root.path))
   if (!allowed) return { kind: 'error', text: 'invalid-path' }
   let entries
   try {
@@ -1048,7 +1128,7 @@ function boundariesOf(workspace) {
     writable: true,
     attached: false,
   }]
-  for (const root of roots) {
+  for (const root of workspace.roots) {
     if (root.available === false) continue
     list.push({
       id: root.id,
@@ -1953,10 +2033,16 @@ const REFERENCE_SECTION = [
  */
 export function apply(ctx, config) {
   const stored = loadStoredRoots()
-  roots = stored === undefined ? parseRoots(config?.roots) : stored
-  // A profile from before the file store keeps its list in the settings form;
-  // move it into the profile file once.
-  if (stored === undefined && roots.length > 0) void saveRoots()
+  rootsByWorkspace = new Map()
+  pendingLegacyRoots = []
+  if (stored === undefined) {
+    // A profile from before the file store keeps one list in the settings form;
+    // the first project that opens the panel claims it like an old roots.json.
+    pendingLegacyRoots = parseRoots(config?.roots)
+  } else {
+    for (const [key, list] of Object.entries(stored.projects)) rootsByWorkspace.set(key, list)
+    pendingLegacyRoots = stored.legacy
+  }
 
   ctx.effect(() => {
     ctx.systemPrompt.section({
@@ -1964,7 +2050,21 @@ export function apply(ctx, config) {
       order: 900,
       text: REFERENCE_SECTION,
     })
-    ctx.systemPrompt.variable('bpnd_ide_roots', () => rootsPrompt(roots))
+    ctx.systemPrompt.variable('bpnd_ide_roots', (context) => {
+      const session = context?.session
+      const cwd = typeof session?.header?.cwd === 'string' ? session.header.cwd : ''
+      const list = rootsForWorkspacePath(cwd)
+      const agentId = typeof session?.id === 'string'
+        ? session.id
+        : (typeof session?.header?.id === 'string' ? session.header.id : '')
+      // The Session may have been cold when the panel first asked for its
+      // roots. Its first assembled prompt is the moment its writable grants
+      // can finally be registered against the now-live Session.
+      if (session !== undefined && agentId !== '') {
+        syncWritableGrants(ctx, { agent: { id: agentId } }, list, session)
+      }
+      return rootsPrompt(list)
+    })
     ctx.systemPrompt.section({
       name: 'bpnd-ide:attached-roots',
       order: 901,

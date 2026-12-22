@@ -56,20 +56,8 @@ export function uniqueAlias(base, used) {
   return `${stem}-${Date.now().toString(36)}`
 }
 
-/**
- * Parse the persisted JSON list. Bad entries are dropped rather than throwing,
- * so a hand-edited profile cannot break the panel.
- * @param text - the `Config.roots` string.
- * @returns entries with `{ id, alias, path, writable }`.
- */
-export function parseRoots(text) {
-  if (typeof text !== 'string' || text.trim() === '') return []
-  let data
-  try {
-    data = JSON.parse(text)
-  } catch {
-    return []
-  }
+/** Keep valid unique entries from one persisted list. */
+function normalizeRootList(data) {
   if (!Array.isArray(data)) return []
   const roots = []
   const ids = new Set()
@@ -90,6 +78,54 @@ export function parseRoots(text) {
     roots.push({ id, alias, path, writable: item.writable === true })
   }
   return roots
+}
+
+/**
+ * Parse one persisted JSON list. Bad entries are dropped rather than throwing,
+ * so a hand-edited profile cannot break the panel.
+ * @param text - the `Config.roots` string or one project's list.
+ * @returns entries with `{ id, alias, path, writable }`.
+ */
+export function parseRoots(text) {
+  if (typeof text !== 'string' || text.trim() === '') return []
+  try {
+    return normalizeRootList(JSON.parse(text))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Parse the profile roots store. Version 1 was one profile-wide array; version
+ * 2 keeps a list per project. A legacy list is returned separately so the Host
+ * can assign it to the first project that uses the panel, never broadcast it.
+ * @param text - contents of the profile `roots.json`.
+ * @returns `{ projects, legacy }` with valid entries only.
+ */
+export function parseRootsStore(text) {
+  const result = { projects: {}, legacy: [] }
+  if (typeof text !== 'string' || text.trim() === '') return result
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return result
+  }
+  if (Array.isArray(data)) {
+    result.legacy = normalizeRootList(data)
+    return result
+  }
+  if (data === null || typeof data !== 'object' || data.version !== 2
+    || data.projects === null || typeof data.projects !== 'object' || Array.isArray(data.projects)) {
+    return result
+  }
+  for (const [key, value] of Object.entries(data.projects)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    if (key.trim() === '' || !Array.isArray(value)) continue
+    const roots = normalizeRootList(value)
+    if (roots.length > 0) result.projects[key] = roots
+  }
+  return result
 }
 
 /** Serialize the public shape written back to the profile. */

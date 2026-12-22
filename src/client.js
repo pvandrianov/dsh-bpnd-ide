@@ -5159,9 +5159,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Attached folders under the workspace tree (M9). The list lives in the
-     * `roots` setting; the Host validates it and mirrors the canonical paths,
-     * so this component only renders and reads folders through the Host command.
+     * Attached folders under the workspace tree (M9). The Host keeps the list
+     * per project in its profile store, validates it and mirrors the canonical
+     * paths, so this component only renders and reads folders through the Host
+     * command.
      */
     function AttachedFolders({ sessionId, remote, t, dark, iconTheme, attachSerial, onOpen, onReferenceDrag, renameDocs, forgetDocs }) {
       const [roots, setRoots] = useState([])

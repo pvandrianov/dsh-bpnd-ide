@@ -9,6 +9,7 @@ import {
   insidePath,
   MAX_ROOTS,
   parseRoots,
+  parseRootsStore,
   rootsPrompt,
   serializeRoots,
   samePath,
@@ -90,6 +91,36 @@ check('parseRoots tolerates broken and empty input', () => {
   assert.deepEqual(parseRoots(''), [])
   assert.deepEqual(parseRoots('   '), [])
   assert.deepEqual(parseRoots('{}'), [])
+})
+
+check('parseRootsStore recognizes the legacy profile-wide list', () => {
+  const path = process.platform === 'win32' ? 'D:\\projects\\game' : '/projects/game'
+  const text = JSON.stringify([{ id: 'r1', alias: 'game', path, writable: false }])
+  assert.deepEqual(parseRootsStore(text), {
+    projects: {},
+    legacy: [{ id: 'r1', alias: 'game', path, writable: false }],
+  })
+})
+
+check('parseRootsStore keeps every project list separate', () => {
+  const path = process.platform === 'win32' ? 'D:\\projects\\game' : '/projects/game'
+  const text = JSON.stringify({
+    version: 2,
+    projects: {
+      'c:/work/a': [{ id: 'r1', alias: 'game', path, writable: true }],
+      'c:/work/b': [],
+      'c:/work/bad': [{ id: 'bad id', alias: 'x', path }],
+    },
+  })
+  assert.deepEqual(parseRootsStore(text), {
+    projects: { 'c:/work/a': [{ id: 'r1', alias: 'game', path, writable: true }] },
+    legacy: [],
+  })
+})
+
+check('parseRootsStore tolerates broken or unknown documents', () => {
+  assert.deepEqual(parseRootsStore('not json'), { projects: {}, legacy: [] })
+  assert.deepEqual(parseRootsStore('{"version":1,"roots":[]}'), { projects: {}, legacy: [] })
 })
 
 check('parseRoots caps the list', () => {
