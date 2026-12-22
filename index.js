@@ -40,6 +40,7 @@ import {
   getConnection,
   isConnectionAttachedToWorkspace,
   sameWorkspace,
+  sshDebugStats,
   unbindConnectionFromWorkspace,
   unbindWorkspaceFromConnections,
   withRemote,
@@ -48,6 +49,7 @@ import { copyItem, createLocalProvider, createSftpProvider, scanCopy } from './s
 import { CONNECTION_ID_RE, readBinding, writeBinding } from './src/ssh-binding.js'
 import { createSshTool } from './src/ssh-agent.js'
 import { createMcpController } from './src/mcp-controller.js'
+import { configureDebug, debugEnabled, debugError, debugLog, debugStatus, ingestClientDebug, setDebugStatsProvider } from './src/debug-log.js'
 
 /** Services this plugin waits for before applying. */
 export const inject = ['systemPrompt']
@@ -645,6 +647,44 @@ const writableGrants = new Map()
 /** Per-process token of the silent UI bridge; issued to the same origin only. */
 const bridgeToken = randomBytes(16).toString('hex')
 
+/** Whitelisted request metadata for the opt-in debug log; never bodies or secrets. */
+function debugRequestMeta(req, payload, bodyLength) {
+  const header = req.headers['x-bpnd-debug-id']
+  const requestId = typeof header === 'string' && header !== '' ? header.slice(0, 100) : undefined
+  const string = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : undefined
+  return {
+    requestId,
+    action: string(payload?.action, 80),
+    op: string(payload?.op, 80),
+    sub: string(payload?.sub, 80),
+    connectionId: string(payload?.connectionId ?? payload?.id, 80),
+    terminalId: string(payload?.terminalId, 80),
+    path: string(payload?.path),
+    bytes: typeof bodyLength === 'number' ? bodyLength : undefined,
+  }
+}
+
+/** Settings/logging actions of the local diagnostic sink. */
+function debugAction(request) {
+  if (request?.op === 'enable') {
+    const status = configureDebug(true)
+    debugLog('debug.enabled-by-client', { file: status.file, dir: status.dir })
+    return { kind: 'ok', text: JSON.stringify(status) }
+  }
+  if (request?.op === 'disable') {
+    debugLog('debug.disabled-by-client', {})
+    return { kind: 'ok', text: JSON.stringify(configureDebug(false)) }
+  }
+  if (request?.op === 'status') {
+    return { kind: 'ok', text: JSON.stringify(debugStatus()) }
+  }
+  if (request?.op === 'log') {
+    const result = ingestClientDebug(request.entries)
+    return { kind: 'ok', text: JSON.stringify({ ok: true, ...result }) }
+  }
+  return { kind: 'error', text: 'invalid-request' }
+}
+
 /**
  * Same-origin guard of the UI bridge: the page fetches from the server that
  * serves it, so a missing Origin (same-origin GET) or a matching Origin is
@@ -705,17 +745,32 @@ function bridgeHandler(ctxOf) {
     const payload = request?.payload
     const catalogOnlyMcp = payload?.action === 'mcp'
       && ['list', 'save', 'delete', 'retry'].includes(payload?.op)
-    if ((sessionId === '' && !catalogOnlyMcp) || payload === null || typeof payload !== 'object') {
+    const debugRequest = payload?.action === 'debug'
+    if ((sessionId === '' && !catalogOnlyMcp && !debugRequest) || payload === null || typeof payload !== 'object') {
       res.statusCode = 400
       res.end()
       return
     }
+    const trace = !debugRequest && debugEnabled()
+    const meta = trace ? debugRequestMeta(req, payload, Buffer.byteLength(body)) : undefined
+    const startedAt = trace ? performance.now() : 0
+    if (trace) debugLog('bridge.request.start', meta)
     let result
     try {
       result = await handleCommand(ctx, { agent: { id: sessionId }, rawInput: JSON.stringify(payload) })
     } catch (error) {
       console.warn('[bpnd-ide] bridge action failed:', error)
+      if (trace) debugError('bridge.request.error', error, { ...meta, durationMs: Math.round(performance.now() - startedAt) })
       result = { kind: 'error', text: 'request-failed' }
+    }
+    if (trace) {
+      debugLog('bridge.request.end', {
+        ...meta,
+        durationMs: Math.round(performance.now() - startedAt),
+        resultKind: result?.kind,
+        resultBytes: typeof result?.text === 'string' ? result.text.length : 0,
+        errorCode: result?.kind === 'error' ? result.text : undefined,
+      })
     }
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ result }))
@@ -1797,6 +1852,7 @@ async function handleCommand(ctx, invocation) {
   } catch {
     return { kind: 'error', text: 'invalid-request' }
   }
+  if (request?.action === 'debug') return debugAction(request)
   if (request?.action === 'mcp') return mcpAction(invocation, request)
   if (request?.action === 'copy-scan') return copyScanAction(ctx, invocation, request)
   if (request?.action === 'copy-item') return copyItemAction(ctx, invocation, request)
@@ -1846,6 +1902,11 @@ export const Config = schema === undefined ? undefined : schema.object({
   showHidden: schema.boolean().default(false).volatile(),
   /** Icon theme of the workspace tree; the client validates the id. */
   iconTheme: schema.string().default('vscode').volatile(),
+  /**
+   * Opt-in diagnostic logging. Off by default; when enabled the Host writes
+   * JSONL checkpoints to `~/.dsh/bpnd-ide/debug` with bounded rotation.
+   */
+  debug: schema.boolean().default(false).volatile(),
   /**
    * Version of the settings schema this config was written with. The client runs
    * ordered migrations from this value up to its own version, so a user who
@@ -1915,6 +1976,13 @@ export function apply(ctx, config) {
   // clients belong to the Host process, so without this cleanup their sockets
   // would outlive the panel that shows them.
   ctx.effect(() => () => closeAllSshSessions(), 'bpnd-ide: close SSH sessions on unload')
+  ctx.effect(() => {
+    setDebugStatsProvider(sshDebugStats)
+    return () => {
+      setDebugStatsProvider(undefined)
+      configureDebug(false)
+    }
+  }, 'bpnd-ide: opt-in debug logger')
 
   ctx.inject(['sandboxPolicy'], (child) => {
     sandboxPolicy = child.sandboxPolicy
@@ -2009,4 +2077,5 @@ export const __internals = {
   syncRoots,
   sshBinding,
   uiState: uiStateAction,
+  debugAction,
 }

@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { redactCommandText, redactOutputText } from './secret-redaction.js'
+import { debugEnabled, debugError, debugLog } from './debug-log.js'
 
 // Load ssh2 through the CommonJS loader rooted at this package: some DSH host
 // setups (observed on Mint with DSH 0.3.0-rc.2) expose the CJS module to an
@@ -369,21 +370,39 @@ export async function unbindConnectionFromWorkspace(id, workspace) {
   if (!validId(id)) return { ok: false, error: 'invalid' }
   const target = await canonicalWorkspace(workspace)
   if (target === '') return { ok: false, error: 'invalid' }
+  debugLog('ssh.detach.begin', { connectionId: id, workspace: target })
   const removed = await withConnectionsLock(async () => {
+    const lockAt = performance.now()
     const doc = await loadConnections()
     const connection = doc.connections.find((item) => item.id === id)
-    if (connection === undefined) return false
+    if (connection === undefined) {
+      debugLog('ssh.detach.noop', { connectionId: id, reason: 'not-found', lockWaitMs: Math.round(performance.now() - lockAt) })
+      return false
+    }
     const before = connection.attachments.length
     connection.attachments = connection.attachments.filter((item) => !sameWorkspace(item.workspace, target))
-    if (connection.attachments.length === before) return false
+    if (connection.attachments.length === before) {
+      debugLog('ssh.detach.noop', { connectionId: id, reason: 'not-attached-here', attachments: before })
+      return false
+    }
     connection.updatedAt = new Date().toISOString()
+    debugLog('ssh.detach.persist.start', {
+      connectionId: id, attachmentsBefore: before, attachmentsAfter: connection.attachments.length,
+      lockWaitMs: Math.round(performance.now() - lockAt),
+    })
     await saveConnections(doc)
+    debugLog('ssh.detach.persist.end', { connectionId: id, updatedAt: connection.updatedAt })
     // Only this project's shells and sudo prompts leave. Other workspaces keep
     // using the same live SSH client and their own channels.
-    closeTerminalsOf(id, target)
-    cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
+    const terminalsClosed = closeTerminalsOf(id, target)
+    const sudoCancelled = cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
+    debugLog('ssh.detach.complete', {
+      connectionId: id, attachmentsAfter: connection.attachments.length, terminalsClosed, sudoCancelled,
+      terminalsRemaining: terminals.size, lockMs: Math.round(performance.now() - lockAt),
+    })
     return true
   })
+  debugLog('ssh.detach.return', { connectionId: id, removed, terminalCount: terminals.size })
   return { ok: true, removed }
 }
 
@@ -391,6 +410,7 @@ export async function unbindConnectionFromWorkspace(id, workspace) {
 export async function unbindWorkspaceFromConnections(workspace) {
   const target = await canonicalWorkspace(workspace)
   if (target === '') return { ok: false, error: 'invalid' }
+  debugLog('ssh.detach-all.begin', { workspace: target })
   const ids = await withConnectionsLock(async () => {
     const doc = await loadConnections()
     const changed = []
@@ -404,13 +424,17 @@ export async function unbindWorkspaceFromConnections(workspace) {
     }
     if (changed.length > 0) {
       await saveConnections(doc)
+      let terminalsClosed = 0
+      let sudoCancelled = 0
       for (const id of changed) {
-        closeTerminalsOf(id, target)
-        cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
+        terminalsClosed += closeTerminalsOf(id, target)
+        sudoCancelled += cancelPendingSudo(id, 'not-attached', 'SSH-сессия откреплена от проекта', target)
       }
+      debugLog('ssh.detach-all.persist-complete', { connections: changed.length, terminalsClosed, sudoCancelled })
     }
     return changed
   })
+  debugLog('ssh.detach-all.return', { connectionIds: ids.length })
   return { ok: true, connectionIds: ids }
 }
 
@@ -1224,12 +1248,15 @@ async function bootstrapKey(id, body) {
 
 /** Close every channel of a connection, or only the channels of one project. */
 function closeTerminalsOf(id, workspace) {
+  let closed = 0
   for (const terminal of [...terminals.values()]) {
     if (terminal.connectionId !== id) continue
     if (workspace !== undefined && !terminalBelongsTo(terminal, workspace)) continue
     terminals.delete(terminal.id)
     try { terminal.stream.close() } catch { /* already closed */ }
+    closed += 1
   }
+  return closed
 }
 
 async function disconnect(id) {
@@ -2815,6 +2842,7 @@ export async function cancelSudoPassword(entryId, workspace) {
 }
 
 function cancelPendingSudo(connectionId, code, message, workspace) {
+  let cancelled = 0
   for (const [entryId, pending] of [...pendingSudo]) {
     if (connectionId !== undefined && pending.entry.connectionId !== connectionId) continue
     if (workspace !== undefined && !sameWorkspace(pending.entry.workspace, workspace)) continue
@@ -2823,7 +2851,9 @@ function cancelPendingSudo(connectionId, code, message, workspace) {
     failEntry(pending.entry, code, message)
     void logAgentEntry(pending.entry)
     pending.resolve({ ok: false, code, message })
+    cancelled += 1
   }
+  return cancelled
 }
 
 async function handle(action, body) {
@@ -2967,6 +2997,20 @@ export function createSshHost(token, workspaceOfSession) {
       }
       const body = await readBody(req)
       const action = typeof body.action === 'string' ? body.action : ''
+      const header = req.headers['x-bpnd-debug-id']
+      const trace = debugEnabled()
+      const traceMeta = trace ? {
+        requestId: typeof header === 'string' && header !== '' ? header.slice(0, 100) : undefined,
+        action: action.slice(0, 80),
+        op: typeof body.op === 'string' ? body.op.slice(0, 80) : undefined,
+        sub: typeof body.sub === 'string' ? body.sub.slice(0, 80) : undefined,
+        id: typeof body.id === 'string' ? body.id.slice(0, 80) : undefined,
+        terminalId: typeof body.terminalId === 'string' ? body.terminalId.slice(0, 80) : undefined,
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId.slice(0, 100) : undefined,
+        bodyBytes: Buffer.byteLength(body),
+      } : undefined
+      const traceStarted = trace ? performance.now() : 0
+      if (trace) debugLog('ssh.request.start', traceMeta)
       if (typeof workspaceOfSession === 'function') {
         const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
         if (sessionId !== '') {
@@ -2981,7 +3025,22 @@ export function createSshHost(token, workspaceOfSession) {
           delete body.workspace
         }
       }
-      send(res, 200, await handle(action, body))
+      try {
+        const result = await handle(action, body)
+        if (trace) {
+          debugLog('ssh.request.end', {
+            ...traceMeta,
+            durationMs: Math.round(performance.now() - traceStarted),
+            ok: result?.ok !== false,
+            errorCode: typeof result?.error === 'string' ? result.error : undefined,
+            resultBytes: typeof result?.text === 'string' ? result.text.length : 0,
+          })
+        }
+        send(res, 200, result)
+      } catch (error) {
+        if (trace) debugError('ssh.request.error', error, { ...traceMeta, durationMs: Math.round(performance.now() - traceStarted) })
+        throw error
+      }
     } catch (error) {
       if (error && error.message === 'body-too-large') {
         send(res, 413, { ok: false, error: 'too-large' })
@@ -2990,6 +3049,26 @@ export function createSshHost(token, workspaceOfSession) {
       console.warn('[bpnd-ide] ssh request failed', error)
       send(res, 500, { ok: false, error: 'internal', message: String(error && error.message ? error.message : error) })
     }
+  }
+}
+
+/** Small, content-free counters for the opt-in host heartbeat. */
+export function sshDebugStats() {
+  let connectedRecords = 0
+  for (const record of records.values()) if (record.client !== undefined) connectedRecords += 1
+  let activeTerminals = 0
+  for (const terminal of terminals.values()) if (!terminal.closed) activeTerminals += 1
+  let execLogEntries = 0
+  for (const entries of execLogs.values()) execLogEntries += entries.length
+  return {
+    connectionRecords: records.size,
+    connectedRecords,
+    liveClients: liveClients.size,
+    terminalRecords: terminals.size,
+    activeTerminals,
+    pendingSudo: pendingSudo.size,
+    execLogWorkspaces: execLogs.size,
+    execLogEntries,
   }
 }
 
@@ -3042,4 +3121,5 @@ export const __internals = {
   consentSatisfied,
   readConsent,
   acceptConsent,
+  sshDebugStats,
 }

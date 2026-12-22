@@ -443,6 +443,8 @@ window.__ModuleLoader__.load({
         agentContentZoomTitle: 'Agent commands content zoom',
         menuZoomTitle: 'Context and pop-up menu zoom',
         resetZooms: 'Reset all zooms to 100%',
+        debugLog: 'Debug log',
+        debugLogHint: 'Detailed JSONL events in ~/.dsh/bpnd-ide/debug. Use only while reproducing the issue.',
         treeZoomTitle: 'Local file tree zoom',
         zoomIn: 'Zoom in',
         zoomOut: 'Zoom out',
@@ -899,6 +901,8 @@ window.__ModuleLoader__.load({
         agentContentZoomTitle: 'Масштаб содержимого команд агента',
         menuZoomTitle: 'Масштаб контекстного и всплывающего меню',
         resetZooms: 'Сбросить все масштабы до 100%',
+        debugLog: 'Дебаг-лог',
+        debugLogHint: 'Подробные JSONL-события в ~/.dsh/bpnd-ide/debug. Включать только на время воспроизведения сбоя.',
         treeZoomTitle: 'Масштаб локального дерева файлов',
         zoomIn: 'Крупнее',
         zoomOut: 'Мельче',
@@ -1511,8 +1515,9 @@ window.__ModuleLoader__.load({
       menuZoom: 1,
       showHidden: false,
       iconTheme: ICON_THEME_VSCODE,
+      debug: false,
     })
-    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'terminalContentZoom', 'agentContentZoom', 'menuZoom', 'showHidden', 'iconTheme']
+    const SETTINGS_KEYS = ['zoom', 'treeZoom', 'contentZoom', 'terminalContentZoom', 'agentContentZoom', 'menuZoom', 'showHidden', 'iconTheme', 'debug']
 
     /** Map any stored theme value onto a known id. */
     function normalizeIconTheme(value) {
@@ -1544,6 +1549,7 @@ window.__ModuleLoader__.load({
           if (Number.isFinite(raw.agentContentZoom) && raw.agentContentZoom >= ZOOM_MIN && raw.agentContentZoom <= ZOOM_MAX) local.agentContentZoom = raw.agentContentZoom
           if (Number.isFinite(raw.menuZoom) && raw.menuZoom >= ZOOM_MIN && raw.menuZoom <= ZOOM_MAX) local.menuZoom = raw.menuZoom
           if (typeof raw.showHidden === 'boolean') local.showHidden = raw.showHidden
+          if (typeof raw.debug === 'boolean') local.debug = raw.debug
           if (typeof raw.iconTheme === 'string') {
             local.iconTheme = normalizeIconTheme(raw.iconTheme)
           }
@@ -1564,6 +1570,395 @@ window.__ModuleLoader__.load({
 
     function writeStoreSlot(key, value) {
       try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* quota or blocked */ }
+    }
+
+    // ---------------------------------------------------------------------
+    // Opt-in diagnostic log. The settings menu toggles `debug`; the browser
+    // writes a bounded localStorage ring first and ships batches to the Host,
+    // which appends them synchronously to ~/.dsh/bpnd-ide/debug. Only IDs,
+    // stages, durations, sizes and error metadata are recorded; file contents,
+    // commands, terminal bytes and credentials are never passed here.
+    // ---------------------------------------------------------------------
+    const DEBUG_BUFFER_KEY = 'bpnd-ide.debug.buffer.v1'
+    const DEBUG_MAX_BUFFER = 500
+    const DEBUG_HEARTBEAT_MS = 5000
+    const debugState = {
+      enabled: false,
+      starting: false,
+      boot: '',
+      seq: 0,
+      dropped: 0,
+      buffer: [],
+      persistTimer: undefined,
+      flushTimer: undefined,
+      retryTimer: undefined,
+      heartbeatTimer: undefined,
+      flushing: false,
+      flushAgain: false,
+      listeners: undefined,
+      longTaskObserver: undefined,
+      hostFile: '',
+      lastHeartbeatAt: 0,
+      lastHeartbeatPerf: 0,
+    }
+    let debugRpcSeq = 0
+
+    function debugNow() {
+      return typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now()
+    }
+
+    function debugRound(value) {
+      return Math.round(value * 10) / 10
+    }
+
+    function debugClean(value, depth = 0, seen = new WeakSet()) {
+      if (value === null || value === undefined) return value
+      if (typeof value === 'boolean' || typeof value === 'number') {
+        return Number.isFinite(value) ? value : String(value)
+      }
+      if (typeof value === 'bigint') return `${value.toString()}n`
+      if (typeof value === 'string') {
+        let safe
+        try { safe = redactOutputText(value) } catch { safe = value }
+        return safe.length > 4000 ? `${safe.slice(0, 4000)}…` : safe
+      }
+      if (typeof value !== 'object') return undefined
+      if (depth >= 4) return '[depth]'
+      if (seen.has(value)) return '[circular]'
+      seen.add(value)
+      try {
+        if (value instanceof Error) {
+          let stack = ''
+          try { stack = redactOutputText(String(value.stack ?? '')) } catch { stack = String(value.stack ?? '') }
+          let message = ''
+          try { message = redactOutputText(String(value.message ?? '')) } catch { message = String(value.message ?? '') }
+          return { name: value.name, message: message.slice(0, 1200), stack: stack.slice(0, 5000) }
+        }
+        if (Array.isArray(value)) return value.slice(0, 24).map((item) => debugClean(item, depth + 1, seen) ?? null)
+        const out = {}
+        let count = 0
+        for (const [key, item] of Object.entries(value)) {
+          if (count >= 40) break
+          const next = debugClean(item, depth + 1, seen)
+          if (next !== undefined) {
+            out[String(key).slice(0, 80)] = next
+            count += 1
+          }
+        }
+        return out
+      } finally {
+        seen.delete(value)
+      }
+    }
+
+    function readPersistedDebugBuffer() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(DEBUG_BUFFER_KEY) ?? 'null')
+        return Array.isArray(raw) ? raw.filter((item) => item !== null && typeof item === 'object') : []
+      } catch {
+        return []
+      }
+    }
+
+    function persistDebugBuffer() {
+      try {
+        if (debugState.buffer.length === 0) localStorage.removeItem(DEBUG_BUFFER_KEY)
+        else localStorage.setItem(DEBUG_BUFFER_KEY, JSON.stringify(debugState.buffer.slice(-DEBUG_MAX_BUFFER)))
+      } catch { /* storage quota or private mode */ }
+    }
+
+    function scheduleDebugFlush(urgent = false) {
+      if (!debugState.enabled) return
+      if (urgent) {
+        persistDebugBuffer()
+        if (debugState.flushTimer !== undefined) {
+          window.clearTimeout(debugState.flushTimer)
+          debugState.flushTimer = undefined
+        }
+        void flushDebugBuffer()
+        return
+      }
+      if (debugState.persistTimer === undefined) {
+        debugState.persistTimer = window.setTimeout(() => {
+          debugState.persistTimer = undefined
+          persistDebugBuffer()
+        }, 150)
+      }
+      if (debugState.flushTimer === undefined) {
+        debugState.flushTimer = window.setTimeout(() => {
+          debugState.flushTimer = undefined
+          void flushDebugBuffer()
+        }, 300)
+      }
+    }
+
+    /**
+     * Append one browser-side diagnostic event. Safe to call while debug is
+     * off (returns immediately) and never throws into the instrumented code.
+     * `urgent` persists synchronously and starts a flush for failure boundaries.
+     */
+    function clientDebugLog(event, data = {}, level = 'info', urgent = false) {
+      if (!debugState.enabled) return
+      try {
+        let cleanData = {}
+        try { cleanData = debugClean(data) ?? {} } catch { cleanData = {} }
+        debugState.buffer.push({
+          ts: new Date().toISOString(),
+          seq: ++debugState.seq,
+          boot: debugState.boot,
+          level,
+          event: String(event).slice(0, 120),
+          data: cleanData,
+        })
+        if (debugState.buffer.length > DEBUG_MAX_BUFFER) {
+          const excess = debugState.buffer.length - DEBUG_MAX_BUFFER
+          debugState.buffer.splice(0, excess)
+          debugState.dropped += excess
+        }
+        scheduleDebugFlush(urgent)
+      } catch { /* diagnostics must never break the UI */ }
+    }
+
+    async function debugHostAction(op, extra = {}) {
+      try {
+        const token = await bridgeTokenValue()
+        if (typeof token !== 'string') return undefined
+        const response = await fetch('/bpnd-ide', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-bpnd-token': token,
+            'x-bpnd-debug-internal': '1',
+          },
+          body: JSON.stringify({ payload: { action: 'debug', op, ...extra } }),
+        })
+        if (response.status === 403) {
+          bridgeToken = undefined
+          return undefined
+        }
+        if (!response.ok) return undefined
+        const data = await response.json()
+        const result = data?.result
+        if (result?.kind !== 'ok') return undefined
+        try { return JSON.parse(result.text) } catch { return undefined }
+      } catch {
+        return undefined
+      }
+    }
+
+    async function flushDebugBuffer() {
+      if (!debugState.enabled) return
+      if (debugState.flushing) {
+        debugState.flushAgain = true
+        while (debugState.flushing) {
+          await new Promise((resolve) => window.setTimeout(resolve, 10))
+        }
+        if (debugState.enabled && debugState.buffer.length > 0) return flushDebugBuffer()
+        return
+      }
+      while (debugState.enabled && debugState.buffer.length > 0) {
+        debugState.flushing = true
+        debugState.flushAgain = false
+        const batch = debugState.buffer.slice(0, 200)
+        let sent = false
+        try {
+          const data = await debugHostAction('log', { entries: batch })
+          if (data?.ok === true && data?.enabled === true && Number(data.accepted) > 0) {
+            sent = true
+            const accepted = new Set(batch.slice(0, Number(data.accepted)))
+            debugState.buffer = debugState.buffer.filter((entry) => !accepted.has(entry))
+            persistDebugBuffer()
+          }
+        } catch { /* retried below */ } finally {
+          debugState.flushing = false
+        }
+        if (!sent || debugState.buffer.length === 0) break
+      }
+      if (debugState.enabled && debugState.buffer.length > 0 && debugState.flushTimer === undefined) {
+        debugState.flushTimer = window.setTimeout(() => {
+          debugState.flushTimer = undefined
+          void flushDebugBuffer()
+        }, 1000)
+      }
+    }
+
+    function debugHeartbeat() {
+      if (!debugState.enabled) return
+      const now = debugNow()
+      const lagMs = debugState.lastHeartbeatPerf === 0 ? 0 : Math.max(0, now - debugState.lastHeartbeatPerf - DEBUG_HEARTBEAT_MS)
+      debugState.lastHeartbeatPerf = now
+      let memory
+      try {
+        const value = performance.memory
+        if (value && typeof value.usedJSHeapSize === 'number') {
+          memory = {
+            usedMb: debugRound(value.usedJSHeapSize / 1048576),
+            totalMb: debugRound(value.totalJSHeapSize / 1048576),
+            limitMb: debugRound(value.jsHeapSizeLimit / 1048576),
+          }
+        }
+      } catch { /* Chromium-only, optional */ }
+      let dom
+      try {
+        dom = {
+          elements: document.getElementsByTagName('*').length,
+          panels: document.querySelectorAll('[data-bpnd-ide="panel"]').length,
+          terminals: document.querySelectorAll('.bpnd-term-host').length,
+          editors: document.querySelectorAll('.cm-editor').length,
+          resources: performance.getEntriesByType?.('resource')?.length,
+        }
+      } catch { /* optional */ }
+      clientDebugLog('client.heartbeat', {
+        visibility: document.visibilityState,
+        lagMs: debugRound(lagMs),
+        memory,
+        dom,
+        bufferedEvents: debugState.buffer.length,
+        droppedEvents: debugState.dropped,
+        hostFile: debugState.hostFile,
+      }, lagMs >= 1000 ? 'warn' : 'debug')
+    }
+
+    function installDebugListeners() {
+      if (typeof window === 'undefined' || debugState.listeners !== undefined) return
+      const listeners = {}
+      listeners.error = (event) => {
+        clientDebugLog('window.error', {
+          message: event.message,
+          file: typeof event.filename === 'string' ? event.filename.split(/[\\/]/u).pop() : undefined,
+          line: event.lineno,
+          column: event.colno,
+          error: event.error,
+        }, 'error', true)
+      }
+      listeners.rejection = (event) => {
+        clientDebugLog('window.unhandledrejection', { reason: event.reason }, 'error', true)
+      }
+      listeners.visibility = () => {
+        clientDebugLog('client.visibility', { state: document.visibilityState }, 'info', true)
+      }
+      listeners.pagehide = () => {
+        clientDebugLog('client.pagehide', { visibility: document.visibilityState }, 'info', true)
+      }
+      listeners.beforeunload = () => {
+        clientDebugLog('client.beforeunload', { visibility: document.visibilityState }, 'info', true)
+      }
+      window.addEventListener('error', listeners.error)
+      window.addEventListener('unhandledrejection', listeners.rejection)
+      document.addEventListener('visibilitychange', listeners.visibility)
+      window.addEventListener('pagehide', listeners.pagehide)
+      window.addEventListener('beforeunload', listeners.beforeunload)
+      if (typeof PerformanceObserver === 'function') {
+        try {
+          const observer = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              clientDebugLog('ui.longtask', {
+                durationMs: debugRound(entry.duration),
+                startMs: debugRound(entry.startTime),
+                name: entry.name,
+              }, 'warn')
+            }
+          })
+          try { observer.observe({ entryTypes: ['longtask'] }) } catch { observer.observe({ type: 'longtask' }) }
+          debugState.longTaskObserver = observer
+        } catch { /* unsupported */ }
+      }
+      debugState.listeners = listeners
+    }
+
+    function uninstallDebugListeners() {
+      const listeners = debugState.listeners
+      if (listeners !== undefined) {
+        window.removeEventListener('error', listeners.error)
+        window.removeEventListener('unhandledrejection', listeners.rejection)
+        document.removeEventListener('visibilitychange', listeners.visibility)
+        window.removeEventListener('pagehide', listeners.pagehide)
+        window.removeEventListener('beforeunload', listeners.beforeunload)
+      }
+      debugState.listeners = undefined
+      try { debugState.longTaskObserver?.disconnect() } catch { /* already gone */ }
+      debugState.longTaskObserver = undefined
+    }
+
+    async function startDebugClient() {
+      if (debugState.enabled || debugState.starting) return
+      debugState.starting = true
+      try {
+        const previous = readPersistedDebugBuffer()
+        debugState.enabled = true
+        debugState.boot = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().slice(0, 8)
+          : Math.random().toString(36).slice(2, 10)
+        debugState.seq = 0
+        debugState.dropped = 0
+        debugState.buffer = previous.slice(-DEBUG_MAX_BUFFER)
+        debugState.lastHeartbeatPerf = debugNow()
+        debugState.lastHeartbeatAt = Date.now()
+        installDebugListeners()
+        const status = await debugHostAction('enable')
+        debugState.hostFile = typeof status?.file === 'string' ? status.file : ''
+        clientDebugLog('client.debug.start', {
+          recovered: previous.length,
+          hostEnabled: status?.enabled === true,
+          hostFile: debugState.hostFile,
+          origin: location.origin,
+          path: location.pathname,
+          userAgent: navigator.userAgent,
+          visibility: document.visibilityState,
+          deviceMemoryGb: navigator.deviceMemory,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+        }, 'info', true)
+        debugState.heartbeatTimer = window.setInterval(debugHeartbeat, DEBUG_HEARTBEAT_MS)
+        if (status?.enabled !== true) {
+          debugState.retryTimer = window.setInterval(() => {
+            if (!debugState.enabled) return
+            void debugHostAction('enable').then((next) => {
+              if (next?.enabled === true) {
+                debugState.hostFile = typeof next.file === 'string' ? next.file : debugState.hostFile
+                if (debugState.retryTimer !== undefined) window.clearInterval(debugState.retryTimer)
+                debugState.retryTimer = undefined
+                void flushDebugBuffer()
+              }
+            })
+          }, 2000)
+        }
+        void flushDebugBuffer()
+      } catch {
+        debugState.enabled = false
+        uninstallDebugListeners()
+      } finally {
+        debugState.starting = false
+      }
+    }
+
+    async function stopDebugClient() {
+      if (!debugState.enabled) return
+      clientDebugLog('client.debug.stop', { reason: 'setting-disabled' }, 'info', false)
+      if (debugState.persistTimer !== undefined) window.clearTimeout(debugState.persistTimer)
+      if (debugState.flushTimer !== undefined) window.clearTimeout(debugState.flushTimer)
+      debugState.persistTimer = undefined
+      debugState.flushTimer = undefined
+      persistDebugBuffer()
+      try { await flushDebugBuffer() } catch { /* best effort */ }
+      try { await debugHostAction('disable') } catch { /* host may be shutting down */ }
+      debugState.enabled = false
+      if (debugState.heartbeatTimer !== undefined) window.clearInterval(debugState.heartbeatTimer)
+      if (debugState.retryTimer !== undefined) window.clearInterval(debugState.retryTimer)
+      debugState.heartbeatTimer = undefined
+      debugState.retryTimer = undefined
+      uninstallDebugListeners()
+      persistDebugBuffer()
+      debugState.hostFile = ''
+    }
+
+    function syncDebugClientSetting() {
+      if (settingsValues.debug === true) {
+        if (!debugState.enabled) void startDebugClient()
+      } else if (debugState.enabled) {
+        void stopDebugClient()
+      }
     }
 
     /** Read a saved area tree, remapping its area ids to normalized ones. */
@@ -1944,8 +2339,10 @@ window.__ModuleLoader__.load({
 
     function notifySetting(key) {
       const listeners = settingsListeners.get(key)
-      if (listeners === undefined) return
-      for (const listener of listeners) listener()
+      if (listeners !== undefined) {
+        for (const listener of listeners) listener()
+      }
+      if (key === 'debug') syncDebugClientSetting()
     }
 
     function writeLocalSettings() {
@@ -2014,6 +2411,9 @@ window.__ModuleLoader__.load({
         }
         if (!('iconTheme' in user) && settingsValues.iconTheme !== SETTINGS_DEFAULTS.iconTheme) {
           ops.push({ op: 'set', path: ['iconTheme'], value: settingsValues.iconTheme })
+        }
+        if (!('debug' in user) && settingsValues.debug !== SETTINGS_DEFAULTS.debug) {
+          ops.push({ op: 'set', path: ['debug'], value: settingsValues.debug })
         }
         if (ops.length > 0 && snapshot.writable) {
           pendingSettingsWrites += 1
@@ -5665,6 +6065,20 @@ window.__ModuleLoader__.load({
       const id = binding.connectionId
       const connected = connection !== null && connection.state === 'connected'
       const connectionState = connection === null ? '' : connection.state
+      const debugConnectionState = useRef(connectionState)
+      debugConnectionState.current = connectionState
+      useEffect(() => {
+        clientDebugLog('ui.ssh-session.mount', {
+          connectionId: binding.connectionId,
+          connectionState: debugConnectionState.current,
+        }, 'debug', true)
+        return () => {
+          clientDebugLog('ui.ssh-session.unmount', {
+            connectionId: binding.connectionId,
+            connectionState: debugConnectionState.current,
+          }, 'debug', true)
+        }
+      }, [binding.connectionId])
       const sshStatusText = t(
         connectionState === 'connected' ? 'sshConnected'
           : connectionState === 'connecting' ? 'sshConnecting'
@@ -6180,7 +6594,30 @@ window.__ModuleLoader__.load({
 
       const detach = async () => {
         if (typeof onDetach !== 'function') return
-        const detached = await onDetach(binding.connectionId)
+        const startedAt = debugNow()
+        clientDebugLog('ui.ssh.detach.click', {
+          connectionId: binding.connectionId,
+          connectionState,
+          connected,
+          expandedFolders: expanded.size,
+          loadedFolders: children.size,
+        }, 'info', true)
+        let detached
+        try {
+          detached = await onDetach(binding.connectionId)
+        } catch (error) {
+          clientDebugLog('ui.ssh.detach.request-error', {
+            connectionId: binding.connectionId,
+            durationMs: debugRound(debugNow() - startedAt),
+            error,
+          }, 'error', true)
+          throw error
+        }
+        clientDebugLog('ui.ssh.detach.host-return', {
+          connectionId: binding.connectionId,
+          durationMs: debugRound(debugNow() - startedAt),
+          detached: detached === true,
+        }, 'info', true)
         if (detached !== true) {
         setError('sshDetachFailed')
           return
@@ -6193,6 +6630,10 @@ window.__ModuleLoader__.load({
         setRootPath('')
         setError('')
         if (typeof onDetached === 'function') onDetached(binding.connectionId)
+        clientDebugLog('ui.ssh.detach.state-reset', {
+          connectionId: binding.connectionId,
+          totalMs: debugRound(debugNow() - startedAt),
+        }, 'info', true)
       }
 
       const chevronFor = (isDir, isOpen) => {
@@ -8685,6 +9126,16 @@ window.__ModuleLoader__.load({
       const onGoneRef = useRef(onGone)
       onGoneRef.current = onGone
       const scrollAnimationRef = useRef(null)
+      useEffect(() => {
+        clientDebugLog('ui.terminal.mount', {
+          connectionId,
+          initialTerminalId: typeof initialTerminalId === 'string' ? initialTerminalId : undefined,
+          active: active === true,
+        }, 'debug', true)
+        return () => {
+          clientDebugLog('ui.terminal.unmount', { connectionId }, 'debug', true)
+        }
+      }, [connectionId])
       const [scrollControls, setScrollControls] = useState({
         scrollable: false,
         atTop: true,
@@ -9214,6 +9665,28 @@ window.__ModuleLoader__.load({
       terminalStateRef.current = terminalState
       const terminals = terminalState.items
       const terminalsPersistReady = useRef(false)
+      useEffect(() => {
+        clientDebugLog('ui.chatdock.mount', {
+          sessionId,
+          terminals: terminalStateRef.current.items.length,
+          workspaceKey,
+        }, 'debug', true)
+        return () => {
+          clientDebugLog('ui.chatdock.unmount', {
+            sessionId,
+            terminals: terminalStateRef.current.items.length,
+          }, 'debug', true)
+        }
+      }, [sessionId])
+      useEffect(() => {
+        clientDebugLog('ui.chatdock.terminals', {
+          count: terminalState.items.length,
+          keys: terminalState.items.slice(0, 16).map((item) => item.key),
+          connectionIds: terminalState.items.slice(0, 16).map((item) => item.connectionId),
+          hasTerminalIds: terminalState.items.slice(0, 16).map((item) => typeof item.terminalId === 'string' && item.terminalId !== ''),
+          active: terminalState.groupActive[terminalState.activeGroupId] ?? '',
+        }, 'debug', true)
+      }, [terminalState])
       // Hiding the terminal window must keep the panes mounted: unmounting a
       // TerminalPane closes its PTY on the host. The window starts open when
       // terminals are restored, as it did before the toggle existed.
@@ -11530,6 +12003,7 @@ window.__ModuleLoader__.load({
       // became per-tree; displays no longer read the global setting.
       const legacyShowHidden = useSettingsValue('showHidden')
       const iconTheme = useSettingsValue('iconTheme')
+      const debugLogEnabled = useSettingsValue('debug')
       const dark = useDarkTheme()
       const editorColumnRef = useRef(null)
       const dockTerminalsOpen = useDockUiValue('terminalsOpen')
@@ -13308,6 +13782,17 @@ window.__ModuleLoader__.load({
                   type: 'button', role: 'menuitem', className: 'bpnd-menu-item',
                   onClick: resetZooms,
                 }, t('resetZooms')),
+                h('button', {
+                  type: 'button',
+                  role: 'menuitemcheckbox',
+                  'aria-checked': debugLogEnabled === true,
+                  className: 'bpnd-menu-item',
+                  title: t('debugLogHint'),
+                  onClick: () => settingsSet('debug', debugLogEnabled !== true),
+                },
+                  h('span', { className: 'bpnd-menu-check' }, debugLogEnabled === true ? '✓' : ''),
+                  h('span', { className: 'bpnd-menu-item-label' },
+                    t('debugLog'))),
               ),
               h('div', { className: 'bpnd-menu-sep', role: 'separator' }),
               h('div', { className: 'bpnd-menu-title' }, t('iconTheme')),
@@ -14052,31 +14537,85 @@ window.__ModuleLoader__.load({
 
     /** One bridge call; undefined means "the bridge is not available here". */
     async function bridgeAction(sessionId, payload, timeoutMs) {
-      const token = await bridgeTokenValue()
-      if (token === undefined) return undefined
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      const trace = debugState.enabled && payload?.action !== 'debug'
+      const requestId = trace ? `b:${debugState.boot}:${++debugRpcSeq}` : undefined
+      const startedAt = trace ? debugNow() : 0
+      const traceMeta = trace ? {
+        requestId,
+        action: payload?.action,
+        op: payload?.op,
+        sub: payload?.sub,
+        connectionId: typeof payload?.connectionId === 'string' ? payload.connectionId : undefined,
+        path: typeof payload?.path === 'string' ? payload.path : undefined,
+        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+        timeoutMs,
+      } : undefined
+      if (trace) clientDebugLog('rpc.bridge.start', traceMeta, 'debug')
+      let outcome = 'unavailable'
+      let httpStatus = 0
+      let resultKind = ''
+      let resultChars = 0
+      let error
       try {
-        const response = await fetch('/bpnd-ide', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-bpnd-token': token },
-          body: JSON.stringify({ sessionId, payload }),
-          signal: controller.signal,
-        })
-        if (response.status === 403) {
-          bridgeToken = undefined
+        const token = await bridgeTokenValue()
+        if (token === undefined) {
+          outcome = 'no-token'
           return undefined
         }
-        if (!response.ok) return undefined
-        const data = await response.json()
-        const value = data?.result
-        if (value === undefined || value === null) return undefined
-        if (value.kind === 'error') return { ok: false, code: value.text }
-        return { ok: true, text: value.text }
-      } catch {
+        outcome = 'request-failed'
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), timeoutMs)
+        try {
+          const response = await fetch('/bpnd-ide', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-bpnd-token': token,
+              ...(requestId === undefined ? {} : { 'x-bpnd-debug-id': requestId }),
+            },
+            body: JSON.stringify({ sessionId, payload }),
+            signal: controller.signal,
+          })
+          httpStatus = response.status
+          if (response.status === 403) {
+            bridgeToken = undefined
+            outcome = 'forbidden'
+            return undefined
+          }
+          if (!response.ok) return undefined
+          const data = await response.json()
+          const value = data?.result
+          if (value === undefined || value === null) {
+            outcome = 'empty-result'
+            return undefined
+          }
+          resultKind = value.kind
+          resultChars = typeof value.text === 'string' ? value.text.length : 0
+          if (value.kind === 'error') {
+            outcome = 'host-error'
+            return { ok: false, code: value.text }
+          }
+          outcome = 'ok'
+          return { ok: true, text: value.text }
+        } finally {
+          clearTimeout(timer)
+        }
+      } catch (caught) {
+        error = caught
+        outcome = error?.name === 'AbortError' ? 'timeout' : 'network'
         return undefined
       } finally {
-        clearTimeout(timer)
+        if (trace) {
+          clientDebugLog('rpc.bridge.end', {
+            ...traceMeta,
+            durationMs: debugRound(debugNow() - startedAt),
+            outcome,
+            httpStatus: httpStatus || undefined,
+            resultKind: resultKind || undefined,
+            resultChars,
+            error,
+          }, outcome === 'ok' ? 'debug' : 'warn')
+        }
       }
     }
 
@@ -14088,23 +14627,79 @@ window.__ModuleLoader__.load({
      * Session (`resource: true`, stat only).
      */
     async function sshBridge(action, payload, sessionId) {
-      const token = await bridgeTokenValue()
-      if (token === undefined) return { ok: false, code: 'bridge-unavailable' }
       const body = { action, ...(payload === undefined ? {} : payload) }
       if (typeof sessionId === 'string' && sessionId !== '') body.sessionId = sessionId
+      const trace = debugState.enabled
+      const requestId = trace ? `s:${debugState.boot}:${++debugRpcSeq}` : undefined
+      const startedAt = trace ? debugNow() : 0
+      let requestChars
+      if (trace) {
+        try { requestChars = JSON.stringify(body).length } catch { requestChars = undefined }
+      }
+      const traceMeta = trace ? {
+        requestId,
+        action,
+        sub: typeof payload?.sub === 'string' ? payload.sub : undefined,
+        connectionId: typeof body.id === 'string' ? body.id : undefined,
+        terminalId: typeof body.terminalId === 'string' ? body.terminalId : undefined,
+        sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
+        requestChars,
+      } : undefined
+      if (trace) {
+        const highFrequency = action === 'terminal-read'
+        // Capture starts for every poll only when it is not a successful idle
+        // read. Errors and slow reads are always recorded below.
+        if (!highFrequency) clientDebugLog('rpc.ssh.start', traceMeta, 'debug')
+      }
+      let outcome = 'unavailable'
+      let httpStatus = 0
+      let error
       try {
+        const token = await bridgeTokenValue()
+        if (token === undefined) {
+          outcome = 'no-token'
+          return { ok: false, code: 'bridge-unavailable' }
+        }
+        outcome = 'network'
         const response = await fetch('/bpnd-ide/ssh', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-bpnd-token': token },
+          headers: {
+            'content-type': 'application/json',
+            'x-bpnd-token': token,
+            ...(requestId === undefined ? {} : { 'x-bpnd-debug-id': requestId }),
+          },
           body: JSON.stringify(body),
         })
-        if (response.status === 403) return { ok: false, code: 'forbidden' }
+        httpStatus = response.status
+        if (response.status === 403) {
+          outcome = 'forbidden'
+          return { ok: false, code: 'forbidden' }
+        }
         const text = await response.text()
-        if (text === '') return { ok: false, code: 'invalid-response' }
+        if (text === '') {
+          outcome = 'empty-response'
+          return { ok: false, code: 'invalid-response' }
+        }
         const data = JSON.parse(text)
+        outcome = data?.ok === true ? 'ok' : 'ssh-error'
         return data && typeof data === 'object' ? data : { ok: false, code: 'invalid-response' }
-      } catch {
+      } catch (caught) {
+        error = caught
+        outcome = error instanceof SyntaxError ? 'bad-json' : 'network'
         return { ok: false, code: 'network' }
+      } finally {
+        if (trace) {
+          const durationMs = debugRound(debugNow() - startedAt)
+          if (action !== 'terminal-read' || outcome !== 'ok' || durationMs >= 50) {
+            clientDebugLog('rpc.ssh.end', {
+              ...traceMeta,
+              durationMs,
+              outcome,
+              httpStatus: httpStatus || undefined,
+              error,
+            }, outcome === 'ok' ? 'debug' : 'warn')
+          }
+        }
       }
     }
 
@@ -17466,6 +18061,10 @@ window.__ModuleLoader__.load({
 
       componentDidCatch(error, info) {
         console.error('[bpnd-ide] panel render failed', error, info)
+        clientDebugLog('ui.panel-error-boundary', {
+          error,
+          componentStack: info?.componentStack ?? '',
+        }, 'error', true)
       }
 
       render() {
@@ -18230,6 +18829,10 @@ window.__ModuleLoader__.load({
         // independent of the IDE tab and of the local workspace.
         ctx.effect(() => startSshSessions(ctx, ctx.locale.bind(NS)), 'bpnd-ide: ssh sessions block')
         ctx.effect(() => startTooltips(), 'bpnd-ide: tooltips')
+        ctx.effect(() => {
+          syncDebugClientSetting()
+          return () => { void stopDebugClient() }
+        }, 'bpnd-ide: opt-in debug logger')
 
         // Inject the SSH chip chrome once for every composer in this profile.
         // The chip's own spacing stays the core one: no plugin margins.
