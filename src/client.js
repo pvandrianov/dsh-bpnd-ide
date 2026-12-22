@@ -9511,6 +9511,57 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * A new Session has an IDE tab before conversation.composer.dock gives the
+     * chat slot a ChatDock. The IDE page then hosts a fallback ChatDock so its
+     * SSH tree can still open terminals. These registries make sure only one
+     * copy is used and route the action to a copy that is currently mounted.
+     */
+    const primaryChatDockSessions = new Map()
+    const primaryChatDockListeners = new Set()
+    function setPrimaryChatDockMounted(sessionId, delta) {
+      const count = Math.max(0, (primaryChatDockSessions.get(sessionId) ?? 0) + delta)
+      if (count === 0) primaryChatDockSessions.delete(sessionId)
+      else primaryChatDockSessions.set(sessionId, count)
+      for (const listener of [...primaryChatDockListeners]) listener()
+    }
+    function subscribePrimaryChatDocks(listener) {
+      primaryChatDockListeners.add(listener)
+      return () => primaryChatDockListeners.delete(listener)
+    }
+    function usePrimaryChatDockMounted(sessionId) {
+      return useSyncExternalStore(
+        subscribePrimaryChatDocks,
+        () => (primaryChatDockSessions.get(sessionId) ?? 0) > 0,
+      )
+    }
+    const terminalDockOpeners = new Map()
+    let terminalDockOpenerSeq = 0
+    function registerTerminalDockOpener(sessionId, opener) {
+      const entry = { id: (terminalDockOpenerSeq += 1), opener }
+      let entries = terminalDockOpeners.get(sessionId)
+      if (entries === undefined) {
+        entries = new Set()
+        terminalDockOpeners.set(sessionId, entries)
+      }
+      entries.add(entry)
+      return () => {
+        entries.delete(entry)
+        if (entries.size === 0) terminalDockOpeners.delete(sessionId)
+      }
+    }
+    function requestOpenTerminal(sessionId, connection) {
+      if (typeof sessionId !== 'string' || sessionId === '') return false
+      const entries = terminalDockOpeners.get(sessionId)
+      if (entries === undefined || entries.size === 0) return false
+      let latest = null
+      for (const entry of entries) {
+        if (latest === null || entry.id > latest.id) latest = entry
+      }
+      latest.opener(connection)
+      return true
+    }
+
+    /**
      * Per-project hidden-entry switches for the local tree and each SSH tree.
      * `sshById` follows a connection through edits and project re-attachment;
      * `sshByEndpoint` lets a recreated global connection inherit its old value.
@@ -9608,8 +9659,18 @@ window.__ModuleLoader__.load({
      * the dock changes only the portal target; the pane state stays here and a
      * terminal reattaches to the same Host PTY through its terminalId.
      */
-    function ChatDock({ sessionId, remote, t }) {
+    function ChatDock({ sessionId, remote, t, primary = false }) {
       const dark = useDarkTheme()
+      const openTerminalRef = useRef(null)
+      useLayoutEffect(() => {
+        if (!primary || typeof sessionId !== 'string' || sessionId === '') return undefined
+        setPrimaryChatDockMounted(sessionId, 1)
+        return () => setPrimaryChatDockMounted(sessionId, -1)
+      }, [primary, sessionId])
+      useLayoutEffect(() => {
+        if (typeof sessionId !== 'string' || sessionId === '') return undefined
+        return registerTerminalDockOpener(sessionId, (connection) => openTerminalRef.current?.(connection))
+      }, [sessionId])
       const zoom = useSettingsValue('zoom')
       const contentZoom = useSettingsValue('contentZoom')
       const terminalContentZoom = useSettingsValue('terminalContentZoom')
@@ -11076,7 +11137,7 @@ window.__ModuleLoader__.load({
 
       const terminalSplitCounts = countSplits(terminalState.layout)
       const agentSplitCounts = countSplits(agentModel.layout)
-      dockUi.actions.openTerminal = openTerminal
+      openTerminalRef.current = openTerminal
 
       const renderTerminalArea = (groupId) => {
         const groupItems = terminals.filter((term) => term.group === groupId)
@@ -11993,7 +12054,7 @@ window.__ModuleLoader__.load({
      * the right. Rows open files into this panel, never into another plugin's
      * viewer, so the file area is always ours.
      */
-    function IdePanel({ sessionId, remote, t, signal, insertChatRefs, restore }) {
+    function IdePanel({ sessionId, remote, t, signal, insertChatRefs, restore, tabVisible = true }) {
       const zoom = useSettingsValue('zoom')
       const treeZoom = useSettingsValue('treeZoom')
       const contentZoom = useSettingsValue('contentZoom')
@@ -12009,6 +12070,7 @@ window.__ModuleLoader__.load({
       const editorColumnRef = useRef(null)
       const dockTerminalsOpen = useDockUiValue('terminalsOpen')
       const dockAgentLogOpen = useDockUiValue('agentLogOpen')
+      const hasPrimaryChatDock = usePrimaryChatDockMounted(sessionId)
       const ideTerminalDockRef = useCallback((node) => setDockIdeTarget(sessionId, 'terminal', node), [sessionId])
       const ideAgentDockRef = useCallback((node) => setDockIdeTarget(sessionId, 'agent', node), [sessionId])
       const [sshAttach, setSshAttach] = useState(null)
@@ -13916,7 +13978,7 @@ window.__ModuleLoader__.load({
             refreshSerial: sshRefreshSerial,
             onOpen: open,
             onCrossDrop: startCrossCopy,
-            onOpenTerminal: (connection) => dockUi.actions.openTerminal?.(connection),
+            onOpenTerminal: (connection) => requestOpenTerminal(sessionId, connection),
             onReferenceDrag: startReferenceDrag,
             openDocsUnder,
             forgetDocs,
@@ -14399,6 +14461,9 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+        tabVisible && !hasPrimaryChatDock && typeof sessionId === 'string' && sessionId !== ''
+          ? h(ChatDock, { key: `ide-dock:${sessionId}`, sessionId, remote, t })
+          : null,
       )
     }
 
@@ -18205,6 +18270,7 @@ window.__ModuleLoader__.load({
         signal: info?.tab?.signal,
         insertChatRefs: props.insertChatRefs,
         restore,
+        tabVisible,
       }))
     }
 
@@ -18982,6 +19048,7 @@ window.__ModuleLoader__.load({
           ...props,
           key: props.sessionId,
           remote: ctx.remote,
+          primary: true,
         }))), 'bpnd-ide: chat dock')
 
         // One user-text rule turns our SSH references in the transcript into a
