@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { isCancelledConnectResult, prunePromptedConnections } from '../src/ssh-sessions.js'
+import {
+  createConnectRegistry,
+  isCancelledConnectResult,
+  prunePromptedConnections,
+} from '../src/ssh-sessions.js'
 
 // A cancelled/superseded attempt must not be reported as a failure dialog.
 assert.equal(isCancelledConnectResult({ ok: false, error: 'cancelled', reason: 'cancelled' }), true)
@@ -25,6 +29,30 @@ assert.equal(prompted.has('dropped'), false, 'a successful reconnect re-arms the
 assert.equal(prompted.has('other'), true, 'an unanswered drop stays dismissed')
 prunePromptedConnections(prompted, [])
 assert.equal(prompted.size, 0, 'a removed connection leaves the prompted set')
+
+// In-flight state is per connection: a slow attempt to one host must not
+// disable Connect for another profile, and cancelling must release the token
+// without an old request being able to clear a newer attempt's token.
+const connects = createConnectRegistry()
+const mint = connects.begin('mint')
+assert.ok(mint, 'first attempt receives a token')
+assert.equal(connects.begin('mint'), null, 'the same profile cannot start twice')
+assert.equal(connects.busy('mint'), true)
+const cursor = connects.begin('cursor')
+assert.ok(cursor, 'another profile starts while the first is still connecting')
+connects.cancel('mint')
+assert.equal(connects.busy('mint'), false, 'cancel releases the profile immediately')
+const mintRetry = connects.begin('mint')
+assert.ok(mintRetry, 'the cancelled profile can connect again before the old request settles')
+connects.end('mint', mint)
+assert.equal(connects.busy('mint'), true, 'an old request cannot clear the newer attempt')
+assert.equal(connects.owns('mint', mintRetry), true)
+assert.equal(connects.owns('mint', mint), false)
+assert.equal(connects.owns('cursor', cursor), true, 'an unrelated finish does not affect another profile')
+connects.end('mint', mintRetry)
+connects.end('cursor', cursor)
+assert.equal(connects.busy('mint'), false)
+assert.equal(connects.busy('cursor'), false)
 
 // The disconnected root row and its header menu are not reconnect buttons.
 // Only the explicit plug button in the header may start a connection.

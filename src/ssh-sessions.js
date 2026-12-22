@@ -130,6 +130,39 @@ export function prunePromptedConnections(prompted, connections) {
   }
 }
 
+/**
+ * In-flight connect attempts, one token per connection profile. A slow
+ * attempt to one host must not disable Connect for every other profile; a
+ * cancelled attempt must also not clear a newer attempt's token.
+ */
+export function createConnectRegistry() {
+  const active = new Map()
+  let sequence = 0
+  return {
+    begin(id) {
+      if (typeof id !== 'string' || id === '' || active.has(id)) return null
+      sequence += 1
+      active.set(id, sequence)
+      return sequence
+    },
+    owns(id, token) {
+      return active.get(id) === token
+    },
+    end(id, token) {
+      if (active.get(id) === token) active.delete(id)
+    },
+    cancel(id) {
+      active.delete(id)
+    },
+    busy(id) {
+      return typeof id === 'string' && id !== '' && active.has(id)
+    },
+    clear() {
+      active.clear()
+    },
+  }
+}
+
 export function startSshSessions(ctx, translate) {
   if (typeof document === 'undefined' || !document.body) return undefined
   const t = typeof translate === 'function' ? translate : (key) => key
@@ -217,6 +250,7 @@ export function startSshSessions(ctx, translate) {
   let scheduled = false
   let frame = 0
   let disposed = false
+  const connectRegistry = createConnectRegistry()
 
   async function tokenValue() {
     if (token !== undefined) return token
@@ -438,7 +472,7 @@ export function startSshSessions(ctx, translate) {
     // again, once per drop. Do not re-arm the prompt on transient
     // reconnecting/error snapshots after its dialog was cancelled.
     prunePromptedConnections(state.prompted, state.connections)
-    if (pendingConnect === null) {
+    if (pendingConnect === null && pendingHostKey === null) {
       const dropped = state.connections.find((item) => item.state === 'auth-required' && !state.prompted.has(item.id))
       if (dropped !== undefined) {
         state.prompted.add(dropped.id)
@@ -470,7 +504,8 @@ export function startSshSessions(ctx, translate) {
   function openConnectDialog(connection) {
     if (!connectDialogEl) return
     pendingConnect = { connection, password: '', passphrase: '', keyContent: '' }
-    pendingHostKey = null
+    if (pendingHostKey !== null && pendingHostKey.connection
+      && pendingHostKey.connection.id === connection.id) pendingHostKey = null
     connectTitleEl.textContent = fmt(t('sshConnectTo'), { title: connection.title })
     const keyMode = connection.auth === 'key'
     if (connectLoginRow) connectLoginRow.hidden = keyMode
@@ -507,8 +542,17 @@ export function startSshSessions(ctx, translate) {
     const connection = pendingConnect && pendingConnect.connection
     if (connection && typeof connection.id === 'string') state.prompted.add(connection.id)
     pendingConnect = null
-    pendingHostKey = null
+    if (connection && pendingHostKey !== null && pendingHostKey.connection
+      && pendingHostKey.connection.id === connection.id) pendingHostKey = null
     closeConnectDialog()
+  }
+
+  /** Drop dialog state only for this profile, leaving concurrent attempts alone. */
+  function clearPendingConnection(connectionId) {
+    if (pendingConnect !== null && pendingConnect.connection
+      && pendingConnect.connection.id === connectionId) pendingConnect = null
+    if (pendingHostKey !== null && pendingHostKey.connection
+      && pendingHostKey.connection.id === connectionId) pendingHostKey = null
   }
 
   function hideBootstrap() {
@@ -530,11 +574,9 @@ export function startSshSessions(ctx, translate) {
     if (connectBootstrapPasswordEl) connectBootstrapPasswordEl.focus()
   }
 
-  let connectBusy = false
-
   async function submitConnect() {
     const pending = pendingConnect
-    if (!pending || !pending.connection || connectBusy) return
+    if (!pending || !pending.connection) return
     const connection = pending.connection
     const loginValue = connection.auth === 'key' ? '' : (connectLoginEl ? connectLoginEl.value.trim() : '')
     if (connection.auth !== 'key' && loginValue === '') {
@@ -542,11 +584,15 @@ export function startSshSessions(ctx, translate) {
       if (connectLoginEl) connectLoginEl.focus()
       return
     }
+    const token = connectRegistry.begin(connection.id)
+    if (token === null) {
+      connectErrorEl.textContent = t('sshErrBusy')
+      return
+    }
     connectErrorEl.textContent = ''
     hideBootstrap()
     // Show the attempt at once: a wrong password and the host key prompt can
     // take seconds before the host answers.
-    connectBusy = true
     if (connectStatusEl) connectStatusEl.textContent = t('sshAttempting')
     if (connectGoEl) {
       connectGoEl.disabled = true
@@ -566,9 +612,10 @@ export function startSshSessions(ctx, translate) {
         keyContent,
       }
       const result = await connect(connection, credentials)
+      if (!connectRegistry.owns(connection.id, token)) return
       if (result && result.ok === true) {
         state.prompted.delete(connection.id)
-        pendingConnect = null
+        clearPendingConnection(connection.id)
         closeConnectDialog()
         await refresh()
         return
@@ -576,12 +623,11 @@ export function startSshSessions(ctx, translate) {
       if (result && result.needsHostKey) {
         pendingConnect = { connection, ...credentials }
         closeConnectDialog()
-        openHostKeyDialog(connection, result)
+        openHostKeyDialog(connection, result, credentials)
         return
       }
       if (isCancelledConnectResult(result)) {
-        pendingConnect = null
-        pendingHostKey = null
+        clearPendingConnection(connection.id)
         closeConnectDialog()
         await refresh()
         return
@@ -589,13 +635,16 @@ export function startSshSessions(ctx, translate) {
       connectErrorEl.textContent = errorText(result)
       showBootstrapForKeyAuth(connection, result)
     } finally {
-      connectBusy = false
-      if (connectStatusEl) connectStatusEl.textContent = ''
-      if (connectGoEl) {
-        connectGoEl.disabled = false
-        connectGoEl.textContent = t('sshConnect')
+      const current = connectRegistry.owns(connection.id, token)
+      connectRegistry.end(connection.id, token)
+      if (current) {
+        if (connectStatusEl) connectStatusEl.textContent = ''
+        if (connectGoEl) {
+          connectGoEl.disabled = false
+          connectGoEl.textContent = t('sshConnect')
+        }
+        if (cancelButton) cancelButton.disabled = false
       }
-      if (cancelButton) cancelButton.disabled = false
     }
   }
 
@@ -605,7 +654,7 @@ export function startSshSessions(ctx, translate) {
    */
   async function submitBootstrap() {
     const pending = pendingConnect
-    if (!pending || !pending.connection || connectBusy) return
+    if (!pending || !pending.connection) return
     const connection = pending.connection
     if (connection.auth !== 'key') return
     const login = connectBootstrapLoginEl ? connectBootstrapLoginEl.value.trim() : ''
@@ -625,8 +674,12 @@ export function startSshSessions(ctx, translate) {
       if (connectBootstrapPasswordEl) connectBootstrapPasswordEl.focus()
       return
     }
+    const token = connectRegistry.begin(connection.id)
+    if (token === null) {
+      if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = t('sshErrBusy')
+      return
+    }
     if (connectBootstrapErrorEl) connectBootstrapErrorEl.textContent = ''
-    connectBusy = true
     if (connectStatusEl) connectStatusEl.textContent = t('sshBootstrapWorking')
     if (connectBootstrapGoEl) {
       connectBootstrapGoEl.disabled = true
@@ -643,9 +696,10 @@ export function startSshSessions(ctx, translate) {
         password,
         passphrase,
       })
+      if (!connectRegistry.owns(connection.id, token)) return
       if (result && result.ok === true) {
         state.prompted.delete(connection.id)
-        pendingConnect = null
+        clearPendingConnection(connection.id)
         closeConnectDialog()
         await refresh()
         return
@@ -662,14 +716,17 @@ export function startSshSessions(ctx, translate) {
         connectBootstrapPasswordEl.focus()
       }
     } finally {
-      connectBusy = false
-      if (connectStatusEl) connectStatusEl.textContent = ''
-      if (connectBootstrapGoEl) {
-        connectBootstrapGoEl.disabled = false
-        connectBootstrapGoEl.textContent = t('sshBootstrapGo')
+      const current = connectRegistry.owns(connection.id, token)
+      connectRegistry.end(connection.id, token)
+      if (current) {
+        if (connectStatusEl) connectStatusEl.textContent = ''
+        if (connectBootstrapGoEl) {
+          connectBootstrapGoEl.disabled = false
+          connectBootstrapGoEl.textContent = t('sshBootstrapGo')
+        }
+        if (connectGoEl) connectGoEl.disabled = false
+        if (cancelButton) cancelButton.disabled = false
       }
-      if (connectGoEl) connectGoEl.disabled = false
-      if (cancelButton) cancelButton.disabled = false
     }
   }
 
@@ -678,44 +735,51 @@ export function startSshSessions(ctx, translate) {
    * login, password or passphrase is needed. Any failure falls back to the
    * usual dialog (host key confirmation, bootstrap, or another attempt).
    */
-  async function requestConnect(connection) {
-    if (!connection || connectBusy) return false
+  async function requestConnect(connection, anchor) {
+    if (!connection || typeof connection.id !== 'string' || connection.id === '') return false
     const quick = connection.auth === 'key' && connection.hasKey === true && connection.encrypted !== true
     if (!quick) {
       openConnectDialog(connection)
       return true
     }
-    pendingHostKey = null
-    pendingConnect = { connection, user: '', password: '', passphrase: '', keyContent: '' }
-    connectBusy = true
+    const token = connectRegistry.begin(connection.id)
+    if (token === null) {
+      showConnNotice(anchor ?? null, t('sshErrBusy'))
+      return false
+    }
     let result
     try {
       result = await connect(connection, { user: '', password: '', passphrase: '', keyContent: '' })
+      if (!connectRegistry.owns(connection.id, token)) return false
+      if (result && result.ok === true) {
+        state.prompted.delete(connection.id)
+        clearPendingConnection(connection.id)
+        await refresh()
+        return true
+      }
+      if (result && result.needsHostKey) {
+        openHostKeyDialog(connection, result, { user: '', password: '', passphrase: '', keyContent: '' })
+        return true
+      }
+      if (result && result.error === 'cancelled') {
+        clearPendingConnection(connection.id)
+        await refresh()
+        return false
+      }
+      if (result && result.error === 'busy') {
+        clearPendingConnection(connection.id)
+        await refresh()
+        showConnNotice(anchor ?? null, t('sshErrBusy'))
+        return false
+      }
+      clearPendingConnection(connection.id)
+      openConnectDialog(connection)
+      connectErrorEl.textContent = errorText(result)
+      showBootstrapForKeyAuth(connection, result)
+      return true
     } finally {
-      connectBusy = false
+      connectRegistry.end(connection.id, token)
     }
-    if (result && result.ok === true) {
-      state.prompted.delete(connection.id)
-      pendingConnect = null
-      await refresh()
-      return true
-    }
-    if (result && result.needsHostKey) {
-      // pendingConnect stays: trusting the host key retries with these credentials.
-      openHostKeyDialog(connection, result)
-      return true
-    }
-    if ((result && result.error === 'cancelled') || (result && result.error === 'busy')) {
-      pendingConnect = null
-      pendingHostKey = null
-      await refresh()
-      return false
-    }
-    pendingConnect = null
-    openConnectDialog(connection)
-    connectErrorEl.textContent = errorText(result)
-    showBootstrapForKeyAuth(connection, result)
-    return true
   }
 
   function setEyeState(button, input, visible) {
@@ -740,9 +804,18 @@ export function startSshSessions(ctx, translate) {
     }
   }
 
-  function openHostKeyDialog(connection, result) {
+  function openHostKeyDialog(connection, result, credentials) {
     if (!hostkeyDialogEl) return
-    pendingHostKey = { connection, result }
+    pendingHostKey = {
+      connection,
+      result,
+      credentials: {
+        user: typeof credentials?.user === 'string' ? credentials.user : '',
+        password: typeof credentials?.password === 'string' ? credentials.password : '',
+        passphrase: typeof credentials?.passphrase === 'string' ? credentials.passphrase : '',
+        keyContent: typeof credentials?.keyContent === 'string' ? credentials.keyContent : '',
+      },
+    }
     const lines = [
       fmt(t('sshHostKeyReported'), { host: connection.host }),
       result.fingerprint || '—',
@@ -762,50 +835,56 @@ export function startSshSessions(ctx, translate) {
     else hostkeyDialogEl.removeAttribute('open')
   }
 
-  async function trustHostKey() {
-    if (!pendingHostKey || !pendingHostKey.connection || !pendingConnect) return
-    const connection = pendingHostKey.connection
-    const result = pendingHostKey.result
-    const saved = await api('hostkey', {
-      id: connection.id,
-      fingerprint: result.fingerprint,
-      replace: result.storedFingerprint !== '',
-    })
-    if (!saved || saved.ok !== true) {
-      if (hostkeyErrorEl) hostkeyErrorEl.textContent = saved && saved.error === 'hostkey-mismatch' ? t('sshErrHostkeyMismatch') : t('sshErrHostkeySave')
-      return
-    }
+  function cancelHostKeyDialog() {
+    const pending = pendingHostKey
+    if (pending && pending.connection) clearPendingConnection(pending.connection.id)
     closeHostKeyDialog()
-    const credentials = {
-      user: pendingConnect.user || '',
-      password: pendingConnect.password || '',
-      passphrase: pendingConnect.passphrase || '',
-      keyContent: pendingConnect.keyContent || '',
-    }
-    const retry = await connect(connection, credentials)
-    if (retry && retry.ok === true) {
-      state.prompted.delete(connection.id)
-      pendingConnect = null
-      pendingHostKey = null
+  }
+
+  async function trustHostKey() {
+    const pending = pendingHostKey
+    if (!pending || !pending.connection) return
+    const connection = pending.connection
+    const token = connectRegistry.begin(connection.id)
+    if (token === null) return
+    try {
+      const result = pending.result
+      const saved = await api('hostkey', {
+        id: connection.id,
+        fingerprint: result.fingerprint,
+        replace: result.storedFingerprint !== '',
+      })
+      if (!connectRegistry.owns(connection.id, token)) return
+      if (!saved || saved.ok !== true) {
+        if (hostkeyErrorEl) hostkeyErrorEl.textContent = saved && saved.error === 'hostkey-mismatch' ? t('sshErrHostkeyMismatch') : t('sshErrHostkeySave')
+        return
+      }
+      closeHostKeyDialog()
+      const retry = await connect(connection, pending.credentials)
+      if (!connectRegistry.owns(connection.id, token)) return
+      if (retry && retry.ok === true) {
+        state.prompted.delete(connection.id)
+        clearPendingConnection(connection.id)
+        await refresh()
+        return
+      }
+      if (retry && retry.needsHostKey) {
+        openHostKeyDialog(connection, retry, pending.credentials)
+        return
+      }
+      if ((retry && retry.error === 'cancelled') || (retry && retry.error === 'busy')) {
+        clearPendingConnection(connection.id)
+        await refresh()
+        return
+      }
+      clearPendingConnection(connection.id)
       await refresh()
-      return
+      openConnectDialog(connection)
+      connectErrorEl.textContent = errorText(retry)
+      showBootstrapForKeyAuth(connection, retry)
+    } finally {
+      connectRegistry.end(connection.id, token)
     }
-    if (retry && retry.needsHostKey) {
-      openHostKeyDialog(connection, retry)
-      return
-    }
-    if ((retry && retry.error === 'cancelled') || (retry && retry.error === 'busy')) {
-      pendingConnect = null
-      pendingHostKey = null
-      await refresh()
-      return
-    }
-    pendingConnect = null
-    pendingHostKey = null
-    await refresh()
-    openConnectDialog(connection)
-    connectErrorEl.textContent = errorText(retry)
-    showBootstrapForKeyAuth(connection, retry)
   }
 
   function openDeleteDialog(connection) {
@@ -865,13 +944,16 @@ export function startSshSessions(ctx, translate) {
 
   function showConnNotice(anchor, text) {
     hideConnNotice()
-    if (shadow === null || anchor === null) return
+    if (shadow === null) return
+    const target = anchor !== null && anchor !== undefined
+      && typeof anchor.getBoundingClientRect === 'function' ? anchor : host
+    if (target === null) return
     const pop = doc.createElement('div')
     pop.className = 'conn-pop'
     pop.setAttribute('role', 'status')
     pop.textContent = text
     shadow.append(pop)
-    const rect = anchor.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
     const width = 268
     const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
     pop.style.width = width + 'px'
@@ -902,6 +984,20 @@ export function startSshSessions(ctx, translate) {
   }
 
   async function disconnect(connection) {
+    if (!connection || typeof connection.id !== 'string' || connection.id === '') return
+    // Release this profile immediately; the host may need its full connect
+    // timeout to finish closing the old socket. Other profiles do not wait.
+    connectRegistry.cancel(connection.id)
+    if (pendingConnect !== null && pendingConnect.connection
+      && pendingConnect.connection.id === connection.id) {
+      pendingConnect = null
+      closeConnectDialog()
+    }
+    if (pendingHostKey !== null && pendingHostKey.connection
+      && pendingHostKey.connection.id === connection.id) {
+      pendingHostKey = null
+      closeHostKeyDialog()
+    }
     await api('disconnect', { id: connection.id })
     await refresh()
   }
@@ -1125,7 +1221,7 @@ export function startSshSessions(ctx, translate) {
           event.stopPropagation()
           const info = statusInfo(connection, t)
           if (info.action === 'disconnect') void disconnect(connection)
-          else void requestConnect(connection)
+          else void requestConnect(connection, action)
         })
       }
       const remove = element.querySelector('.conn-del')
@@ -1779,10 +1875,14 @@ export function startSshSessions(ctx, translate) {
     }
 
     const hostkeyCancel = shadow.querySelector('.hk-cancel')
-    if (hostkeyCancel) hostkeyCancel.addEventListener('click', closeHostKeyDialog)
+    if (hostkeyCancel) hostkeyCancel.addEventListener('click', cancelHostKeyDialog)
     const hostkeyGo = shadow.querySelector('.hk-go')
     if (hostkeyGo) hostkeyGo.addEventListener('click', () => { void trustHostKey() })
     if (hostkeyDialogEl) {
+      hostkeyDialogEl.addEventListener('cancel', (event) => {
+        event.preventDefault()
+        cancelHostKeyDialog()
+      })
       hostkeyDialogEl.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter') return
         const target = event.target
@@ -1840,7 +1940,7 @@ export function startSshSessions(ctx, translate) {
     mcpSaving = false
     mcpDeleting = false
     editHasKey = false
-    connectBusy = false
+    connectRegistry.clear()
     host.remove()
     host = null
     shadow = null
@@ -1891,7 +1991,10 @@ export function startSshSessions(ctx, translate) {
       connection = state.connections.find((item) => item.id === connectionId)
     }
     if (connection === undefined || !connectDialogEl) return false
-    if (connection.state === 'connecting' || connection.state === 'reconnecting') return false
+    if (connection.state === 'connecting' || connection.state === 'reconnecting') {
+      showConnNotice(null, t('sshErrBusy'))
+      return false
+    }
     return await requestConnect(connection)
   }
   requestConnectHandler = connectFromTree
