@@ -18894,7 +18894,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, dicts), 'bpnd-ide: dictionaries')
         // The SSH sessions block lives at the bottom of the left sidebar. It is
         // independent of the IDE tab and of the local workspace.
-        ctx.effect(() => startSshSessions(ctx, ctx.locale.bind(NS)), 'bpnd-ide: ssh sessions block')
+        ctx.effect(() => startSshSessions(ctx, ctx.locale.bind(NS), clientDebugLog), 'bpnd-ide: ssh sessions block')
         ctx.effect(() => startTooltips(), 'bpnd-ide: tooltips')
         ctx.effect(() => {
           syncDebugClientSetting()

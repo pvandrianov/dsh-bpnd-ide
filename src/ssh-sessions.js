@@ -136,6 +136,12 @@ export function resetConnectDialogControls(elements, translate) {
   if (elements.status !== null && elements.status !== undefined) elements.status.textContent = ''
 }
 
+/** Whether the shared dialog still shows a busy action although no attempt owns it. */
+export function connectDialogLooksStuck(state) {
+  return state?.open === true && state?.busy !== true
+    && (state?.goDisabled === true || state?.cancelDisabled === true)
+}
+
 /**
  * Keep the automatic-prompt mark until the connection has actually connected
  * again (or disappeared). Transient error/reconnecting snapshots must not
@@ -181,9 +187,13 @@ export function createConnectRegistry() {
   }
 }
 
-export function startSshSessions(ctx, translate) {
+export function startSshSessions(ctx, translate, trace) {
   if (typeof document === 'undefined' || !document.body) return undefined
   const t = typeof translate === 'function' ? translate : (key) => key
+  const debug = (event, data, level = 'debug', urgent = false) => {
+    if (typeof trace !== 'function') return
+    try { trace(event, data, level, urgent) } catch { /* debug must not affect UI */ }
+  }
   const fmt = (text, values) => String(text).replace(/\{(\w+)\}/g, (_, name) => (values[name] === undefined ? '' : String(values[name])))
   const doc = document
   const prefs = readPrefs()
@@ -523,6 +533,14 @@ export function startSshSessions(ctx, translate) {
     if (!connectDialogEl) return
     pendingConnect = { connection, password: '', passphrase: '', keyContent: '' }
     resetConnectControls()
+    debug('ui.ssh-connect.dialog-open', {
+      connectionId: connection.id,
+      state: connection.state,
+      auth: connection.auth,
+      hasKey: connection.hasKey === true,
+      encrypted: connection.encrypted === true,
+      busy: connectRegistry.busy(connection.id),
+    })
     if (pendingHostKey !== null && pendingHostKey.connection
       && pendingHostKey.connection.id === connection.id) pendingHostKey = null
     connectTitleEl.textContent = fmt(t('sshConnectTo'), { title: connection.title })
@@ -619,6 +637,16 @@ export function startSshSessions(ctx, translate) {
     }
     connectErrorEl.textContent = ''
     hideBootstrap()
+    const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+    let outcome = 'unknown'
+    debug('ui.ssh-connect.submit-start', {
+      connectionId: connection.id,
+      auth: connection.auth,
+      hasKey: connection.hasKey === true,
+      encrypted: connection.encrypted === true,
+      keyFileSelected: Boolean(connection.auth === 'key' && connectKeyEl && connectKeyEl.files && connectKeyEl.files[0]),
+      passphraseEntered: Boolean(connectPassphraseEl && connectPassphraseEl.value !== ''),
+    })
     // Show the attempt at once: a wrong password and the host key prompt can
     // take seconds before the host answers.
     if (connectStatusEl) connectStatusEl.textContent = t('sshAttempting')
@@ -641,8 +669,12 @@ export function startSshSessions(ctx, translate) {
       }
       const result = await connect(connection, credentials)
       if (!connectRegistry.owns(connection.id, token)
-        || !pendingConnect || pendingConnect.connection?.id !== connection.id) return
+        || !pendingConnect || pendingConnect.connection?.id !== connection.id) {
+        outcome = 'stale'
+        return
+      }
       if (result && result.ok === true) {
+        outcome = 'ok'
         state.prompted.delete(connection.id)
         clearPendingConnection(connection.id)
         closeConnectDialog()
@@ -650,12 +682,14 @@ export function startSshSessions(ctx, translate) {
         return
       }
       if (result && result.needsHostKey) {
+        outcome = 'hostkey'
         pendingConnect = { connection, ...credentials }
         closeConnectDialog()
         openHostKeyDialog(connection, result, credentials)
         return
       }
       if (isCancelledConnectResult(result)) {
+        outcome = 'cancelled'
         clearPendingConnection(connection.id)
         closeConnectDialog()
         await refresh()
@@ -663,10 +697,18 @@ export function startSshSessions(ctx, translate) {
       }
       connectErrorEl.textContent = errorText(result)
       showBootstrapForKeyAuth(connection, result)
+      outcome = result && result.error === 'busy' ? 'busy' : 'error'
     } finally {
       const current = connectRegistry.owns(connection.id, token)
       connectRegistry.end(connection.id, token)
       if (current && pendingConnect && pendingConnect.connection?.id === connection.id) resetConnectControls()
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
+      debug('ui.ssh-connect.submit-end', {
+        connectionId: connection.id,
+        outcome,
+        durationMs: Math.round((now - startedAt) * 10) / 10,
+        registryOwnedAfter: current,
+      }, outcome === 'error' ? 'warn' : 'debug', true)
     }
   }
 
@@ -1000,6 +1042,8 @@ export function startSshSessions(ctx, translate) {
 
   async function disconnect(connection) {
     if (!connection || typeof connection.id !== 'string' || connection.id === '') return
+    const wasPending = pendingConnect !== null && pendingConnect.connection?.id === connection.id
+    const wasBusy = connectRegistry.busy(connection.id)
     // Release this profile immediately; the host may need its full connect
     // timeout to finish closing the old socket. Other profiles do not wait.
     connectRegistry.cancel(connection.id)
@@ -1008,6 +1052,13 @@ export function startSshSessions(ctx, translate) {
       pendingConnect = null
       resetConnectControls()
       closeConnectDialog()
+    }
+    if (wasPending || wasBusy) {
+      debug('ui.ssh-connect.disconnect-cancel', {
+        connectionId: connection.id,
+        wasPending,
+        wasBusy,
+      }, 'info', true)
     }
     if (pendingHostKey !== null && pendingHostKey.connection
       && pendingHostKey.connection.id === connection.id) {
@@ -1926,7 +1977,33 @@ export function startSshSessions(ctx, translate) {
     pollTimer = window.setInterval(() => {
       void refresh()
       if (activeTab === 'mcp') void refreshMcp()
+      repairStaleConnectDialog()
     }, 3000)
+  }
+
+  /**
+   * Safety net for the shared dialog: if a token was released while an old
+   * attempt still owned the DOM, no live request can restore the buttons.
+   * Detect that impossible state from the UI, reset it and record it.
+   */
+  function repairStaleConnectDialog() {
+    if (disposed || !connectDialogEl) return
+    const id = pendingConnect && pendingConnect.connection ? pendingConnect.connection.id : undefined
+    const cancel = connectDialogEl.querySelector('.c-cancel')
+    const state = {
+      open: connectDialogEl.open === true || connectDialogEl.hasAttribute('open'),
+      busy: id !== undefined && connectRegistry.busy(id),
+      goDisabled: connectGoEl ? connectGoEl.disabled === true : false,
+      cancelDisabled: cancel ? cancel.disabled === true : false,
+    }
+    if (!connectDialogLooksStuck(state)) return
+    debug('ui.ssh-connect.stale-controls-recovered', {
+      connectionId: id,
+      goDisabled: state.goDisabled,
+      cancelDisabled: state.cancelDisabled,
+      label: connectGoEl ? connectGoEl.textContent : undefined,
+    }, 'warn', true)
+    resetConnectControls()
   }
 
   function applyLayout() {

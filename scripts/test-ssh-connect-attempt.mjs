@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
+  connectDialogLooksStuck,
   createConnectRegistry,
   isCancelledConnectResult,
   prunePromptedConnections,
@@ -70,6 +71,14 @@ assert.equal(go.textContent, 'Connect', 'the previous attempt label is cleared')
 assert.equal(bootstrapGo.disabled, false, 'key bootstrap action is restored')
 assert.equal(cancel.disabled, false, 'Cancel is enabled again')
 assert.equal(status.textContent, '', 'stale status is cleared')
+assert.equal(connectDialogLooksStuck({ open: true, busy: true, goDisabled: true, cancelDisabled: true }), false,
+  'a live attempt is allowed to disable its buttons')
+assert.equal(connectDialogLooksStuck({ open: false, busy: false, goDisabled: true, cancelDisabled: true }), false,
+  'a closed dialog is not repaired')
+assert.equal(connectDialogLooksStuck({ open: true, busy: false, goDisabled: true, cancelDisabled: false }), true,
+  'an open dialog with no live attempt and disabled Connect is stale')
+assert.equal(connectDialogLooksStuck({ open: true, busy: false, goDisabled: false, cancelDisabled: true }), true,
+  'an open dialog with no live attempt and disabled Cancel is stale')
 
 const sessions = await readFile(new URL('../src/ssh-sessions.js', import.meta.url), 'utf8')
 assert.match(sessions, /function openConnectDialog\(connection\) \{[\s\S]*?resetConnectControls\(\)/u,
