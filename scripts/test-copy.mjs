@@ -80,3 +80,63 @@ try {
   assert.equal(mkdirs.filter((path) => path === 'C:').length, 0)
   console.log('ok   Windows SFTP parent creation skips the drive root')
 }
+
+// A copy to the POSIX root must address `/PLUGIN.md`, not a relative
+// `PLUGIN.md` that SFTP resolves below the remote user's HOME.
+{
+  const sourceFile = '/home/pasha/PLUGIN.md'
+  const homeConflict = '/home/pasha/PLUGIN.md'
+  function fakeSftp(files) {
+    const resolve = (path) => path.startsWith('/') ? path : `/home/pasha/${path}`
+    return {
+      lstat(path, callback) {
+        const absolute = resolve(path)
+        if (absolute === '/' || absolute === '/home/pasha') {
+          callback(null, {
+            mode: 0o040755,
+            size: 0,
+            isDirectory: () => true,
+            isSymbolicLink: () => false,
+            isFile: () => false,
+          })
+          return
+        }
+        const info = files.get(absolute)
+        if (info === undefined) {
+          callback(Object.assign(new Error('no such file'), { code: 2 }))
+          return
+        }
+        callback(null, {
+          mode: 0o100644,
+          size: Buffer.byteLength(info),
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          isFile: () => true,
+        })
+      },
+      readFile(path, callback) {
+        const info = files.get(resolve(path))
+        if (info === undefined) callback(Object.assign(new Error('no such file'), { code: 2 }))
+        else callback(null, Buffer.from(info))
+      },
+      writeFile(path, bytes, callback) {
+        files.set(resolve(path), bytes.toString('utf8'))
+        callback(null)
+      },
+      mkdir(_path, callback) { callback(null) },
+    }
+  }
+  const sourceFiles = new Map([[sourceFile, 'from mint']])
+  const targetFiles = new Map([[homeConflict, 'already in mcp-admin home']])
+  const fromMint = createSftpProvider({ sftp: fakeSftp(sourceFiles) })
+  const toMcpAdmin = createSftpProvider({ sftp: fakeSftp(targetFiles) })
+  const scan = await scanCopy(fromMint, sourceFile, toMcpAdmin, '/')
+  assert.equal(scan.name, 'PLUGIN.md')
+  assert.equal(scan.targetPath, '/PLUGIN.md')
+  assert.equal(scan.conflicts.length, 0, 'a same-named file in HOME is not a conflict at /')
+  const copied = await copyItem(fromMint, toMcpAdmin, sourceFile, '/', '', 'file', false)
+  assert.equal(copied.status, 'copied')
+  assert.equal(targetFiles.get('/PLUGIN.md'), 'from mint')
+  assert.equal(targetFiles.get(homeConflict), 'already in mcp-admin home')
+  console.log('ok   SFTP copy to POSIX root does not resolve relative to HOME')
+}

@@ -71,8 +71,12 @@ export function sftpKind(attrs) {
 }
 
 function joinRemote(dir, name) {
-  const base = String(dir).replace(/\/+$/u, '')
-  return (base === '' ? '' : base + '/') + name
+  const text = String(dir)
+  const base = text.replace(/\/+$/u, '')
+  // POSIX root is the one absolute directory whose trimmed form is empty.
+  // Returning just `name` here would make SFTP resolve it relative to HOME.
+  if (base === '') return text.startsWith('/') ? '/' + name : name
+  return base + '/' + name
 }
 
 /**
