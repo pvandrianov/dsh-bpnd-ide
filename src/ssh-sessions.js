@@ -119,6 +119,24 @@ export function isCancelledConnectResult(result) {
 }
 
 /**
+ * Restore the shared connect dialog to its idle state. The dialog DOM is
+ * reused for every profile, so a cancelled attempt must not leave its
+ * "Connecting…" button and disabled Cancel inherited by the next profile.
+ */
+export function resetConnectDialogControls(elements, translate) {
+  if (elements.go !== null && elements.go !== undefined) {
+    elements.go.disabled = false
+    elements.go.textContent = translate('sshConnect')
+  }
+  if (elements.bootstrapGo !== null && elements.bootstrapGo !== undefined) {
+    elements.bootstrapGo.disabled = false
+    elements.bootstrapGo.textContent = translate('sshBootstrapGo')
+  }
+  if (elements.cancel !== null && elements.cancel !== undefined) elements.cancel.disabled = false
+  if (elements.status !== null && elements.status !== undefined) elements.status.textContent = ''
+}
+
+/**
  * Keep the automatic-prompt mark until the connection has actually connected
  * again (or disappeared). Transient error/reconnecting snapshots must not
  * re-arm the prompt after its dialog was cancelled.
@@ -504,6 +522,7 @@ export function startSshSessions(ctx, translate) {
   function openConnectDialog(connection) {
     if (!connectDialogEl) return
     pendingConnect = { connection, password: '', passphrase: '', keyContent: '' }
+    resetConnectControls()
     if (pendingHostKey !== null && pendingHostKey.connection
       && pendingHostKey.connection.id === connection.id) pendingHostKey = null
     connectTitleEl.textContent = fmt(t('sshConnectTo'), { title: connection.title })
@@ -530,6 +549,15 @@ export function startSshSessions(ctx, translate) {
     else connectDialogEl.setAttribute('open', '')
     if (!keyMode && connectPasswordEl) connectPasswordEl.focus()
     else if (keyMode && connectPassphraseEl) connectPassphraseEl.focus()
+  }
+
+  function resetConnectControls() {
+    resetConnectDialogControls({
+      go: connectGoEl,
+      bootstrapGo: connectBootstrapGoEl,
+      cancel: connectDialogEl ? connectDialogEl.querySelector('.c-cancel') : null,
+      status: connectStatusEl,
+    }, t)
   }
 
   function closeConnectDialog() {
@@ -612,7 +640,8 @@ export function startSshSessions(ctx, translate) {
         keyContent,
       }
       const result = await connect(connection, credentials)
-      if (!connectRegistry.owns(connection.id, token)) return
+      if (!connectRegistry.owns(connection.id, token)
+        || !pendingConnect || pendingConnect.connection?.id !== connection.id) return
       if (result && result.ok === true) {
         state.prompted.delete(connection.id)
         clearPendingConnection(connection.id)
@@ -637,14 +666,7 @@ export function startSshSessions(ctx, translate) {
     } finally {
       const current = connectRegistry.owns(connection.id, token)
       connectRegistry.end(connection.id, token)
-      if (current) {
-        if (connectStatusEl) connectStatusEl.textContent = ''
-        if (connectGoEl) {
-          connectGoEl.disabled = false
-          connectGoEl.textContent = t('sshConnect')
-        }
-        if (cancelButton) cancelButton.disabled = false
-      }
+      if (current && pendingConnect && pendingConnect.connection?.id === connection.id) resetConnectControls()
     }
   }
 
@@ -696,7 +718,8 @@ export function startSshSessions(ctx, translate) {
         password,
         passphrase,
       })
-      if (!connectRegistry.owns(connection.id, token)) return
+      if (!connectRegistry.owns(connection.id, token)
+        || !pendingConnect || pendingConnect.connection?.id !== connection.id) return
       if (result && result.ok === true) {
         state.prompted.delete(connection.id)
         clearPendingConnection(connection.id)
@@ -718,15 +741,7 @@ export function startSshSessions(ctx, translate) {
     } finally {
       const current = connectRegistry.owns(connection.id, token)
       connectRegistry.end(connection.id, token)
-      if (current) {
-        if (connectStatusEl) connectStatusEl.textContent = ''
-        if (connectBootstrapGoEl) {
-          connectBootstrapGoEl.disabled = false
-          connectBootstrapGoEl.textContent = t('sshBootstrapGo')
-        }
-        if (connectGoEl) connectGoEl.disabled = false
-        if (cancelButton) cancelButton.disabled = false
-      }
+      if (current && pendingConnect && pendingConnect.connection?.id === connection.id) resetConnectControls()
     }
   }
 
@@ -991,6 +1006,7 @@ export function startSshSessions(ctx, translate) {
     if (pendingConnect !== null && pendingConnect.connection
       && pendingConnect.connection.id === connection.id) {
       pendingConnect = null
+      resetConnectControls()
       closeConnectDialog()
     }
     if (pendingHostKey !== null && pendingHostKey.connection

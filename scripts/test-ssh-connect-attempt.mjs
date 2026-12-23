@@ -4,6 +4,7 @@ import {
   createConnectRegistry,
   isCancelledConnectResult,
   prunePromptedConnections,
+  resetConnectDialogControls,
 } from '../src/ssh-sessions.js'
 
 // A cancelled/superseded attempt must not be reported as a failure dialog.
@@ -53,6 +54,26 @@ connects.end('mint', mintRetry)
 connects.end('cursor', cursor)
 assert.equal(connects.busy('mint'), false)
 assert.equal(connects.busy('cursor'), false)
+
+// The connect dialog is shared by every profile. A cancelled attempt leaves
+// its button locked in "Connecting…" unless the next open resets the controls.
+const go = { disabled: true, textContent: 'Connecting…' }
+const bootstrapGo = { disabled: true, textContent: 'Connecting…' }
+const cancel = { disabled: true }
+const status = { textContent: 'Attempting to connect…' }
+resetConnectDialogControls(
+  { go, bootstrapGo, cancel, status },
+  (key) => ({ sshConnect: 'Connect', sshBootstrapGo: 'Sign in and add key' }[key]),
+)
+assert.equal(go.disabled, false, 'Connect is enabled for the next profile')
+assert.equal(go.textContent, 'Connect', 'the previous attempt label is cleared')
+assert.equal(bootstrapGo.disabled, false, 'key bootstrap action is restored')
+assert.equal(cancel.disabled, false, 'Cancel is enabled again')
+assert.equal(status.textContent, '', 'stale status is cleared')
+
+const sessions = await readFile(new URL('../src/ssh-sessions.js', import.meta.url), 'utf8')
+assert.match(sessions, /function openConnectDialog\(connection\) \{[\s\S]*?resetConnectControls\(\)/u,
+  'opening the dialog resets controls left by an earlier cancelled attempt')
 
 // The disconnected root row and its header menu are not reconnect buttons.
 // Only the explicit plug button in the header may start a connection.
